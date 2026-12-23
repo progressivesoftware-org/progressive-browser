@@ -24,9 +24,19 @@ typedef struct pb_engine_tab_state {
   int can_go_forward;
   int find_count;
   int find_active;
+  uint64_t favicon_rev;
+  int favicon_w;
+  int favicon_h;
+  uint64_t context_menu_rev;
+  int ctx_x;
+  int ctx_y;
+  int ctx_is_editable;
+  int ctx_has_selection;
   char title[512];
   char url[2048];
   char status[512];
+  char ctx_link_url[2048];
+  char ctx_selection[512];
 } pb_engine_tab_state;
 
 // Must be called at the very start of main() before SDL3/Skia initialization.
@@ -57,6 +67,10 @@ void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url);
 void pb_engine_tab_go_back(pb_engine_tab *tab);
 void pb_engine_tab_go_forward(pb_engine_tab *tab);
 void pb_engine_tab_reload(pb_engine_tab *tab);
+void pb_engine_tab_stop_load(pb_engine_tab *tab);
+void pb_engine_tab_copy(pb_engine_tab *tab);
+void pb_engine_tab_paste(pb_engine_tab *tab);
+void pb_engine_tab_select_all(pb_engine_tab *tab);
 void pb_engine_tab_set_zoom(pb_engine_tab *tab, int zoom_percent);
 void pb_engine_tab_find(pb_engine_tab *tab, const char *query, int forward,
                         int match_case, int find_next);
@@ -79,6 +93,12 @@ int pb_engine_tab_poll(pb_engine_tab *tab, pb_engine_tab_state *out_state);
 int pb_engine_tab_copy_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
                             size_t dst_bytes, int *out_w, int *out_h,
                             uint64_t *out_rev);
+
+// Copies the latest decoded tab favicon (RGBA8888 unpremul) into caller buffer.
+// Returns 1 if copied, 0 if no favicon yet or buffer too small.
+int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
+                                    size_t dst_bytes, int *out_w, int *out_h,
+                                    uint64_t *out_rev);
 
 #ifdef __cplusplus
 }

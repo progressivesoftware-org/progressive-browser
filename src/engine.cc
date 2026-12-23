@@ -27,9 +27,19 @@ struct tab_snapshot {
   bool can_go_forward = false;
   int find_count = 0;
   int find_active = 0;
+  std::uint64_t favicon_rev = 0;
+  int favicon_w = 0;
+  int favicon_h = 0;
+  std::uint64_t context_menu_rev = 0;
+  int ctx_x = 0;
+  int ctx_y = 0;
+  bool ctx_is_editable = false;
+  bool ctx_has_selection = false;
   std::string title;
   std::string url;
   std::string status;
+  std::string ctx_link_url;
+  std::string ctx_selection;
 };
 
 class live_backend {
@@ -111,6 +121,26 @@ public:
   void reload(tab_id id) {
     if (pb_engine_tab *h = find(id))
       pb_engine_tab_reload(h);
+  }
+
+  void stop_load(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_stop_load(h);
+  }
+
+  void copy(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_copy(h);
+  }
+
+  void paste(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_paste(h);
+  }
+
+  void select_all(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_select_all(h);
   }
 
   void set_zoom(tab_id id, int zoom_percent) {
@@ -197,10 +227,42 @@ public:
     out.can_go_forward = raw.can_go_forward != 0;
     out.find_count = raw.find_count;
     out.find_active = raw.find_active;
+    out.favicon_rev = raw.favicon_rev;
+    out.favicon_w = raw.favicon_w;
+    out.favicon_h = raw.favicon_h;
+    out.context_menu_rev = raw.context_menu_rev;
+    out.ctx_x = raw.ctx_x;
+    out.ctx_y = raw.ctx_y;
+    out.ctx_is_editable = raw.ctx_is_editable != 0;
+    out.ctx_has_selection = raw.ctx_has_selection != 0;
     out.title = raw.title;
     out.url = raw.url;
     out.status = raw.status;
+    out.ctx_link_url = raw.ctx_link_url;
+    out.ctx_selection = raw.ctx_selection;
     return out;
+  }
+
+  [[nodiscard]] bool copy_favicon_if_newer(tab_id id, std::uint64_t &io_rev,
+                                           std::vector<std::uint8_t> &rgba,
+                                           int &out_w, int &out_h) const {
+    pb_engine_tab *h = find(id);
+    if (!h)
+      return false;
+    pb_engine_tab_state raw{};
+    if (!pb_engine_tab_poll(h, &raw) || raw.favicon_rev == 0 ||
+        raw.favicon_rev == io_rev || raw.favicon_w <= 0 || raw.favicon_h <= 0)
+      return false;
+    const std::size_t need = static_cast<std::size_t>(raw.favicon_w) *
+                             static_cast<std::size_t>(raw.favicon_h) * 4u;
+    if (rgba.size() < need)
+      rgba.resize(need);
+    std::uint64_t got_rev = 0;
+    if (!pb_engine_tab_copy_favicon_rgba(h, rgba.data(), rgba.size(), &out_w,
+                                         &out_h, &got_rev))
+      return false;
+    io_rev = got_rev;
+    return true;
   }
 
   [[nodiscard]] bool copy_frame_if_newer(tab_id id, std::uint64_t &io_rev,

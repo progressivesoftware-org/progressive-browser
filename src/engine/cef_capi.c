@@ -18,12 +18,15 @@
 #include "include/capi/cef_browser_capi.h"
 #include "include/capi/cef_client_capi.h"
 #include "include/capi/cef_command_line_capi.h"
+#include "include/capi/cef_context_menu_handler_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
 #include "include/capi/cef_find_handler_capi.h"
 #include "include/capi/cef_frame_capi.h"
+#include "include/capi/cef_image_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_values_capi.h"
 #include "include/cef_api_hash.h"
 #include "include/cef_version.h"
 
@@ -168,6 +171,11 @@ typedef struct pb_find_wrap {
   pb_engine_tab *owner;
 } pb_find_wrap;
 
+typedef struct pb_ctxmenu_wrap {
+  cef_context_menu_handler_t base;
+  pb_engine_tab *owner;
+} pb_ctxmenu_wrap;
+
 struct pb_engine_tab {
   atomic_int ref_count;
   pthread_mutex_t mu;
@@ -178,6 +186,7 @@ struct pb_engine_tab {
   pb_load_wrap load;
   pb_lifespan_wrap lifespan;
   pb_find_wrap find_handler;
+  pb_ctxmenu_wrap ctxmenu;
 
   cef_browser_t *browser;
   int view_w;
@@ -185,6 +194,9 @@ struct pb_engine_tab {
 
   uint8_t *rgba;
   size_t rgba_cap;
+  uint8_t *favicon_rgba;
+  size_t favicon_cap;
+  char last_favicon_url[2048];
   pb_engine_tab_state state;
 };
 
@@ -196,6 +208,7 @@ static int tab_release(pb_engine_tab *tab) {
   if (atomic_fetch_sub_explicit(&tab->ref_count, 1, memory_order_acq_rel) == 1) {
     pthread_mutex_destroy(&tab->mu);
     free(tab->rgba);
+    free(tab->favicon_rgba);
     free(tab);
     return 1;
   }
@@ -230,6 +243,99 @@ DEFINE_WRAP_REFS(display, pb_display_wrap)
 DEFINE_WRAP_REFS(load, pb_load_wrap)
 DEFINE_WRAP_REFS(lifespan, pb_lifespan_wrap)
 DEFINE_WRAP_REFS(findh, pb_find_wrap)
+DEFINE_WRAP_REFS(ctxmenu, pb_ctxmenu_wrap)
+
+// ---- favicon download callback ---------------------------------------------
+
+typedef struct pb_favicon_cb {
+  cef_download_image_callback_t base;
+  atomic_int ref_count;
+  pb_engine_tab *owner;
+} pb_favicon_cb;
+
+static void CEF_CALLBACK favcb_add_ref(cef_base_ref_counted_t *self) {
+  pb_favicon_cb *cb = (pb_favicon_cb *)self;
+  atomic_fetch_add_explicit(&cb->ref_count, 1, memory_order_relaxed);
+}
+
+static int CEF_CALLBACK favcb_release(cef_base_ref_counted_t *self) {
+  pb_favicon_cb *cb = (pb_favicon_cb *)self;
+  if (atomic_fetch_sub_explicit(&cb->ref_count, 1, memory_order_acq_rel) == 1) {
+    if (cb->owner)
+      tab_release(cb->owner);
+    free(cb);
+    return 1;
+  }
+  return 0;
+}
+
+static int CEF_CALLBACK favcb_has_one(cef_base_ref_counted_t *self) {
+  pb_favicon_cb *cb = (pb_favicon_cb *)self;
+  return atomic_load_explicit(&cb->ref_count, memory_order_acquire) == 1;
+}
+
+static int CEF_CALLBACK favcb_has_any(cef_base_ref_counted_t *self) {
+  pb_favicon_cb *cb = (pb_favicon_cb *)self;
+  return atomic_load_explicit(&cb->ref_count, memory_order_acquire) >= 1;
+}
+
+static void CEF_CALLBACK favcb_on_finished(cef_download_image_callback_t *self,
+                                           const cef_string_t *image_url,
+                                           int http_status_code,
+                                           cef_image_t *image) {
+  pb_favicon_cb *cb = (pb_favicon_cb *)self;
+  (void)image_url;
+  (void)http_status_code;
+  if (image && cb->owner) {
+    int pw = 0;
+    int ph = 0;
+    cef_binary_value_t *bin = image->get_as_bitmap(
+        image, 1.0f, CEF_COLOR_TYPE_RGBA_8888, CEF_ALPHA_TYPE_POSTMULTIPLIED,
+        &pw, &ph);
+    if (bin) {
+      const size_t sz = bin->get_size(bin);
+      const size_t expected =
+          (pw > 0 && ph > 0) ? (size_t)pw * (size_t)ph * 4u : 0u;
+      if (expected > 0u && sz >= expected && pw <= 256 && ph <= 256) {
+        pb_engine_tab *tab = cb->owner;
+        pthread_mutex_lock(&tab->mu);
+        if (expected > tab->favicon_cap) {
+          uint8_t *grown = (uint8_t *)realloc(tab->favicon_rgba, expected);
+          if (grown) {
+            tab->favicon_rgba = grown;
+            tab->favicon_cap = expected;
+          }
+        }
+        if (tab->favicon_rgba && tab->favicon_cap >= expected) {
+          bin->get_data(bin, tab->favicon_rgba, expected, 0);
+          tab->state.favicon_w = pw;
+          tab->state.favicon_h = ph;
+          tab->state.favicon_rev++;
+        }
+        pthread_mutex_unlock(&tab->mu);
+      }
+      bin->base.release(&bin->base);
+    }
+  }
+  if (image)
+    image->base.release(&image->base);
+}
+
+static pb_favicon_cb *create_favicon_cb(pb_engine_tab *owner) {
+  pb_favicon_cb *cb = (pb_favicon_cb *)calloc(1, sizeof(pb_favicon_cb));
+  if (!cb)
+    return NULL;
+  atomic_init(&cb->ref_count, 1);
+  tab_add_ref(owner);
+  cb->owner = owner;
+  cb->base.base.size = sizeof(cef_download_image_callback_t);
+  cb->base.base.add_ref = favcb_add_ref;
+  cb->base.base.release = favcb_release;
+  cb->base.base.has_one_ref = favcb_has_one;
+  cb->base.base.has_at_least_one_ref = favcb_has_any;
+  cb->base.on_download_image_finished = favcb_on_finished;
+  return cb;
+}
 
 // ---- cef_render_handler_t --------------------------------------------------
 
@@ -355,6 +461,48 @@ static void CEF_CALLBACK display_on_status_message(cef_display_handler_t *self,
     browser->base.release(&browser->base);
 }
 
+static void CEF_CALLBACK display_on_favicon_urlchange(
+    cef_display_handler_t *self, cef_browser_t *browser,
+    cef_string_list_t icon_urls) {
+  pb_engine_tab *tab = ((pb_display_wrap *)self)->owner;
+  if (browser && icon_urls) {
+    const size_t n = cef_string_list_size(icon_urls);
+    for (size_t i = 0; i < n; ++i) {
+      cef_string_t item = {0};
+      if (!cef_string_list_value(icon_urls, i, &item)) {
+        cef_string_clear(&item);
+        continue;
+      }
+      char url_buf[2048] = "";
+      copy_cef_string_to_buf(&item, url_buf, sizeof(url_buf));
+      if (url_buf[0] != '\0') {
+        int should_fetch = 0;
+        pthread_mutex_lock(&tab->mu);
+        if (strcmp(tab->last_favicon_url, url_buf) != 0) {
+          snprintf(tab->last_favicon_url, sizeof(tab->last_favicon_url), "%s",
+                   url_buf);
+          should_fetch = 1;
+        }
+        pthread_mutex_unlock(&tab->mu);
+        if (should_fetch) {
+          cef_browser_host_t *host = browser->get_host(browser);
+          if (host) {
+            pb_favicon_cb *cb = create_favicon_cb(tab);
+            if (cb)
+              host->download_image(host, &item, 1, 32u, 0, &cb->base);
+            host->base.release(&host->base);
+          }
+        }
+        cef_string_clear(&item);
+        break;
+      }
+      cef_string_clear(&item);
+    }
+  }
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
 // ---- cef_load_handler_t ----------------------------------------------------
 
 static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
@@ -416,6 +564,51 @@ static void CEF_CALLBACK find_on_result(cef_find_handler_t *self,
     browser->base.release(&browser->base);
 }
 
+// ---- cef_context_menu_handler_t --------------------------------------------
+
+static int CEF_CALLBACK ctx_run_context_menu(
+    cef_context_menu_handler_t *self, cef_browser_t *browser,
+    cef_frame_t *frame, cef_context_menu_params_t *params,
+    cef_menu_model_t *model, cef_run_context_menu_callback_t *callback) {
+  pb_engine_tab *tab = ((pb_ctxmenu_wrap *)self)->owner;
+  if (params) {
+    const int x = params->get_xcoord(params);
+    const int y = params->get_ycoord(params);
+    const int editable = params->is_editable(params) ? 1 : 0;
+    cef_string_userfree_t link = params->get_link_url(params);
+    cef_string_userfree_t sel = params->get_selection_text(params);
+
+    pthread_mutex_lock(&tab->mu);
+    tab->state.ctx_x = x;
+    tab->state.ctx_y = y;
+    tab->state.ctx_is_editable = editable;
+    copy_cef_string_to_buf(link, tab->state.ctx_link_url,
+                           sizeof(tab->state.ctx_link_url));
+    copy_cef_string_to_buf(sel, tab->state.ctx_selection,
+                           sizeof(tab->state.ctx_selection));
+    tab->state.ctx_has_selection = tab->state.ctx_selection[0] != '\0' ? 1 : 0;
+    tab->state.context_menu_rev++;
+    pthread_mutex_unlock(&tab->mu);
+
+    if (link)
+      cef_string_userfree_free(link);
+    if (sel)
+      cef_string_userfree_free(sel);
+    params->base.release(&params->base);
+  }
+  if (callback) {
+    callback->cancel(callback);
+    callback->base.release(&callback->base);
+  }
+  if (model)
+    model->base.release(&model->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return 1; // handled natively by Progressive Browser's skiff context menu
+}
+
 // ---- cef_client_t getters --------------------------------------------------
 
 static cef_render_handler_t *CEF_CALLBACK
@@ -453,6 +646,13 @@ client_get_find_handler(cef_client_t *self) {
   return &tab->find_handler.base;
 }
 
+static cef_context_menu_handler_t *CEF_CALLBACK
+client_get_context_menu_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->ctxmenu.base;
+}
+
 // ---- public C API ----------------------------------------------------------
 
 int pb_engine_preinit(int argc, char **argv) {
@@ -488,7 +688,7 @@ int pb_engine_init(int argc, char **argv, int software_rendering) {
 
   char exe_path[PATH_MAX] = "";
   char exe_dir[PATH_MAX] = "";
-  char locales_dir[PATH_MAX] = "";
+  char locales_dir[PATH_MAX + 16] = "";
   if (resolve_exe_dir(exe_path, sizeof(exe_path), exe_dir, sizeof(exe_dir))) {
     set_cef_string(&settings.browser_subprocess_path, exe_path);
     set_cef_string(&settings.resources_dir_path, exe_dir);
@@ -566,6 +766,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->client.base.get_load_handler = client_get_load_handler;
   tab->client.base.get_life_span_handler = client_get_life_span_handler;
   tab->client.base.get_find_handler = client_get_find_handler;
+  tab->client.base.get_context_menu_handler = client_get_context_menu_handler;
 
   tab->render.owner = tab;
   tab->render.base.base.size = sizeof(cef_render_handler_t);
@@ -586,6 +787,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->display.base.on_address_change = display_on_address_change;
   tab->display.base.on_title_change = display_on_title_change;
   tab->display.base.on_status_message = display_on_status_message;
+  tab->display.base.on_favicon_urlchange = display_on_favicon_urlchange;
 
   tab->load.owner = tab;
   tab->load.base.base.size = sizeof(cef_load_handler_t);
@@ -611,6 +813,14 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->find_handler.base.base.has_one_ref = findh_has_one;
   tab->find_handler.base.base.has_at_least_one_ref = findh_has_any;
   tab->find_handler.base.on_find_result = find_on_result;
+
+  tab->ctxmenu.owner = tab;
+  tab->ctxmenu.base.base.size = sizeof(cef_context_menu_handler_t);
+  tab->ctxmenu.base.base.add_ref = ctxmenu_add_ref;
+  tab->ctxmenu.base.base.release = ctxmenu_release;
+  tab->ctxmenu.base.base.has_one_ref = ctxmenu_has_one;
+  tab->ctxmenu.base.base.has_at_least_one_ref = ctxmenu_has_any;
+  tab->ctxmenu.base.run_context_menu = ctx_run_context_menu;
 
   cef_window_info_t win_info = {0};
   win_info.size = sizeof(cef_window_info_t);
@@ -681,6 +891,9 @@ void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height) {
 void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {
   if (!tab || !url)
     return;
+  pthread_mutex_lock(&tab->mu);
+  tab->last_favicon_url[0] = '\0';
+  pthread_mutex_unlock(&tab->mu);
   cef_browser_t *b = acquire_browser(tab);
   if (!b)
     return;
@@ -717,6 +930,56 @@ void pb_engine_tab_reload(pb_engine_tab *tab) {
     b->reload(b);
     b->base.release(&b->base);
   }
+}
+
+void pb_engine_tab_stop_load(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    b->stop_load(b);
+    b->base.release(&b->base);
+  }
+}
+
+void pb_engine_tab_copy(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_frame_t *frame = b->get_focused_frame(b);
+  if (!frame)
+    frame = b->get_main_frame(b);
+  if (frame) {
+    frame->copy(frame);
+    frame->base.release(&frame->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_paste(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_frame_t *frame = b->get_focused_frame(b);
+  if (!frame)
+    frame = b->get_main_frame(b);
+  if (frame) {
+    frame->paste(frame);
+    frame->base.release(&frame->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_select_all(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_frame_t *frame = b->get_focused_frame(b);
+  if (!frame)
+    frame = b->get_main_frame(b);
+  if (frame) {
+    frame->select_all(frame);
+    frame->base.release(&frame->base);
+  }
+  b->base.release(&b->base);
 }
 
 void pb_engine_tab_set_zoom(pb_engine_tab *tab, int zoom_percent) {
@@ -785,10 +1048,11 @@ void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
     if (!mouse_up)
       host->set_focus(host, 1);
     cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = 0};
+    // SDL3 / skiff button numbering: 1 = left, 2 = middle, 3 = right.
     cef_mouse_button_type_t mbt = MBT_LEFT;
-    if (button == 1)
+    if (button == 2)
       mbt = MBT_MIDDLE;
-    else if (button == 2)
+    else if (button == 3)
       mbt = MBT_RIGHT;
     host->send_mouse_click_event(host, &ev, mbt, mouse_up ? 1 : 0, 1);
     host->base.release(&host->base);
@@ -876,6 +1140,30 @@ int pb_engine_tab_copy_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
     *out_h = h;
   if (out_rev)
     *out_rev = tab->state.frame_rev;
+  pthread_mutex_unlock(&tab->mu);
+  return 1;
+}
+
+int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
+                                    size_t dst_bytes, int *out_w, int *out_h,
+                                    uint64_t *out_rev) {
+  if (!tab || !dst_rgba)
+    return 0;
+  pthread_mutex_lock(&tab->mu);
+  const int w = tab->state.favicon_w;
+  const int h = tab->state.favicon_h;
+  const size_t need = (w > 0 && h > 0) ? (size_t)w * (size_t)h * 4u : 0u;
+  if (need == 0u || !tab->favicon_rgba || need > dst_bytes) {
+    pthread_mutex_unlock(&tab->mu);
+    return 0;
+  }
+  memcpy(dst_rgba, tab->favicon_rgba, need);
+  if (out_w)
+    *out_w = w;
+  if (out_h)
+    *out_h = h;
+  if (out_rev)
+    *out_rev = tab->state.favicon_rev;
   pthread_mutex_unlock(&tab->mu);
   return 1;
 }

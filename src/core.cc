@@ -8,6 +8,7 @@ export namespace pb {
 
 enum class ui_era {
   proton,
+  nova,
   photon,
   australis,
 };
@@ -30,6 +31,18 @@ enum class find_option {
   whole_words,
 };
 
+enum class sidebar_panel {
+  none,
+  bookmarks,
+  history,
+};
+
+enum class context_menu_kind {
+  none,
+  tab,
+  page,
+};
+
 struct tab_id {
   std::uint64_t value = 0;
   friend constexpr bool operator==(tab_id, tab_id) = default;
@@ -48,6 +61,7 @@ struct tab {
   bool engine_can_go_back = false;
   bool engine_can_go_forward = false;
   int zoom_percent = 100;
+  std::uint64_t last_context_menu_rev = 0;
 
   [[nodiscard]] bool can_go_back() const noexcept {
     return engine_can_go_back || history_index > 0;
@@ -58,6 +72,11 @@ struct tab {
 };
 
 struct bookmark_item {
+  std::string title;
+  std::string url;
+};
+
+struct history_entry {
   std::string title;
   std::string url;
 };
@@ -73,6 +92,20 @@ struct find_state {
   int total_matches = 0;
 };
 
+struct context_menu_state {
+  context_menu_kind kind = context_menu_kind::none;
+  float x = 0.0f;
+  float y = 0.0f;
+  tab_id target_tab{};
+  std::string link_url;
+  std::string selection;
+  bool is_editable = false;
+
+  [[nodiscard]] bool open() const noexcept {
+    return kind != context_menu_kind::none;
+  }
+};
+
 struct browser_state {
   ui_era era = ui_era::proton;
   color_scheme scheme = color_scheme::dark;
@@ -81,25 +114,49 @@ struct browser_state {
   std::vector<tab> tabs;
   tab_id active_tab{};
   std::uint64_t next_tab_id = 1;
+  int tab_scroll_offset = 0;
+  std::vector<tab> recently_closed;
 
   std::vector<bookmark_item> bookmarks;
+  std::vector<history_entry> history_log;
+
   bool show_bookmarks_bar = true;
+  bool vertical_tabs = false;
   bool sidebar_open = false;
+  bool sidebar_expanded = true;
+  sidebar_panel active_sidebar_panel = sidebar_panel::none;
+
   bool app_menu_open = false;
+  bool urlbar_open = false;
+  std::string urlbar_query;
+  std::optional<tab_id> forced_preview_tab;
+  context_menu_state context_menu{};
   find_state find{};
   std::string status_text;
 
-  [[nodiscard]] const tab *current_tab() const noexcept {
+  [[nodiscard]] const tab *find_tab(tab_id id) const noexcept {
     for (const tab &one : tabs)
-      if (one.id == active_tab)
+      if (one.id == id)
         return &one;
+    return nullptr;
+  }
+
+  [[nodiscard]] tab *find_tab(tab_id id) noexcept {
+    for (tab &one : tabs)
+      if (one.id == id)
+        return &one;
+    return nullptr;
+  }
+
+  [[nodiscard]] const tab *current_tab() const noexcept {
+    if (const tab *found = find_tab(active_tab))
+      return found;
     return tabs.empty() ? nullptr : &tabs.front();
   }
 
   [[nodiscard]] tab *current_tab() noexcept {
-    for (tab &one : tabs)
-      if (one.id == active_tab)
-        return &one;
+    if (tab *found = find_tab(active_tab))
+      return found;
     return tabs.empty() ? nullptr : &tabs.front();
   }
 };
@@ -108,6 +165,8 @@ struct browser_state {
   switch (era) {
   case ui_era::proton:
     return "Proton (Firefox 136+)";
+  case ui_era::nova:
+    return "Nova (Firefox 2026)";
   case ui_era::photon:
     return "Photon (Firefox 57-88)";
   case ui_era::australis:
@@ -143,8 +202,9 @@ struct browser_state {
     std::string_view key;
     ui_era value;
   };
-  static constexpr std::array<entry, 3> table{{
+  static constexpr std::array<entry, 4> table{{
       {"proton", ui_era::proton},
+      {"nova", ui_era::nova},
       {"photon", ui_era::photon},
       {"australis", ui_era::australis},
   }};
@@ -152,6 +212,25 @@ struct browser_state {
     if (one.key == text)
       return one.value;
   return std::nullopt;
+}
+
+// Splits a URL into (scheme_prefix, host, rest) for Firefox-style domain emphasis.
+struct url_parts {
+  std::string_view prefix;
+  std::string_view host;
+  std::string_view suffix;
+};
+
+[[nodiscard]] constexpr url_parts split_url_domain(std::string_view url) noexcept {
+  const std::size_t sep = url.find("://");
+  if (sep == std::string_view::npos)
+    return {{}, url, {}};
+  const std::size_t host_start = sep + 3;
+  std::size_t host_end = url.find_first_of("/?#", host_start);
+  if (host_end == std::string_view::npos)
+    host_end = url.size();
+  return {url.substr(0, host_start), url.substr(host_start, host_end - host_start),
+          url.substr(host_end)};
 }
 
 [[nodiscard]] inline browser_state initial_state() {
@@ -166,8 +245,8 @@ struct browser_state {
           .bookmarked = true},
       tab{.id = {2},
           .title = "GUI Specification — Multi-Era Firefox",
-          .url = "about:progressive",
-          .history = {"about:progressive"},
+          .url = "https://example.com",
+          .history = {"https://example.com"},
           .history_index = 0,
           .secure = true,
           .bookmarked = false},
@@ -187,6 +266,12 @@ struct browser_state {
       {"Cromite", "https://github.com/uazo/cromite"},
       {"mux", "https://github.com/j4niwzis/mux"},
       {"Firefox Source", "https://searchfox.org/mozilla-central/source/browser/themes/shared"},
+  };
+  state.history_log = {
+      {"Progressive Browser — GitHub", "https://github.com/progressivesoftware-org/progressive-browser"},
+      {"Example Domain", "https://example.com"},
+      {"ungoogled-chromium", "https://github.com/ungoogled-software/ungoogled-chromium"},
+      {"j4niwzis/mux", "https://github.com/j4niwzis/mux"},
   };
   state.status_text = "https://github.com/progressivesoftware-org/progressive-browser";
   return state;

@@ -88,6 +88,7 @@ struct chrome_metrics {
   float bookmarks_height = 28.0f;
   float findbar_height = 38.0f;
   float popup_radius = 8.0f;
+  bool nova_icons = false;
   float font_ui = 13.0f;
   float font_url = 13.5f;
   float font_small = 12.0f;
@@ -95,6 +96,79 @@ struct chrome_metrics {
 
 [[nodiscard]] constexpr chrome_palette palette_of(ui_era era,
                                                   color_scheme scheme) noexcept {
+  if (era == ui_era::nova) {
+    if (scheme == color_scheme::light) {
+      return chrome_palette{
+          .frame_bg = 0xFFECEAF4u,
+          .toolbar_bg = 0xFFFAF9FDu,
+          .tab_strip_bottom_border = 0x00000000u,
+          .chrome_separator = 0x80C9C0E3u,
+          .tab_selected_bg = 0xFFFFFFFFu,
+          .tab_selected_border = 0x267542E5u,
+          .tab_selected_shadow = 0x1A1E1535u,
+          .tab_accent_line = 0xFF7542E5u,
+          .tab_hover_bg = 0xFFE2DEF0u,
+          .tab_separator = 0x331E1A2Eu,
+          .urlbar_bg = 0xFFF1EFF8u,
+          .urlbar_border = 0xFFD9D3ECu,
+          .urlbar_focus_border = 0xFF7542E5u,
+          .button_hover_bg = 0xFFE4DFF2u,
+          .button_checked_bg = 0xFFD6CEECu,
+          .close_hover_bg = 0xFFE81123u,
+          .text = 0xFF171422u,
+          .text_dim = 0xFF565169u,
+          .text_muted = 0xFF7A748Eu,
+          .icon = 0xFF1E1A2Eu,
+          .icon_dim = 0xFF565169u,
+          .icon_disabled = 0xFFA59FB8u,
+          .accent = 0xFF7542E5u,
+          .popup_bg = 0xFFFFFFFFu,
+          .popup_border = 0xFFD9D3ECu,
+          .popup_hover = 0xFFF2EFFAu,
+          .popup_separator = 0xFFE7E3F3u,
+          .status_bg = 0xFFFAF9FDu,
+          .status_border = 0xFFD9D3ECu,
+          .viewport_bg = 0xFFFFFFFFu,
+          .viewport_card_bg = 0xFFFAF9FDu,
+          .viewport_card_border = 0xFFE4DFF2u,
+      };
+    }
+    return chrome_palette{
+        .frame_bg = 0xFF191724u,
+        .toolbar_bg = 0xFF252332u,
+        .tab_strip_bottom_border = 0x00000000u,
+        .chrome_separator = 0x803F3E42u,
+        .tab_selected_bg = 0xFF39364Cu,
+        .tab_selected_border = 0xFF56506Eu,
+        .tab_selected_shadow = 0x44000000u,
+        .tab_accent_line = 0xFFB085FFu,
+        .tab_hover_bg = 0xFF2E2B3Du,
+        .tab_separator = 0x44FBFBFEu,
+        .urlbar_bg = 0xFF191724u,
+        .urlbar_border = 0xFF403C54u,
+        .urlbar_focus_border = 0xFFB085FFu,
+        .button_hover_bg = 0xFF3A374Du,
+        .button_checked_bg = 0xFF4D4866u,
+        .close_hover_bg = 0xFFE81123u,
+        .text = 0xFFFBF9FFu,
+        .text_dim = 0xFFD1CCE0u,
+        .text_muted = 0xFF9690AAu,
+        .icon = 0xFFFBF9FFu,
+        .icon_dim = 0xFFD1CCE0u,
+        .icon_disabled = 0xFF6B667Du,
+        .accent = 0xFFB085FFu,
+        .popup_bg = 0xFF333044u,
+        .popup_border = 0xFF524D69u,
+        .popup_hover = 0xFF45405Cu,
+        .popup_separator = 0xFF4D4864u,
+        .status_bg = 0xFF252332u,
+        .status_border = 0xFF4D4864u,
+        .viewport_bg = 0xFF191724u,
+        .viewport_card_bg = 0xFF252332u,
+        .viewport_card_border = 0xFF403C54u,
+    };
+  }
+
   if (era == ui_era::australis) {
     if (scheme == color_scheme::dark) {
       return chrome_palette{
@@ -290,6 +364,48 @@ struct chrome_metrics {
 [[nodiscard]] constexpr chrome_metrics metrics_of(ui_era era,
                                                   ui_density density) noexcept {
   chrome_metrics m{};
+  if (era == ui_era::nova) {
+    m.floating_tabs = true;
+    m.curved_tabs = false;
+    m.tab_top_accent = false;
+    m.tab_separators = false;
+    m.nova_icons = true;
+    m.tab_radius = 10.0f;
+    m.button_radius = 8.0f;
+    m.urlbar_radius = 10.0f;
+    m.popup_radius = 12.0f;
+    m.tab_gap = 4.0f;
+    switch (density) {
+    case ui_density::compact:
+      m.tab_height = 30.0f;
+      m.tab_margin_y = 4.0f;
+      m.tab_strip_height = 38.0f;
+      m.navbar_height = 34.0f;
+      m.button_size = 28.0f;
+      m.urlbar_height = 28.0f;
+      m.font_url = 12.5f;
+      break;
+    case ui_density::touch:
+      m.tab_height = 42.0f;
+      m.tab_margin_y = 5.0f;
+      m.tab_strip_height = 52.0f;
+      m.navbar_height = 46.0f;
+      m.button_size = 36.0f;
+      m.urlbar_height = 38.0f;
+      m.font_url = 14.0f;
+      break;
+    case ui_density::normal:
+      m.tab_height = 36.0f;
+      m.tab_margin_y = 5.0f;
+      m.tab_strip_height = 46.0f;
+      m.navbar_height = 42.0f;
+      m.button_size = 32.0f;
+      m.urlbar_height = 34.0f;
+      m.font_url = 13.5f;
+      break;
+    }
+    return m;
+  }
   if (era == ui_era::australis) {
     m.floating_tabs = false;
     m.curved_tabs = true;

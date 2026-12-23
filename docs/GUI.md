@@ -52,9 +52,10 @@ Following `j4niwzis/mux`'s separation of model, requests, and views:
 
 | Era | Reference | Defining Characteristics | Priority |
 | --- | --- | --- | --- |
-| **Proton** | Firefox 136+ / ESR 140 | Floating pill tabs (`4px` radius), Megabar URL bar, unified toolbar, native Sidebar + Vertical Tabs, Tab Groups, Tab Hover Preview, Proton AppMenu | **First** |
-| **Photon** | Firefox 57–88 | Full-height attached rectangular tabs with `2px` top accent line and vertical separators, dense `2px`-radius controls, classic Page Actions (`...`) inside Urlbar, classic Photon AppMenu | Second |
-| **Australis** | Firefox 29–56 | Signature curved Bézier trapezoid tabs merging into the nav-bar, keyhole circular Back button overlapping the Location Bar, classic separate Search Bar, grid AppMenu | Third |
+| **Proton** | Firefox 136+ / ESR 140 | Floating pill tabs (`4px` radius), Megabar URL bar, unified toolbar, native Sidebar + Vertical Tabs, Tab Groups, Tab Hover Preview, Proton AppMenu | **Implemented** |
+| **Nova** | Firefox 2026 (`browser.nova.enabled`) | Soft high-radius (`10px`/`12px`) controls, lavender-indigo accent tokens, upstream Firefox 2026 `<g class="nova">` icon set, revamped Vertical Tabs Sidebar | **Implemented** |
+| **Photon** | Firefox 57–88 | Full-height attached rectangular tabs with `2px` top accent line and vertical separators, dense `2px`-radius controls, classic Page Actions (`...`) inside Urlbar, classic Photon AppMenu | **Implemented** |
+| **Australis** | Firefox 29–56 | Signature curved Bézier trapezoid tabs merging into the nav-bar, keyhole circular Back button overlapping the Location Bar, classic separate Search Bar, grid AppMenu | **Implemented** |
 
 Additional eras (such as classic Firefox 3.6/4.0 desktop or mobile-focused
 layouts when Android support begins) fit into the same `pb.ui.era` contract.

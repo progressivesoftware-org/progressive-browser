@@ -39,6 +39,10 @@ void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {
 void pb_engine_tab_go_back(pb_engine_tab *tab) { (void)tab; }
 void pb_engine_tab_go_forward(pb_engine_tab *tab) { (void)tab; }
 void pb_engine_tab_reload(pb_engine_tab *tab) { (void)tab; }
+void pb_engine_tab_stop_load(pb_engine_tab *tab) { (void)tab; }
+void pb_engine_tab_copy(pb_engine_tab *tab) { (void)tab; }
+void pb_engine_tab_paste(pb_engine_tab *tab) { (void)tab; }
+void pb_engine_tab_select_all(pb_engine_tab *tab) { (void)tab; }
 void pb_engine_tab_set_zoom(pb_engine_tab *tab, int zoom_percent) {
   (void)tab;
   (void)zoom_percent;
@@ -92,6 +96,17 @@ int pb_engine_tab_poll(pb_engine_tab *tab, pb_engine_tab_state *out_state) {
 int pb_engine_tab_copy_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
                             size_t dst_bytes, int *out_w, int *out_h,
                             uint64_t *out_rev) {
+  (void)tab;
+  (void)dst_rgba;
+  (void)dst_bytes;
+  (void)out_w;
+  (void)out_h;
+  (void)out_rev;
+  return 0;
+}
+int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
+                                    size_t dst_bytes, int *out_w, int *out_h,
+                                    uint64_t *out_rev) {
   (void)tab;
   (void)dst_rgba;
   (void)dst_bytes;

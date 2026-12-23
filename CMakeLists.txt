@@ -145,6 +145,12 @@ else()
   target_include_directories(pb_engine_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# Pure-C SDL3 window/clipboard helpers (avoids C++26 module header pollution).
+add_library(pb_platform_c STATIC src/platform/window_actions.c)
+set_target_properties(pb_platform_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_include_directories(pb_platform_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(pb_platform_c PUBLIC SDL3::SDL3)
+
 # Browser model, typed requests, and engine boundary (independent of the UI).
 add_library(pb_core)
 target_sources(pb_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src
@@ -167,7 +173,7 @@ add_executable(progressive-browser
 target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
   FILES src/app/program.cc)
 target_compile_features(progressive-browser PRIVATE cxx_std_26)
-target_link_libraries(progressive-browser PRIVATE pb_ui pb_core)
+target_link_libraries(progressive-browser PRIVATE pb_ui pb_core pb_platform_c)
 
 # Normalize C++26 module flags across all C++ targets in the build tree so
 # CMake synthesizes a single compatible `std` BMI for Clang 23.
@@ -182,7 +188,7 @@ function(pb_targets_under dir out)
 endfunction()
 pb_targets_under(${CMAKE_CURRENT_SOURCE_DIR} pb_all_targets)
 foreach(target IN LISTS pb_all_targets)
-  if(target STREQUAL "pb_engine_c")
+  if(target STREQUAL "pb_engine_c" OR target STREQUAL "pb_platform_c")
     continue()
   endif()
   get_target_property(module_sets ${target} CXX_MODULE_SETS)

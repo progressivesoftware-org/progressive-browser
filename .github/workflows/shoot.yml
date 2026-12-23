@@ -43,7 +43,7 @@ jobs:
             -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
       - name: Build
         run: cmake --build build-shoot --target progressive-browser --parallel 4
-      - name: Capture live Chromium pages inside multi-era Firefox GUI
+      - name: Capture live Chromium pages inside multi-era Firefox M2/M4 GUI
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -61,7 +61,7 @@ jobs:
             shift
             DISPLAY=:99 ./build-shoot/progressive-browser --software --width="$width" --height="$height" "$@" > "${out}.log" 2>&1 &
             local pid=$!
-            sleep 8
+            sleep 9
             if ! kill -0 "$pid" 2>/dev/null; then
               echo "Process exited early for ${out}:"
               cat "${out}.log" || true
@@ -74,14 +74,16 @@ jobs:
             tail -n 20 "${out}.log" || true
           }
 
-          capture live_proton_dark_example --era=proton --dark --url=https://example.com
-          capture live_proton_light_github --era=proton --light --url=https://github.com/progressivesoftware-org/progressive-browser
+          capture live_proton_pinned_preview --era=proton --dark --pin-first --tab-preview=2 --url=https://github.com/progressivesoftware-org/progressive-browser
+          capture live_vertical_tabs_sidebar --era=proton --dark --vertical-tabs --pin-first --sidebar-panel=bookmarks --url=https://github.com/progressivesoftware-org/progressive-browser
+          capture live_nova_light_megabar --era=nova --light --urlbar --url=https://github.com/progressivesoftware-org/progressive-browser
+          capture live_proton_tab_context_menu --era=proton --dark --tab-menu --url=https://example.com
           capture live_proton_overlays --era=proton --dark --menu --find --url=https://example.com
           capture live_photon_dark_example --era=photon --dark --url=https://example.com
           capture live_australis_light_example --era=australis --light --url=https://example.com
           ls -lh live_*.png
       - uses: actions/upload-artifact@v4
         with:
-          name: screenshots-live-${{ github.sha }}
+          name: screenshots-m2m4-${{ github.sha }}
           path: live_*.png
           if-no-files-found: error

@@ -48,6 +48,26 @@ namespace {
       opts.open_find = true;
     } else if (arg == "--sidebar") {
       opts.open_sidebar = true;
+    } else if (arg == "--vertical-tabs") {
+      opts.vertical_tabs = true;
+    } else if (arg == "--collapsed-rail") {
+      opts.vertical_tabs = true;
+      opts.sidebar_expanded = false;
+    } else if (arg == "--urlbar") {
+      opts.open_urlbar = true;
+    } else if (arg == "--tab-menu") {
+      opts.open_tab_menu = true;
+    } else if (arg == "--pin-first") {
+      opts.pin_first = true;
+    } else if (arg.starts_with("--sidebar-panel=")) {
+      const std::string_view p = arg.substr(16);
+      if (p == "bookmarks")
+        opts.sidebar_panel_init = pb::sidebar_panel::bookmarks;
+      else if (p == "history")
+        opts.sidebar_panel_init = pb::sidebar_panel::history;
+    } else if (arg.starts_with("--tab-preview=")) {
+      if (const auto parsed = parse_positive_int(arg.substr(14)))
+        opts.preview_tab_index = *parsed;
     } else if (arg.starts_with("--era=")) {
       if (const auto parsed = pb::era_of(arg.substr(6)))
         opts.era = *parsed;

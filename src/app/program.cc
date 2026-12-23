@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // pb.app.program: owns browser state, drains typed UI requests, pumps the
 // live Chromium/CEF engine, and drives the skiff window scene between frames.
+module;
+#include "platform/window_actions.h"
+
 export module pb.app.program;
 
 import std;
@@ -27,6 +30,13 @@ struct launch_options {
   bool open_menu = false;
   bool open_find = false;
   bool open_sidebar = false;
+  bool vertical_tabs = false;
+  bool sidebar_expanded = true;
+  bool open_urlbar = false;
+  bool open_tab_menu = false;
+  bool pin_first = false;
+  int preview_tab_index = 0;
+  sidebar_panel sidebar_panel_init = sidebar_panel::none;
   std::string initial_url;
 };
 
@@ -48,13 +58,39 @@ struct program {
     state.density = opts.density;
     state.app_menu_open = opts.open_menu;
     state.find.open = opts.open_find;
-    state.sidebar_open = opts.open_sidebar;
+    state.vertical_tabs = opts.vertical_tabs;
+    state.sidebar_expanded = opts.sidebar_expanded;
+    state.sidebar_open = opts.open_sidebar || opts.vertical_tabs ||
+                         opts.sidebar_panel_init != sidebar_panel::none;
+    state.active_sidebar_panel = opts.sidebar_panel_init;
+    if (opts.open_sidebar && !opts.vertical_tabs &&
+        state.active_sidebar_panel == sidebar_panel::none) {
+      state.active_sidebar_panel = sidebar_panel::bookmarks;
+    }
+    state.urlbar_open = opts.open_urlbar;
+    if (opts.pin_first && !state.tabs.empty())
+      state.tabs.front().pinned = true;
+    if (opts.preview_tab_index >= 1 &&
+        static_cast<std::size_t>(opts.preview_tab_index) <= state.tabs.size()) {
+      state.forced_preview_tab =
+          state.tabs[static_cast<std::size_t>(opts.preview_tab_index - 1)].id;
+    }
+    if (opts.open_tab_menu && !state.tabs.empty()) {
+      state.context_menu = context_menu_state{
+          .kind = context_menu_kind::tab,
+          .x = 240.0f,
+          .y = 42.0f,
+          .target_tab = state.tabs.front().id,
+      };
+    }
     if (!opts.initial_url.empty()) {
       if (tab *active = state.current_tab()) {
         active->url = opts.initial_url;
         active->title = opts.initial_url;
         active->history = {opts.initial_url};
         active->history_index = 0;
+        active->secure = opts.initial_url.starts_with("https://") ||
+                         opts.initial_url.starts_with("about:");
       }
     }
     engine.start(opts.argc, opts.argv, opts.force_software);
@@ -71,13 +107,50 @@ struct program {
 
   void closing() { engine.shutdown(); }
 
+  void record_history(const std::string &title, const std::string &url) {
+    if (url.empty() || url == "about:blank")
+      return;
+    if (!state.history_log.empty() && state.history_log.front().url == url) {
+      if (!title.empty())
+        state.history_log.front().title = title;
+      return;
+    }
+    state.history_log.insert(state.history_log.begin(),
+                             history_entry{title.empty() ? url : title, url});
+    if (state.history_log.size() > 64)
+      state.history_log.resize(64);
+  }
+
+  void dismiss_overlays() {
+    state.app_menu_open = false;
+    state.urlbar_open = false;
+    state.context_menu = {};
+    state.forced_preview_tab.reset();
+  }
+
+  void normalize_tab_order() {
+    std::stable_partition(state.tabs.begin(), state.tabs.end(),
+                          [](const tab &t) { return t.pinned; });
+  }
+
   void navigate_active(std::string target) {
     if (target.empty())
       return;
+    // Plain search terms without dot/scheme go to DuckDuckGo like Firefox.
+    const bool looks_like_url =
+        target.find("://") != std::string::npos ||
+        target.starts_with("about:") || target.starts_with("data:") ||
+        (target.find(' ') == std::string::npos &&
+         (target.find('.') != std::string::npos ||
+          target.starts_with("localhost")));
+    if (!looks_like_url) {
+      target = "https://duckduckgo.com/?q=" + target;
+    } else if (target.find("://") == std::string::npos &&
+               !target.starts_with("about:") && !target.starts_with("data:")) {
+      target = "https://" + target;
+    }
+
     if (tab *active = state.current_tab()) {
-      if (target.find("://") == std::string::npos &&
-          !target.starts_with("about:") && !target.starts_with("data:"))
-        target = "https://" + target;
       if (active->history_index + 1 < active->history.size())
         active->history.resize(active->history_index + 1);
       active->history.push_back(target);
@@ -87,7 +160,9 @@ struct program {
       active->secure =
           target.starts_with("https://") || target.starts_with("about:");
       state.status_text = target;
-      state.app_menu_open = false;
+      dismiss_overlays();
+      scene.clearFocus();
+      record_history(active->title, target);
       engine.navigate(active->id, active->url);
     }
   }
@@ -97,12 +172,12 @@ struct program {
         spl::overloaded{
             [&](const select_tab &r) {
               state.active_tab = r.id;
-              state.app_menu_open = false;
+              dismiss_overlays();
               if (const tab *active = state.current_tab()) {
                 state.status_text = active->url;
-                engine.ensure_tab(active->id, active->url,
-                                  static_cast<int>(initial_width),
-                                  std::max(200, static_cast<int>(initial_height) - 113));
+                engine.ensure_tab(
+                    active->id, active->url, static_cast<int>(initial_width),
+                    std::max(200, static_cast<int>(initial_height) - 113));
               }
             },
             [&](const new_tab &r) {
@@ -113,12 +188,14 @@ struct program {
                                        .url = target,
                                        .history = {target},
                                        .history_index = 0,
-                                       .secure = true});
+                                       .secure = target.starts_with("https://") ||
+                                                 target.starts_with("about:")});
               state.active_tab = id;
               state.status_text = target;
-              state.app_menu_open = false;
-              engine.ensure_tab(id, target, static_cast<int>(initial_width),
-                                std::max(200, static_cast<int>(initial_height) - 113));
+              dismiss_overlays();
+              engine.ensure_tab(
+                  id, target, static_cast<int>(initial_width),
+                  std::max(200, static_cast<int>(initial_height) - 113));
             },
             [&](const close_tab &r) {
               if (state.tabs.size() <= 1)
@@ -128,6 +205,9 @@ struct program {
               for (std::size_t i = 0; i < state.tabs.size(); ++i) {
                 if (state.tabs[i].id == r.id) {
                   removed = i;
+                  state.recently_closed.push_back(state.tabs[i]);
+                  if (state.recently_closed.size() > 16)
+                    state.recently_closed.erase(state.recently_closed.begin());
                   state.tabs.erase(state.tabs.begin() +
                                    static_cast<std::ptrdiff_t>(i));
                   break;
@@ -137,8 +217,102 @@ struct program {
                 state.active_tab = state.tabs[removed].id;
               else if (state.active_tab == r.id)
                 state.active_tab = state.tabs.back().id;
+              state.context_menu = {};
+            },
+            [&](const pin_tab &r) {
+              if (tab *t = state.find_tab(r.id)) {
+                t->pinned = !t->pinned;
+                normalize_tab_order();
+              }
+              state.context_menu = {};
+            },
+            [&](const duplicate_tab &r) {
+              const tab *src = state.find_tab(r.id);
+              if (!src)
+                return;
+              tab copy = *src;
+              copy.id = tab_id{state.next_tab_id++};
+              copy.pinned = false;
+              copy.last_context_menu_rev = 0;
+              state.tabs.push_back(copy);
+              state.active_tab = copy.id;
+              dismiss_overlays();
+              engine.ensure_tab(
+                  copy.id, copy.url, static_cast<int>(initial_width),
+                  std::max(200, static_cast<int>(initial_height) - 113));
+            },
+            [&](const move_tab &r) {
+              if (r.delta == 0)
+                return;
+              std::size_t idx = state.tabs.size();
+              for (std::size_t i = 0; i < state.tabs.size(); ++i) {
+                if (state.tabs[i].id == r.id) {
+                  idx = i;
+                  break;
+                }
+              }
+              if (idx >= state.tabs.size())
+                return;
+              const int target_i =
+                  static_cast<int>(idx) + (r.delta > 0 ? 1 : -1);
+              if (target_i < 0 ||
+                  target_i >= static_cast<int>(state.tabs.size()))
+                return;
+              const auto dst = static_cast<std::size_t>(target_i);
+              if (state.tabs[idx].pinned != state.tabs[dst].pinned)
+                return;
+              std::swap(state.tabs[idx], state.tabs[dst]);
+              state.context_menu = {};
+            },
+            [&](const close_other_tabs &r) {
+              for (const tab &t : state.tabs) {
+                if (t.id != r.keep_id && !t.pinned)
+                  engine.close_tab(t.id);
+              }
+              std::erase_if(state.tabs, [&](const tab &t) {
+                return t.id != r.keep_id && !t.pinned;
+              });
+              state.active_tab = r.keep_id;
+              state.context_menu = {};
+            },
+            [&](const reopen_closed_tab &) {
+              if (state.recently_closed.empty())
+                return;
+              tab restored = std::move(state.recently_closed.back());
+              state.recently_closed.pop_back();
+              restored.id = tab_id{state.next_tab_id++};
+              restored.last_context_menu_rev = 0;
+              state.tabs.push_back(restored);
+              normalize_tab_order();
+              state.active_tab = restored.id;
+              engine.ensure_tab(
+                  restored.id, restored.url, static_cast<int>(initial_width),
+                  std::max(200, static_cast<int>(initial_height) - 113));
+            },
+            [&](const cycle_tab &r) {
+              if (state.tabs.size() <= 1)
+                return;
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < state.tabs.size(); ++i)
+                if (state.tabs[i].id == state.active_tab)
+                  idx = i;
+              const std::size_t n = state.tabs.size();
+              const std::size_t next =
+                  (idx + n + static_cast<std::size_t>(r.delta >= 0 ? 1 : -1)) %
+                  n;
+              state.active_tab = state.tabs[next].id;
+              dismiss_overlays();
+              const tab &active = state.tabs[next];
+              state.status_text = active.url;
+              engine.ensure_tab(
+                  active.id, active.url, static_cast<int>(initial_width),
+                  std::max(200, static_cast<int>(initial_height) - 113));
+            },
+            [&](const scroll_tabs &r) {
+              state.tab_scroll_offset = std::max(0, state.tab_scroll_offset + r.delta);
             },
             [&](const go_back &) {
+              state.context_menu = {};
               if (tab *active = state.current_tab()) {
                 if (engine.is_live()) {
                   engine.go_back(active->id);
@@ -151,6 +325,7 @@ struct program {
               }
             },
             [&](const go_forward &) {
+              state.context_menu = {};
               if (tab *active = state.current_tab()) {
                 if (engine.is_live()) {
                   engine.go_forward(active->id);
@@ -163,8 +338,13 @@ struct program {
               }
             },
             [&](const reload_tab &) {
+              state.context_menu = {};
               if (const tab *active = state.current_tab())
                 engine.reload(active->id);
+            },
+            [&](const stop_load &) {
+              if (const tab *active = state.current_tab())
+                engine.stop_load(active->id);
             },
             [&](const navigate &r) { navigate_active(r.input); },
             [&](const search_submit &r) {
@@ -172,19 +352,118 @@ struct program {
                 navigate_active("https://duckduckgo.com/?q=" + r.query);
             },
             [&](const toggle_bookmark &) {
-              if (tab *active = state.current_tab())
+              state.context_menu = {};
+              if (tab *active = state.current_tab()) {
                 active->bookmarked = !active->bookmarked;
+                if (active->bookmarked) {
+                  bool exists = false;
+                  for (const auto &bm : state.bookmarks)
+                    if (bm.url == active->url)
+                      exists = true;
+                  if (!exists)
+                    state.bookmarks.push_back(
+                        {active->title.empty() ? active->url : active->title,
+                         active->url});
+                } else {
+                  std::erase_if(state.bookmarks, [&](const bookmark_item &bm) {
+                    return bm.url == active->url;
+                  });
+                }
+              }
             },
             [&](const toggle_bookmarks_bar &) {
               state.show_bookmarks_bar = !state.show_bookmarks_bar;
               state.app_menu_open = false;
             },
             [&](const toggle_sidebar &) {
-              state.sidebar_open = !state.sidebar_open;
+              if (state.vertical_tabs) {
+                state.sidebar_expanded = !state.sidebar_expanded;
+              } else {
+                state.sidebar_open = !state.sidebar_open;
+                if (state.sidebar_open &&
+                    state.active_sidebar_panel == sidebar_panel::none)
+                  state.active_sidebar_panel = sidebar_panel::bookmarks;
+                else if (!state.sidebar_open)
+                  state.active_sidebar_panel = sidebar_panel::none;
+              }
+              state.app_menu_open = false;
+            },
+            [&](const toggle_sidebar_expand &) {
+              state.sidebar_expanded = !state.sidebar_expanded;
+            },
+            [&](const toggle_vertical_tabs &) {
+              state.vertical_tabs = !state.vertical_tabs;
+              if (state.vertical_tabs) {
+                state.sidebar_open = true;
+                state.sidebar_expanded = true;
+              }
+              dismiss_overlays();
+            },
+            [&](const set_sidebar_panel &r) {
+              if (state.active_sidebar_panel == r.panel) {
+                state.active_sidebar_panel = sidebar_panel::none;
+                if (!state.vertical_tabs)
+                  state.sidebar_open = false;
+              } else {
+                state.active_sidebar_panel = r.panel;
+                state.sidebar_open = (r.panel != sidebar_panel::none) ||
+                                     state.vertical_tabs;
+              }
               state.app_menu_open = false;
             },
             [&](const toggle_app_menu &) {
-              state.app_menu_open = !state.app_menu_open;
+              const bool next = !state.app_menu_open;
+              dismiss_overlays();
+              state.app_menu_open = next;
+            },
+            [&](const open_urlbar &) {
+              dismiss_overlays();
+              state.urlbar_open = true;
+              scene.focus(scene.root().url_input());
+            },
+            [&](const close_urlbar &) {
+              state.urlbar_open = false;
+              scene.clearFocus();
+            },
+            [&](const open_tab_context_menu &r) {
+              dismiss_overlays();
+              state.context_menu = context_menu_state{
+                  .kind = context_menu_kind::tab,
+                  .x = r.x,
+                  .y = r.y,
+                  .target_tab = r.id,
+              };
+            },
+            [&](const open_page_context_menu &r) {
+              dismiss_overlays();
+              state.context_menu = context_menu_state{
+                  .kind = context_menu_kind::page,
+                  .x = r.x,
+                  .y = r.y,
+                  .target_tab = state.active_tab,
+                  .link_url = r.link_url,
+                  .selection = r.selection,
+                  .is_editable = r.is_editable,
+              };
+            },
+            [&](const copy_text &r) {
+              pb_clipboard_set_text(r.text.c_str());
+              state.context_menu = {};
+            },
+            [&](const page_copy &) {
+              if (const tab *active = state.current_tab())
+                engine.copy(active->id);
+              state.context_menu = {};
+            },
+            [&](const page_paste &) {
+              if (const tab *active = state.current_tab())
+                engine.paste(active->id);
+              state.context_menu = {};
+            },
+            [&](const page_select_all &) {
+              if (const tab *active = state.current_tab())
+                engine.select_all(active->id);
+              state.context_menu = {};
             },
             [&](const toggle_find &) {
               state.find.open = !state.find.open;
@@ -192,7 +471,7 @@ struct program {
                 if (const tab *active = state.current_tab())
                   engine.stop_find(active->id);
               }
-              state.app_menu_open = false;
+              dismiss_overlays();
             },
             [&](const close_find &) {
               state.find.open = false;
@@ -246,7 +525,10 @@ struct program {
                 break;
               }
             },
-            [&](const close_popups &) { state.app_menu_open = false; },
+            [&](const close_popups &) {
+              dismiss_overlays();
+              scene.clearFocus();
+            },
             [&](const set_era &r) {
               state.era = r.era;
               state.app_menu_open = false;
@@ -266,6 +548,9 @@ struct program {
                 engine.set_zoom(active->id, active->zoom_percent);
               }
             },
+            [&](const window_minimize &) { pb_window_minimize(); },
+            [&](const window_maximize &) { pb_window_toggle_maximize(); },
+            [&](const window_close &) { pb_window_request_close(); },
         },
         one);
   }
@@ -277,6 +562,7 @@ struct program {
       const auto snap = engine.poll(one.id);
       if (!snap)
         continue;
+      const bool url_changed = !snap->url.empty() && snap->url != one.url;
       if (!snap->title.empty())
         one.title = snap->title;
       if (!snap->url.empty()) {
@@ -284,6 +570,8 @@ struct program {
         one.secure =
             one.url.starts_with("https://") || one.url.starts_with("about:");
       }
+      if (url_changed)
+        record_history(one.title, one.url);
       one.loading = snap->loading;
       one.engine_can_go_back = snap->can_go_back;
       one.engine_can_go_forward = snap->can_go_forward;
@@ -292,6 +580,21 @@ struct program {
         if (state.find.open) {
           state.find.total_matches = snap->find_count;
           state.find.current_match = snap->find_active;
+        }
+        if (snap->context_menu_rev != 0 &&
+            snap->context_menu_rev != one.last_context_menu_rev) {
+          one.last_context_menu_rev = snap->context_menu_rev;
+          const auto &vp = scene.root().viewport_bounds();
+          dismiss_overlays();
+          state.context_menu = context_menu_state{
+              .kind = context_menu_kind::page,
+              .x = vp.left() + static_cast<float>(snap->ctx_x),
+              .y = vp.top() + static_cast<float>(snap->ctx_y),
+              .target_tab = one.id,
+              .link_url = snap->ctx_link_url,
+              .selection = snap->ctx_selection,
+              .is_editable = snap->ctx_is_editable,
+          };
         }
       }
     }
