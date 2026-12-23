@@ -28,7 +28,7 @@ struct program {
   browser_state state;
   requests queue;
   engine::stub_backend engine;
-  window_scene scene;
+  window_scene scene{std::in_place};
   skiff::scene::detail::PlainPaint paint;
   float initial_width = 1280.0f;
   float initial_height = 800.0f;

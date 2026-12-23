@@ -57,6 +57,11 @@ jobs:
             DISPLAY=:99 ./build-shoot/progressive-browser --software --width="$width" --height="$height" "$@" > "${out}.log" 2>&1 &
             local pid=$!
             sleep 3
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "Process exited early for ${out}:"
+              cat "${out}.log" || true
+              exit 1
+            fi
             DISPLAY=:99 xwd -root -silent | convert xwd:- "${out}.png"
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -64,13 +69,15 @@ jobs:
 
           capture proton_dark --era=proton --dark
           capture proton_light --era=proton --light
+          capture proton_compact --era=proton --dark --compact
           capture photon_dark --era=photon --dark
-          ls -lh proton_dark.png proton_light.png photon_dark.png
+          ls -lh proton_dark.png proton_light.png proton_compact.png photon_dark.png
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots-${{ github.sha }}
           path: |
             proton_dark.png
             proton_light.png
+            proton_compact.png
             photon_dark.png
           if-no-files-found: error
