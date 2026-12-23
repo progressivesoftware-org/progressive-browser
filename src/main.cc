@@ -40,9 +40,17 @@ namespace {
       opts.density = pb::ui_density::touch;
     } else if (arg == "--software") {
       opts.force_software = true;
+    } else if (arg == "--menu") {
+      opts.open_menu = true;
+    } else if (arg == "--find") {
+      opts.open_find = true;
+    } else if (arg == "--sidebar") {
+      opts.open_sidebar = true;
     } else if (arg.starts_with("--era=")) {
       if (const auto parsed = pb::era_of(arg.substr(6)))
         opts.era = *parsed;
+    } else if (arg.starts_with("--url=")) {
+      opts.initial_url = std::string(arg.substr(6));
     } else if (arg.starts_with("--width=")) {
       if (const auto parsed = parse_positive_int(arg.substr(8)))
         opts.width = *parsed;

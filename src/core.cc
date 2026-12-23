@@ -23,6 +23,13 @@ enum class ui_density {
   touch,
 };
 
+enum class find_option {
+  highlight_all,
+  match_case,
+  match_diacritics,
+  whole_words,
+};
+
 struct tab_id {
   std::uint64_t value = 0;
   friend constexpr bool operator==(tab_id, tab_id) = default;
@@ -38,6 +45,7 @@ struct tab {
   bool loading = false;
   bool secure = true;
   bool bookmarked = false;
+  int zoom_percent = 100;
 
   [[nodiscard]] bool can_go_back() const noexcept { return history_index > 0; }
   [[nodiscard]] bool can_go_forward() const noexcept {
@@ -48,6 +56,17 @@ struct tab {
 struct bookmark_item {
   std::string title;
   std::string url;
+};
+
+struct find_state {
+  bool open = false;
+  std::string query;
+  bool highlight_all = false;
+  bool match_case = false;
+  bool match_diacritics = false;
+  bool whole_words = false;
+  int current_match = 0;
+  int total_matches = 0;
 };
 
 struct browser_state {
@@ -63,6 +82,7 @@ struct browser_state {
   bool show_bookmarks_bar = true;
   bool sidebar_open = false;
   bool app_menu_open = false;
+  find_state find{};
   std::string status_text;
 
   [[nodiscard]] const tab *current_tab() const noexcept {
@@ -164,7 +184,7 @@ struct browser_state {
       {"mux", "https://github.com/j4niwzis/mux"},
       {"Firefox Source", "https://searchfox.org/mozilla-central/source/browser/themes/shared"},
   };
-  state.status_text = "pb.engine: stub viewport (Stage 1a M0 — Chromium/CEF integration in M3)";
+  state.status_text = "https://github.com/progressivesoftware-org/progressive-browser";
   return state;
 }
 

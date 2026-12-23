@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // pb.ui:tokens: Firefox era design tokens (colors and geometry metrics).
-// Reference values follow upstream Firefox Proton (ESR 140) and Photon (78 ESR)
-// theme stylesheets (browser/themes/shared/, MPL-2.0).
+// Reference values follow upstream Firefox Proton (ESR 140), Photon (78 ESR),
+// and Australis (29-56) theme stylesheets (browser/themes/shared/, MPL-2.0).
 export module pb.ui:tokens;
 
 import std;
@@ -17,6 +17,8 @@ struct chrome_palette {
   colour frame_bg = 0xFF1C1B22u;
   // NavBar and Bookmarks toolbar background (--toolbar-bgcolor).
   colour toolbar_bg = 0xFF2B2A33u;
+  // Top hairline between tab strip and nav-bar (used by Photon & Australis).
+  colour tab_strip_bottom_border = 0x00000000u;
   // Hairline separating chrome from web viewport (--chrome-content-separator-color).
   colour chrome_separator = 0xFF0C0C0Du;
   // Active tab surface (--tab-selected-bgcolor) and optional outline/shadow.
@@ -25,15 +27,19 @@ struct chrome_palette {
   colour tab_selected_shadow = 0x3D000000u;
   // Photon top accent bar on selected tab (--tab-line-color).
   colour tab_accent_line = 0xFF0A84FFu;
-  // Inactive tab hover and Photon vertical tab separator.
+  // Inactive tab hover and vertical tab separator.
   colour tab_hover_bg = 0xFF35343Cu;
   colour tab_separator = 0x44FBFBFEu;
   // Urlbar surface and border (--toolbar-field-background-color / focus).
   colour urlbar_bg = 0xFF1C1B22u;
   colour urlbar_border = 0xFF3B3A45u;
   colour urlbar_focus_border = 0xFF00DDFFu;
-  // Toolbar button hover background (--toolbarbutton-hover-background).
+  // Australis circular keyhole Back button fill & border.
+  colour keyhole_bg = 0xFFFFFFFFu;
+  colour keyhole_border = 0xFFA6AEB8u;
+  // Toolbar button hover / checked background.
   colour button_hover_bg = 0xFF42414Du;
+  colour button_checked_bg = 0xFF52525Eu;
   colour close_hover_bg = 0xFFE81123u;
   // Foreground text and icons.
   colour text = 0xFFFBFBFEu;
@@ -65,7 +71,9 @@ struct chrome_metrics {
   float tab_radius = 4.0f;
   float tab_min_width = 76.0f;
   float tab_max_width = 225.0f;
+  float tab_shoulder = 0.0f; // > 0 in Australis curved trapezoid tabs
   bool floating_tabs = true;
+  bool curved_tabs = false;
   bool tab_top_accent = false;
   bool tab_separators = false;
   // NavBar geometry.
@@ -74,21 +82,103 @@ struct chrome_metrics {
   float button_radius = 4.0f;
   float urlbar_height = 32.0f;
   float urlbar_radius = 4.0f;
-  // Bookmarks bar and popups.
+  bool keyhole_back = false;
+  bool separate_search_bar = false;
+  // Bookmarks bar, findbar, and popups.
   float bookmarks_height = 28.0f;
+  float findbar_height = 38.0f;
   float popup_radius = 8.0f;
   float font_ui = 13.0f;
-  float font_url = 14.0f;
+  float font_url = 13.5f;
   float font_small = 12.0f;
 };
 
 [[nodiscard]] constexpr chrome_palette palette_of(ui_era era,
                                                   color_scheme scheme) noexcept {
+  if (era == ui_era::australis) {
+    if (scheme == color_scheme::dark) {
+      return chrome_palette{
+          .frame_bg = 0xFF1B1E24u,
+          .toolbar_bg = 0xFF2D3139u,
+          .tab_strip_bottom_border = 0xFF16181Du,
+          .chrome_separator = 0xFF16181Du,
+          .tab_selected_bg = 0xFF2D3139u,
+          .tab_selected_border = 0xFF474D59u,
+          .tab_selected_shadow = 0x00000000u,
+          .tab_accent_line = 0xFF45A1FFu,
+          .tab_hover_bg = 0xFF262A32u,
+          .tab_separator = 0x44E6EAF0u,
+          .urlbar_bg = 0xFF1E2127u,
+          .urlbar_border = 0xFF474D59u,
+          .urlbar_focus_border = 0xFF45A1FFu,
+          .keyhole_bg = 0xFF393E47u,
+          .keyhole_border = 0xFF545B68u,
+          .button_hover_bg = 0xFF3D434Eu,
+          .button_checked_bg = 0xFF4B5260u,
+          .close_hover_bg = 0xFFE81123u,
+          .text = 0xFFF2F4F8u,
+          .text_dim = 0xFFC5CBD4u,
+          .text_muted = 0xFF8B93A1u,
+          .icon = 0xFFF2F4F8u,
+          .icon_dim = 0xFFC5CBD4u,
+          .icon_disabled = 0xFF666D7Au,
+          .accent = 0xFF45A1FFu,
+          .popup_bg = 0xFF2D3139u,
+          .popup_border = 0xFF474D59u,
+          .popup_hover = 0xFF3D434Eu,
+          .popup_separator = 0xFF474D59u,
+          .status_bg = 0xFF2D3139u,
+          .status_border = 0xFF474D59u,
+          .viewport_bg = 0xFF1B1E24u,
+          .viewport_card_bg = 0xFF2D3139u,
+          .viewport_card_border = 0xFF474D59u,
+      };
+    }
+    // Classic Firefox 29-56 Australis Light.
+    return chrome_palette{
+        .frame_bg = 0xFFD5DAE3u,
+        .toolbar_bg = 0xFFF5F6F7u,
+        .tab_strip_bottom_border = 0xFFAAB2BDu,
+        .chrome_separator = 0xFFAAB2BDu,
+        .tab_selected_bg = 0xFFF5F6F7u,
+        .tab_selected_border = 0xFFAAB2BDu,
+        .tab_selected_shadow = 0x00000000u,
+        .tab_accent_line = 0xFF0078D7u,
+        .tab_hover_bg = 0xFFE5E8EEu,
+        .tab_separator = 0x554D5560u,
+        .urlbar_bg = 0xFFFFFFFFu,
+        .urlbar_border = 0xFFB8BFC9u,
+        .urlbar_focus_border = 0xFF2B88D8u,
+        .keyhole_bg = 0xFFFFFFFFu,
+        .keyhole_border = 0xFFAAB2BDu,
+        .button_hover_bg = 0xFFE2E6ECu,
+        .button_checked_bg = 0xFFD4DBE5u,
+        .close_hover_bg = 0xFFE81123u,
+        .text = 0xFF1F2328u,
+        .text_dim = 0xFF4C535Eu,
+        .text_muted = 0xFF707885u,
+        .icon = 0xFF353B45u,
+        .icon_dim = 0xFF5A626Eu,
+        .icon_disabled = 0xFFA4ACB8u,
+        .accent = 0xFF0078D7u,
+        .popup_bg = 0xFFFFFFFFu,
+        .popup_border = 0xFFAAB2BDu,
+        .popup_hover = 0xFFECEFF3u,
+        .popup_separator = 0xFFDCE1E7u,
+        .status_bg = 0xFFF5F6F7u,
+        .status_border = 0xFFB8BFC9u,
+        .viewport_bg = 0xFFFFFFFFu,
+        .viewport_card_bg = 0xFFF5F6F7u,
+        .viewport_card_border = 0xFFD0D5DDu,
+    };
+  }
+
   if (era == ui_era::photon) {
     if (scheme == color_scheme::light) {
       return chrome_palette{
           .frame_bg = 0xFFE3E4E6u,
           .toolbar_bg = 0xFFF9F9FAu,
+          .tab_strip_bottom_border = 0xFFCCCCCCu,
           .chrome_separator = 0xFFCCCCCCu,
           .tab_selected_bg = 0xFFF9F9FAu,
           .tab_selected_border = 0xFFCCCCCCu,
@@ -100,6 +190,7 @@ struct chrome_metrics {
           .urlbar_border = 0xFFCCCCCCu,
           .urlbar_focus_border = 0xFF0A84FFu,
           .button_hover_bg = 0xFFE1E1E3u,
+          .button_checked_bg = 0xFFD2D2D5u,
           .close_hover_bg = 0xFFE81123u,
           .text = 0xFF0C0C0Du,
           .text_dim = 0xFF4A4A4Fu,
@@ -122,6 +213,7 @@ struct chrome_metrics {
     return chrome_palette{
         .frame_bg = 0xFF0C0C0Du,
         .toolbar_bg = 0xFF323234u,
+        .tab_strip_bottom_border = 0xFF0C0C0Du,
         .chrome_separator = 0xFF0C0C0Du,
         .tab_selected_bg = 0xFF323234u,
         .tab_selected_border = 0x00000000u,
@@ -133,6 +225,7 @@ struct chrome_metrics {
         .urlbar_border = 0xFF5B5B5Eu,
         .urlbar_focus_border = 0xFF45A1FFu,
         .button_hover_bg = 0xFF4A4A4Fu,
+        .button_checked_bg = 0xFF5A5A60u,
         .close_hover_bg = 0xFFE81123u,
         .text = 0xFFF9F9FAu,
         .text_dim = 0xFFD7D7DBu,
@@ -153,11 +246,12 @@ struct chrome_metrics {
     };
   }
 
-  // Proton (default) and Australis (shares Proton palette until M4).
+  // Firefox Proton (ESR 140 / 136+).
   if (scheme == color_scheme::light) {
     return chrome_palette{
         .frame_bg = 0xFFF0F0F4u,
         .toolbar_bg = 0xFFF9F9FBu,
+        .tab_strip_bottom_border = 0x00000000u,
         .chrome_separator = 0xFFD7D7DBu,
         .tab_selected_bg = 0xFFFFFFFFu,
         .tab_selected_border = 0x22000000u,
@@ -169,6 +263,7 @@ struct chrome_metrics {
         .urlbar_border = 0xFFDCDCE2u,
         .urlbar_focus_border = 0xFF0061E0u,
         .button_hover_bg = 0xFFE0E0E6u,
+        .button_checked_bg = 0xFFD2D2DAu,
         .close_hover_bg = 0xFFE81123u,
         .text = 0xFF15141Au,
         .text_dim = 0xFF5B5B66u,
@@ -195,8 +290,34 @@ struct chrome_metrics {
 [[nodiscard]] constexpr chrome_metrics metrics_of(ui_era era,
                                                   ui_density density) noexcept {
   chrome_metrics m{};
+  if (era == ui_era::australis) {
+    m.floating_tabs = false;
+    m.curved_tabs = true;
+    m.tab_top_accent = false;
+    m.tab_separators = true;
+    m.tab_margin_y = 4.0f;
+    m.tab_height = density == ui_density::compact ? 27.0f : 31.0f;
+    m.tab_strip_height = m.tab_height + m.tab_margin_y;
+    m.tab_gap = -10.0f; // Australis curved shoulders overlap adjacent tabs
+    m.tab_shoulder = 14.0f;
+    m.tab_radius = 0.0f;
+    m.tab_min_width = 96.0f;
+    m.tab_max_width = 230.0f;
+    m.navbar_height = density == ui_density::compact ? 34.0f : 38.0f;
+    m.button_size = density == ui_density::compact ? 26.0f : 28.0f;
+    m.button_radius = 2.0f;
+    m.urlbar_height = density == ui_density::compact ? 25.0f : 28.0f;
+    m.urlbar_radius = 2.0f;
+    m.keyhole_back = true;
+    m.separate_search_bar = true;
+    m.popup_radius = 4.0f;
+    m.font_url = density == ui_density::compact ? 12.5f : 13.0f;
+    return m;
+  }
+
   if (era == ui_era::photon) {
     m.floating_tabs = false;
+    m.curved_tabs = false;
     m.tab_top_accent = true;
     m.tab_separators = true;
     m.tab_margin_y = 0.0f;
@@ -210,6 +331,7 @@ struct chrome_metrics {
     m.navbar_height = density == ui_density::compact ? 32.0f : 38.0f;
     m.button_size = density == ui_density::compact ? 26.0f : 30.0f;
     m.urlbar_height = density == ui_density::compact ? 26.0f : 30.0f;
+    m.font_url = density == ui_density::compact ? 12.5f : 13.0f;
     return m;
   }
 
@@ -222,6 +344,7 @@ struct chrome_metrics {
     m.navbar_height = 32.0f;
     m.button_size = 26.0f;
     m.urlbar_height = 26.0f;
+    m.font_url = 12.5f;
     break;
   case ui_density::touch:
     m.tab_height = 41.0f;
@@ -230,6 +353,7 @@ struct chrome_metrics {
     m.navbar_height = 44.0f;
     m.button_size = 36.0f;
     m.urlbar_height = 36.0f;
+    m.font_url = 14.0f;
     break;
   case ui_density::normal:
     m.tab_height = 36.0f;
@@ -238,6 +362,7 @@ struct chrome_metrics {
     m.navbar_height = 40.0f;
     m.button_size = 32.0f;
     m.urlbar_height = 32.0f;
+    m.font_url = 13.5f;
     break;
   }
   return m;

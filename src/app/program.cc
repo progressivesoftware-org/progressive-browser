@@ -22,6 +22,10 @@ struct launch_options {
   int width = 1280;
   int height = 800;
   bool force_software = false;
+  bool open_menu = false;
+  bool open_find = false;
+  bool open_sidebar = false;
+  std::string initial_url;
 };
 
 struct program {
@@ -40,6 +44,17 @@ struct program {
     state.era = opts.era;
     state.scheme = opts.scheme;
     state.density = opts.density;
+    state.app_menu_open = opts.open_menu;
+    state.find.open = opts.open_find;
+    state.sidebar_open = opts.open_sidebar;
+    if (!opts.initial_url.empty()) {
+      if (tab *active = state.current_tab()) {
+        active->url = opts.initial_url;
+        active->title = opts.initial_url;
+        active->history = {opts.initial_url};
+        active->history_index = 0;
+      }
+    }
     if (const tab *active = state.current_tab())
       engine.navigate(active->id, active->url);
   }
@@ -49,14 +64,37 @@ struct program {
     return paint;
   }
 
+  void navigate_active(std::string target) {
+    if (target.empty())
+      return;
+    if (tab *active = state.current_tab()) {
+      if (target.find("://") == std::string::npos &&
+          !target.starts_with("about:"))
+        target = "https://" + target;
+      if (active->history_index + 1 < active->history.size())
+        active->history.resize(active->history_index + 1);
+      active->history.push_back(target);
+      active->history_index = active->history.size() - 1;
+      active->url = target;
+      active->title = target;
+      active->secure =
+          target.starts_with("https://") || target.starts_with("about:");
+      state.status_text = target;
+      state.app_menu_open = false;
+      engine.navigate(active->id, active->url);
+    }
+  }
+
   void apply_request(const request &one) {
     spl::visit(
         spl::overloaded{
             [&](const select_tab &r) {
               state.active_tab = r.id;
               state.app_menu_open = false;
-              if (const tab *active = state.current_tab())
+              if (const tab *active = state.current_tab()) {
+                state.status_text = active->url;
                 engine.navigate(active->id, active->url);
+              }
             },
             [&](const new_tab &r) {
               const tab_id id{state.next_tab_id++};
@@ -68,6 +106,7 @@ struct program {
                                        .history_index = 0,
                                        .secure = true});
               state.active_tab = id;
+              state.status_text = target;
               state.app_menu_open = false;
               engine.navigate(id, target);
             },
@@ -94,6 +133,7 @@ struct program {
                 --active->history_index;
                 active->url = active->history[active->history_index];
                 active->title = active->url;
+                state.status_text = active->url;
                 engine.navigate(active->id, active->url);
               }
             },
@@ -103,6 +143,7 @@ struct program {
                 ++active->history_index;
                 active->url = active->history[active->history_index];
                 active->title = active->url;
+                state.status_text = active->url;
                 engine.navigate(active->id, active->url);
               }
             },
@@ -110,25 +151,10 @@ struct program {
               if (const tab *active = state.current_tab())
                 engine.navigate(active->id, active->url);
             },
-            [&](const navigate &r) {
-              if (r.input.empty())
-                return;
-              if (tab *active = state.current_tab()) {
-                std::string target = r.input;
-                if (target.find("://") == std::string::npos &&
-                    !target.starts_with("about:"))
-                  target = "https://" + target;
-                if (active->history_index + 1 < active->history.size())
-                  active->history.resize(active->history_index + 1);
-                active->history.push_back(target);
-                active->history_index = active->history.size() - 1;
-                active->url = target;
-                active->title = target;
-                active->secure =
-                    target.starts_with("https://") || target.starts_with("about:");
-                state.app_menu_open = false;
-                engine.navigate(active->id, active->url);
-              }
+            [&](const navigate &r) { navigate_active(r.input); },
+            [&](const search_submit &r) {
+              if (!r.query.empty())
+                navigate_active("https://duckduckgo.com/?q=" + r.query);
             },
             [&](const toggle_bookmark &) {
               if (tab *active = state.current_tab())
@@ -145,6 +171,43 @@ struct program {
             [&](const toggle_app_menu &) {
               state.app_menu_open = !state.app_menu_open;
             },
+            [&](const toggle_find &) {
+              state.find.open = !state.find.open;
+              state.app_menu_open = false;
+            },
+            [&](const close_find &) { state.find.open = false; },
+            [&](const find_query_submit &r) {
+              state.find.query = r.query;
+              state.find.current_match = r.query.empty() ? 0 : 1;
+              state.find.total_matches = r.query.empty() ? 0 : 1;
+            },
+            [&](const find_step &r) {
+              if (state.find.total_matches <= 0)
+                return;
+              if (r.forward)
+                state.find.current_match =
+                    (state.find.current_match % state.find.total_matches) + 1;
+              else
+                state.find.current_match =
+                    state.find.current_match > 1 ? state.find.current_match - 1
+                                                 : state.find.total_matches;
+            },
+            [&](const toggle_find_opt &r) {
+              switch (r.opt) {
+              case find_option::highlight_all:
+                state.find.highlight_all = !state.find.highlight_all;
+                break;
+              case find_option::match_case:
+                state.find.match_case = !state.find.match_case;
+                break;
+              case find_option::match_diacritics:
+                state.find.match_diacritics = !state.find.match_diacritics;
+                break;
+              case find_option::whole_words:
+                state.find.whole_words = !state.find.whole_words;
+                break;
+              }
+            },
             [&](const close_popups &) { state.app_menu_open = false; },
             [&](const set_era &r) {
               state.era = r.era;
@@ -155,6 +218,14 @@ struct program {
                                  ? color_scheme::light
                                  : color_scheme::dark;
               state.app_menu_open = false;
+            },
+            [&](const zoom_change &r) {
+              if (tab *active = state.current_tab()) {
+                active->zoom_percent =
+                    r.delta == 0 ? 100
+                                 : std::clamp(active->zoom_percent + r.delta,
+                                              30, 300);
+              }
             },
         },
         one);

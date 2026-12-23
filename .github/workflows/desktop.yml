@@ -33,7 +33,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build-desktop
-          key: desktop-${{ matrix.machine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/workflows/desktop.yml', '.github/actions/desktop-setup/action.yml') }}
+          key: desktop-${{ matrix.machine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml') }}
+          restore-keys: |
+            desktop-${{ matrix.machine }}-
       - name: Clean stale archives
         run: rm -f build-desktop/progressive-browser-*-linux-${{ matrix.machine }}.tar.gz
       - name: Configure

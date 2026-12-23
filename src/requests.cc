@@ -23,15 +23,32 @@ struct reload_tab {};
 struct navigate {
   std::string input;
 };
+struct search_submit {
+  std::string query;
+};
 struct toggle_bookmark {};
 struct toggle_bookmarks_bar {};
 struct toggle_sidebar {};
 struct toggle_app_menu {};
+struct toggle_find {};
+struct close_find {};
+struct find_query_submit {
+  std::string query;
+};
+struct find_step {
+  bool forward = true;
+};
+struct toggle_find_opt {
+  find_option opt = find_option::highlight_all;
+};
 struct close_popups {};
 struct set_era {
   ui_era era = ui_era::proton;
 };
 struct toggle_scheme {};
+struct zoom_change {
+  int delta = 0; // 0 resets to 100%
+};
 
 using request = spl::variant<
     select_tab,
@@ -41,13 +58,20 @@ using request = spl::variant<
     go_forward,
     reload_tab,
     navigate,
+    search_submit,
     toggle_bookmark,
     toggle_bookmarks_bar,
     toggle_sidebar,
     toggle_app_menu,
+    toggle_find,
+    close_find,
+    find_query_submit,
+    find_step,
+    toggle_find_opt,
     close_popups,
     set_era,
-    toggle_scheme>;
+    toggle_scheme,
+    zoom_change>;
 
 class requests {
 public:
