@@ -30,10 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/desktop-setup
+      - uses: ./.github/actions/cef-setup
       - uses: actions/cache@v4
         with:
           path: build-desktop
-          key: desktop-${{ matrix.machine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml') }}
+          key: desktop-${{ matrix.machine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml', '.github/actions/cef-setup/action.yml') }}
           restore-keys: |
             desktop-${{ matrix.machine }}-
       - name: Clean stale archives
@@ -46,6 +47,8 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
             -DCMAKE_BUILD_RPATH='$ORIGIN' \
+            -DPB_CEF=ON \
+            -DPB_CEF_ROOT="$PB_CEF_ROOT" \
             -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
       - name: Build
         run: cmake --build build-desktop --target progressive-browser --parallel 4
@@ -68,13 +71,16 @@ jobs:
             | while IFS=$'\t' read -r asked found; do
                 cp -L "$found" "$staging/$asked"
               done
+          # Stage CEF runtime libraries, snapshots, and resource paks beside binary.
+          cp -a "$PB_CEF_ROOT/Release/." "$staging/"
+          cp -a "$PB_CEF_ROOT/Resources/." "$staging/"
           for built in $(find build-desktop -maxdepth 6 -name '*.so*' -type f); do
             name="$(basename "$built")"
             if ldd build-desktop/progressive-browser | grep -q "$name"; then
               cp -n "$built" "$staging/" || true
             fi
           done
-          cp LICENSE "$staging/LICENSE"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
           tar -czf "${staging}.tar.gz" -C build-desktop "$(basename "$staging")"
       - name: Upload
         uses: actions/upload-artifact@v4

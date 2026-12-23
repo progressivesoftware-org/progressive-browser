@@ -8,11 +8,6 @@ on:
         description: 'Viewport dimensions as WxH'
         required: false
         default: '1280x800'
-      reference_firefox:
-        description: 'Also capture real Firefox under Xvfb for side-by-side comparison'
-        type: boolean
-        required: false
-        default: true
 
 permissions:
   contents: read
@@ -24,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/desktop-setup
+      - uses: ./.github/actions/cef-setup
       - name: Install Xvfb and capture tools
         run: |
           sudo apt-get install -y --no-install-recommends \
@@ -31,21 +27,23 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build-shoot
-          key: shoot-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml') }}
+          key: shoot-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml', '.github/actions/cef-setup/action.yml') }}
           restore-keys: |
             shoot-${{ runner.os }}-
-      - name: Configure (software Skia)
+      - name: Configure (software Skia + live CEF OSR)
         run: |
           cmake -S . -B build-shoot -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DPB_GL=OFF \
+            -DPB_CEF=ON \
+            -DPB_CEF_ROOT="$PB_CEF_ROOT" \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
             -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
       - name: Build
         run: cmake --build build-shoot --target progressive-browser --parallel 4
-      - name: Capture multi-era Firefox GUI screenshots
+      - name: Capture live Chromium pages inside multi-era Firefox GUI
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -63,7 +61,7 @@ jobs:
             shift
             DISPLAY=:99 ./build-shoot/progressive-browser --software --width="$width" --height="$height" "$@" > "${out}.log" 2>&1 &
             local pid=$!
-            sleep 3
+            sleep 8
             if ! kill -0 "$pid" 2>/dev/null; then
               echo "Process exited early for ${out}:"
               cat "${out}.log" || true
@@ -72,59 +70,18 @@ jobs:
             DISPLAY=:99 xwd -root -silent | convert xwd:- "${out}.png"
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
+            echo "=== ${out}.log ==="
+            tail -n 20 "${out}.log" || true
           }
 
-          capture proton_dark --era=proton --dark
-          capture proton_light --era=proton --light
-          capture proton_compact --era=proton --dark --compact
-          capture proton_overlays --era=proton --dark --menu --find
-          capture photon_dark --era=photon --dark
-          capture australis_light --era=australis --light
-          ls -lh proton_dark.png proton_light.png proton_compact.png proton_overlays.png photon_dark.png australis_light.png
-      - name: Capture real Firefox reference screenshot
-        if: ${{ inputs.reference_firefox != false }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          IFS=x read -r width height <<< "${{ inputs.screen }}"
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-0t64 libdbus-glib-1-2 libxt6t64 libasound2t64 xz-utils
-          curl -fsSL -L -o /tmp/firefox.tar.xz \
-            "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
-          tar -xf /tmp/firefox.tar.xz -C /tmp
-          mkdir -p /tmp/ff-profile
-          cat <<'EOF' > /tmp/ff-profile/user.js
-          user_pref("browser.aboutwelcome.enabled", false);
-          user_pref("browser.startup.homepage_override.mstone", "ignore");
-          user_pref("browser.shell.checkDefaultBrowser", false);
-          user_pref("datareporting.policy.firstRunURL", "");
-          user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
-          user_pref("ui.systemUsesDarkTheme", 1);
-          user_pref("layout.css.prefers-color-scheme.content-override", 0);
-          user_pref("browser.tabs.inTitlebar", 1);
-          user_pref("browser.toolbars.bookmarks.visibility", "always");
-          EOF
-          Xvfb :98 -screen 0 "${width}x${height}x24" &
-          xvfb_pid=$!
-          trap 'kill $xvfb_pid 2>/dev/null || true' EXIT
-          sleep 2
-          DISPLAY=:98 /tmp/firefox/firefox --no-remote --profile /tmp/ff-profile \
-            --width "$width" --height "$height" "about:blank" > /tmp/ff.log 2>&1 &
-          ff_pid=$!
-          sleep 6
-          DISPLAY=:98 xwd -root -silent | convert xwd:- firefox_reference_dark.png || true
-          kill "$ff_pid" 2>/dev/null || true
-          wait "$ff_pid" 2>/dev/null || true
-          ls -lh firefox_reference_dark.png || true
+          capture live_proton_dark_example --era=proton --dark --url=https://example.com
+          capture live_proton_light_github --era=proton --light --url=https://github.com/progressivesoftware-org/progressive-browser
+          capture live_proton_overlays --era=proton --dark --menu --find --url=https://example.com
+          capture live_photon_dark_example --era=photon --dark --url=https://example.com
+          capture live_australis_light_example --era=australis --light --url=https://example.com
+          ls -lh live_*.png
       - uses: actions/upload-artifact@v4
         with:
-          name: screenshots-${{ github.sha }}
-          path: |
-            proton_dark.png
-            proton_light.png
-            proton_compact.png
-            proton_overlays.png
-            photon_dark.png
-            australis_light.png
-            firefox_reference_dark.png
-          if-no-files-found: warn
+          name: screenshots-live-${{ github.sha }}
+          path: live_*.png
+          if-no-files-found: error

@@ -45,11 +45,15 @@ struct tab {
   bool loading = false;
   bool secure = true;
   bool bookmarked = false;
+  bool engine_can_go_back = false;
+  bool engine_can_go_forward = false;
   int zoom_percent = 100;
 
-  [[nodiscard]] bool can_go_back() const noexcept { return history_index > 0; }
+  [[nodiscard]] bool can_go_back() const noexcept {
+    return engine_can_go_back || history_index > 0;
+  }
   [[nodiscard]] bool can_go_forward() const noexcept {
-    return history_index + 1 < history.size();
+    return engine_can_go_forward || history_index + 1 < history.size();
   }
 };
 

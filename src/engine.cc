@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// pb.engine: boundary between the native C++26 UI shell and the Chromium engine.
-// Stage 1a M0 provides a stub implementation; M3 connects Chromium/CEF OSR.
+// pb.engine: C++26 module wrapper over the pure-C pb_engine_capi.h ABI
+// (Chromium/CEF OSR in Stage 1a, custom ungoogled content/ in Stage 1b).
+module;
+#include "engine/pb_engine_capi.h"
+
 export module pb.engine;
 
 import std;
@@ -15,15 +18,220 @@ struct viewport_size {
   friend constexpr bool operator==(viewport_size, viewport_size) = default;
 };
 
-struct stub_backend {
-  viewport_size last_size{};
-  std::string active_url;
+struct tab_snapshot {
+  std::uint64_t frame_rev = 0;
+  int width = 0;
+  int height = 0;
+  bool loading = false;
+  bool can_go_back = false;
+  bool can_go_forward = false;
+  int find_count = 0;
+  int find_active = 0;
+  std::string title;
+  std::string url;
+  std::string status;
+};
 
-  void resize(viewport_size size) noexcept { last_size = size; }
-  void navigate(tab_id, std::string_view url) { active_url = std::string(url); }
-  [[nodiscard]] static constexpr std::string_view backend_name() noexcept {
-    return "stub (Stage 1a M0)";
+class live_backend {
+public:
+  live_backend() = default;
+  live_backend(const live_backend &) = delete;
+  live_backend &operator=(const live_backend &) = delete;
+  ~live_backend() { shutdown(); }
+
+  bool start(int argc, char **argv, bool software_rendering) {
+    return pb_engine_init(argc, argv, software_rendering ? 1 : 0) != 0;
   }
+
+  void shutdown() {
+    for (auto &[id, handle] : fTabs) {
+      if (handle)
+        pb_engine_tab_destroy(handle);
+    }
+    fTabs.clear();
+    pb_engine_shutdown();
+  }
+
+  void pump() { pb_engine_pump(); }
+
+  [[nodiscard]] bool is_live() const noexcept { return pb_engine_is_live() != 0; }
+
+  [[nodiscard]] std::string_view backend_name() const noexcept {
+    const char *name = pb_engine_backend_name();
+    return name ? std::string_view(name) : std::string_view("stub");
+  }
+
+  void ensure_tab(tab_id id, std::string_view url, int width, int height) {
+    if (!is_live())
+      return;
+    if (fTabs.contains(id.value))
+      return;
+    const std::string target(url);
+    pb_engine_tab *handle = pb_engine_tab_create(target.c_str(), width, height);
+    if (handle)
+      fTabs.emplace(id.value, handle);
+  }
+
+  void close_tab(tab_id id) {
+    const auto it = fTabs.find(id.value);
+    if (it == fTabs.end())
+      return;
+    if (it->second)
+      pb_engine_tab_destroy(it->second);
+    fTabs.erase(it);
+  }
+
+  void resize(tab_id id, int width, int height) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_resize(h, width, height);
+  }
+
+  void navigate(tab_id id, std::string_view url, int width = 1280,
+                int height = 680) {
+    if (!is_live())
+      return;
+    if (pb_engine_tab *h = find(id)) {
+      const std::string target(url);
+      pb_engine_tab_load_url(h, target.c_str());
+    } else {
+      ensure_tab(id, url, width, height);
+    }
+  }
+
+  void go_back(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_go_back(h);
+  }
+
+  void go_forward(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_go_forward(h);
+  }
+
+  void reload(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_reload(h);
+  }
+
+  void set_zoom(tab_id id, int zoom_percent) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_set_zoom(h, zoom_percent);
+  }
+
+  void find(tab_id id, std::string_view query, bool forward, bool match_case,
+            bool find_next) {
+    if (pb_engine_tab *h = find(id)) {
+      const std::string q(query);
+      pb_engine_tab_find(h, q.c_str(), forward ? 1 : 0, match_case ? 1 : 0,
+                         find_next ? 1 : 0);
+    }
+  }
+
+  void stop_find(tab_id id) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_stop_find(h);
+  }
+
+  void mouse_move(tab_id id, int x, int y, bool leave) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_mouse_move(h, x, y, leave ? 1 : 0);
+  }
+
+  void mouse_button(tab_id id, int x, int y, int button, bool mouse_up) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_mouse_button(h, x, y, button, mouse_up ? 1 : 0);
+  }
+
+  void mouse_wheel(tab_id id, int x, int y, int dx, int dy) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_mouse_wheel(h, x, y, dx, dy);
+  }
+
+  void key(tab_id id, int windows_vk, std::uint32_t mods, bool down) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_key(h, windows_vk, mods, down ? 1 : 0);
+  }
+
+  void text_commit(tab_id id, std::string_view utf8) {
+    pb_engine_tab *h = find(id);
+    if (!h)
+      return;
+    // Decode UTF-8 into Unicode scalar values for CEF KEYEVENT_CHAR.
+    std::size_t i = 0;
+    while (i < utf8.size()) {
+      const auto b0 = static_cast<unsigned char>(utf8[i]);
+      std::uint32_t cp = 0;
+      if (b0 < 0x80u) {
+        cp = b0;
+        ++i;
+      } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < utf8.size()) {
+        cp = ((b0 & 0x1Fu) << 6) |
+             (static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu);
+        i += 2;
+      } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < utf8.size()) {
+        cp = ((b0 & 0x0Fu) << 12) |
+             ((static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu) << 6) |
+             (static_cast<unsigned char>(utf8[i + 2]) & 0x3Fu);
+        i += 3;
+      } else {
+        ++i;
+        continue;
+      }
+      pb_engine_tab_char(h, cp);
+    }
+  }
+
+  [[nodiscard]] std::optional<tab_snapshot> poll(tab_id id) const {
+    pb_engine_tab *h = find(id);
+    if (!h)
+      return std::nullopt;
+    pb_engine_tab_state raw{};
+    if (!pb_engine_tab_poll(h, &raw))
+      return std::nullopt;
+    tab_snapshot out{};
+    out.frame_rev = raw.frame_rev;
+    out.width = raw.width;
+    out.height = raw.height;
+    out.loading = raw.loading != 0;
+    out.can_go_back = raw.can_go_back != 0;
+    out.can_go_forward = raw.can_go_forward != 0;
+    out.find_count = raw.find_count;
+    out.find_active = raw.find_active;
+    out.title = raw.title;
+    out.url = raw.url;
+    out.status = raw.status;
+    return out;
+  }
+
+  [[nodiscard]] bool copy_frame_if_newer(tab_id id, std::uint64_t &io_rev,
+                                         std::vector<std::uint8_t> &rgba,
+                                         int &out_w, int &out_h) const {
+    pb_engine_tab *h = find(id);
+    if (!h)
+      return false;
+    pb_engine_tab_state raw{};
+    if (!pb_engine_tab_poll(h, &raw) || raw.frame_rev == 0 ||
+        raw.frame_rev == io_rev || raw.width <= 0 || raw.height <= 0)
+      return false;
+    const std::size_t need =
+        static_cast<std::size_t>(raw.width) * static_cast<std::size_t>(raw.height) * 4u;
+    if (rgba.size() < need)
+      rgba.resize(need);
+    std::uint64_t got_rev = 0;
+    if (!pb_engine_tab_copy_rgba(h, rgba.data(), rgba.size(), &out_w, &out_h,
+                                 &got_rev))
+      return false;
+    io_rev = got_rev;
+    return true;
+  }
+
+private:
+  [[nodiscard]] pb_engine_tab *find(tab_id id) const noexcept {
+    const auto it = fTabs.find(id.value);
+    return it == fTabs.end() ? nullptr : it->second;
+  }
+
+  std::unordered_map<std::uint64_t, pb_engine_tab *> fTabs;
 };
 
 } // namespace pb::engine

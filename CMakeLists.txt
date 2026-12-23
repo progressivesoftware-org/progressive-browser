@@ -2,7 +2,8 @@
 cmake_minimum_required(VERSION 4.3.4 FATAL_ERROR)
 
 # Progressive Browser: C++26 modules on the j4niwzis/mux UI stack
-# (skiff, skiff-widgets, skiff-framework, Skia, SDL3) via cmake-everywhere.
+# (skiff, skiff-widgets, skiff-framework, Skia, SDL3) via cmake-everywhere,
+# paired with a pure-C pb.engine ABI (Chromium/CEF OSR in Stage 1a).
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/import-std.cmake)
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,6 +37,9 @@ if(NOT PB_GL)
 endif()
 add_compile_definitions(PB_VERSION_STRING="${PB_VERSION_STRING}")
 
+option(PB_CEF "Enable live Chromium off-screen rendering via CEF pure C API" OFF)
+set(PB_CEF_ROOT "" CACHE PATH "Path to unpacked CEF binary distribution")
+
 include(CheckCXXSymbolExists)
 check_cxx_symbol_exists(__GLIBCXX__ "version" pb_libstdcxx)
 if(pb_libstdcxx AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
@@ -53,6 +57,7 @@ endif()
 
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+set(CMAKE_BUILD_RPATH "$ORIGIN")
 
 # Full BMIs in every build: avoids clang 23 crashes when importing non-inline
 # deduced local-class definitions across modules.
@@ -108,13 +113,45 @@ cme_find_package(SDL3 REQUIRED)
 cme_find_package(skiff-widgets 0.1.0 REQUIRED)
 cme_find_package(skiff-framework 0.1.0 REQUIRED)
 
+# Pure-C engine ABI backend (no C++ ABI coupling with CEF/Chromium).
+if(PB_CEF)
+  if(NOT PB_CEF_ROOT OR NOT EXISTS "${PB_CEF_ROOT}/Release/libcef.so")
+    message(FATAL_ERROR
+      "PB_CEF=ON requires PB_CEF_ROOT pointing to an unpacked CEF distribution "
+      "containing Release/libcef.so (got '${PB_CEF_ROOT}')")
+  endif()
+  add_library(pb_engine_c STATIC src/engine/cef_capi.c)
+  set_target_properties(pb_engine_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  target_include_directories(pb_engine_c
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    PRIVATE "${PB_CEF_ROOT}")
+  target_link_libraries(pb_engine_c PUBLIC "${PB_CEF_ROOT}/Release/libcef.so" m pthread)
+  # Symlink CEF runtime binaries and resources beside progressive-browser so
+  # $ORIGIN RPATH and /proc/self/exe resource lookup work without bloating
+  # the CI build directory cache.
+  file(GLOB pb_cef_release_items "${PB_CEF_ROOT}/Release/*")
+  foreach(item IN LISTS pb_cef_release_items)
+    get_filename_component(name "${item}" NAME)
+    file(CREATE_LINK "${item}" "${CMAKE_CURRENT_BINARY_DIR}/${name}" SYMBOLIC)
+  endforeach()
+  file(GLOB pb_cef_resource_items "${PB_CEF_ROOT}/Resources/*")
+  foreach(item IN LISTS pb_cef_resource_items)
+    get_filename_component(name "${item}" NAME)
+    file(CREATE_LINK "${item}" "${CMAKE_CURRENT_BINARY_DIR}/${name}" SYMBOLIC)
+  endforeach()
+else()
+  add_library(pb_engine_c STATIC src/engine/stub_capi.c)
+  set_target_properties(pb_engine_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  target_include_directories(pb_engine_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # Browser model, typed requests, and engine boundary (independent of the UI).
 add_library(pb_core)
 target_sources(pb_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src
   FILES src/core.cc src/requests.cc src/engine.cc)
 target_compile_features(pb_core PUBLIC cxx_std_26)
 target_compile_options(pb_core PUBLIC ${pb_std_flags})
-target_link_libraries(pb_core PUBLIC splice)
+target_link_libraries(pb_core PUBLIC splice pb_engine_c)
 
 # Native Firefox-like UI shell on skiff + Skia + SDL3.
 add_library(pb_ui)
@@ -132,8 +169,8 @@ target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
 target_compile_features(progressive-browser PRIVATE cxx_std_26)
 target_link_libraries(progressive-browser PRIVATE pb_ui pb_core)
 
-# Normalize C++26 module flags across all targets in the build tree so CMake
-# synthesizes a single compatible `std` BMI for Clang 23.
+# Normalize C++26 module flags across all C++ targets in the build tree so
+# CMake synthesizes a single compatible `std` BMI for Clang 23.
 function(pb_targets_under dir out)
   get_property(found DIRECTORY ${dir} PROPERTY BUILDSYSTEM_TARGETS)
   get_property(subdirectories DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
@@ -145,6 +182,9 @@ function(pb_targets_under dir out)
 endfunction()
 pb_targets_under(${CMAKE_CURRENT_SOURCE_DIR} pb_all_targets)
 foreach(target IN LISTS pb_all_targets)
+  if(target STREQUAL "pb_engine_c")
+    continue()
+  endif()
   get_target_property(module_sets ${target} CXX_MODULE_SETS)
   get_target_property(imported ${target} IMPORTED)
   get_target_property(kind ${target} TYPE)

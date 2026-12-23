@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// pb_engine_capi.h: narrow C ABI separating the C++26/skiff UI shell from the
+// Chromium engine backend (CEF OSR in Stage 1a, custom ungoogled content/ in
+// Stage 1b). Keeping this boundary pure C avoids any libc++/libstdc++ ABI
+// collision with upstream Chromium/CEF binaries.
+#ifndef PB_ENGINE_CAPI_H
+#define PB_ENGINE_CAPI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct pb_engine_tab pb_engine_tab;
+
+typedef struct pb_engine_tab_state {
+  uint64_t frame_rev;
+  int width;
+  int height;
+  int loading;
+  int can_go_back;
+  int can_go_forward;
+  int find_count;
+  int find_active;
+  char title[512];
+  char url[2048];
+  char status[512];
+} pb_engine_tab_state;
+
+// Must be called at the very start of main() before SDL3/Skia initialization.
+// Returns >= 0 if this invocation was a Chromium helper subprocess that has
+// finished executing, or -1 to continue launching the browser process.
+int pb_engine_preinit(int argc, char **argv);
+
+// Initializes the browser engine process. Returns 1 on success, 0 on fallback.
+int pb_engine_init(int argc, char **argv, int software_rendering);
+
+// Shuts down the engine cleanly before process exit.
+void pb_engine_shutdown(void);
+
+// Pumps one slice of the engine's message loop on the UI thread.
+void pb_engine_pump(void);
+
+// Returns 1 when backed by a live Chromium engine, 0 for stub mode.
+int pb_engine_is_live(void);
+
+// Human-readable backend identifier.
+const char *pb_engine_backend_name(void);
+
+// Tab lifecycle and navigation.
+pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height);
+void pb_engine_tab_destroy(pb_engine_tab *tab);
+void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height);
+void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url);
+void pb_engine_tab_go_back(pb_engine_tab *tab);
+void pb_engine_tab_go_forward(pb_engine_tab *tab);
+void pb_engine_tab_reload(pb_engine_tab *tab);
+void pb_engine_tab_set_zoom(pb_engine_tab *tab, int zoom_percent);
+void pb_engine_tab_find(pb_engine_tab *tab, const char *query, int forward,
+                        int match_case, int find_next);
+void pb_engine_tab_stop_find(pb_engine_tab *tab);
+
+// Viewport input forwarding (viewport-local DIP coordinates).
+void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave);
+void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
+                                int mouse_up);
+void pb_engine_tab_mouse_wheel(pb_engine_tab *tab, int x, int y, int dx, int dy);
+void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
+                       int is_down);
+void pb_engine_tab_char(pb_engine_tab *tab, uint32_t codepoint);
+
+// Reads metadata and frame revision snapshot; returns 1 if valid.
+int pb_engine_tab_poll(pb_engine_tab *tab, pb_engine_tab_state *out_state);
+
+// Copies the latest RGBA8888 pixel frame into caller buffer.
+// Returns 1 if copied, 0 if no frame yet or buffer too small.
+int pb_engine_tab_copy_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
+                            size_t dst_bytes, int *out_w, int *out_h,
+                            uint64_t *out_rev);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // PB_ENGINE_CAPI_H

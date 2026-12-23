@@ -1,0 +1,881 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// cef_capi.c: pure C11 Chromium Embedded Framework (CEF 150) off-screen
+// rendering backend implementing pb_engine_capi.h with zero C++ ABI coupling.
+#define _POSIX_C_SOURCE 200809L
+
+#include "pb_engine_capi.h"
+
+#include <limits.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "include/capi/cef_app_capi.h"
+#include "include/capi/cef_browser_capi.h"
+#include "include/capi/cef_client_capi.h"
+#include "include/capi/cef_command_line_capi.h"
+#include "include/capi/cef_display_handler_capi.h"
+#include "include/capi/cef_find_handler_capi.h"
+#include "include/capi/cef_frame_capi.h"
+#include "include/capi/cef_life_span_handler_capi.h"
+#include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_render_handler_capi.h"
+#include "include/cef_api_hash.h"
+#include "include/cef_version.h"
+
+static int g_initialized = 0;
+static int g_software_mode = 0;
+static char g_root_cache_dir[PATH_MAX] = "";
+
+// ---- helpers ---------------------------------------------------------------
+
+static void set_cef_string(cef_string_t *dst, const char *utf8) {
+  memset(dst, 0, sizeof(*dst));
+  if (utf8 && utf8[0] != '\0')
+    cef_string_from_utf8(utf8, strlen(utf8), dst);
+}
+
+static void copy_cef_string_to_buf(const cef_string_t *src, char *dst,
+                                   size_t dst_size) {
+  if (!dst || dst_size == 0)
+    return;
+  dst[0] = '\0';
+  if (!src || !src->str || src->length == 0)
+    return;
+  cef_string_utf8_t utf8 = {0};
+  if (cef_string_to_utf8(src->str, src->length, &utf8) && utf8.str) {
+    size_t n = utf8.length < dst_size - 1 ? utf8.length : dst_size - 1;
+    memcpy(dst, utf8.str, n);
+    dst[n] = '\0';
+  }
+  cef_string_utf8_clear(&utf8);
+}
+
+static void append_switch(cef_command_line_t *cmd, const char *name) {
+  cef_string_t s = {0};
+  set_cef_string(&s, name);
+  cmd->append_switch(cmd, &s);
+  cef_string_clear(&s);
+}
+
+static int resolve_exe_dir(char *exe_path, size_t exe_size, char *dir_path,
+                           size_t dir_size) {
+  ssize_t len = readlink("/proc/self/exe", exe_path, exe_size - 1);
+  if (len <= 0)
+    return 0;
+  exe_path[len] = '\0';
+  const char *slash = strrchr(exe_path, '/');
+  if (!slash)
+    return 0;
+  size_t dlen = (size_t)(slash - exe_path);
+  if (dlen >= dir_size)
+    return 0;
+  memcpy(dir_path, exe_path, dlen);
+  dir_path[dlen] = '\0';
+  return 1;
+}
+
+// ---- cef_app_t (static singleton) ------------------------------------------
+
+typedef struct pb_cef_app {
+  cef_app_t app;
+} pb_cef_app;
+
+static void CEF_CALLBACK app_add_ref(cef_base_ref_counted_t *self) {
+  (void)self;
+}
+static int CEF_CALLBACK app_release(cef_base_ref_counted_t *self) {
+  (void)self;
+  return 0;
+}
+static int CEF_CALLBACK app_has_one_ref(cef_base_ref_counted_t *self) {
+  (void)self;
+  return 1;
+}
+static int CEF_CALLBACK app_has_at_least_one_ref(cef_base_ref_counted_t *self) {
+  (void)self;
+  return 1;
+}
+
+static void CEF_CALLBACK app_on_before_command_line(
+    cef_app_t *self, const cef_string_t *process_type,
+    cef_command_line_t *command_line) {
+  (void)self;
+  (void)process_type;
+  if (!command_line)
+    return;
+  // Privacy-aligned baseline switches: suppress unsolicited background traffic.
+  append_switch(command_line, "disable-background-networking");
+  append_switch(command_line, "disable-component-update");
+  append_switch(command_line, "disable-domain-reliability");
+  append_switch(command_line, "disable-sync");
+  append_switch(command_line, "metrics-recording-only");
+  append_switch(command_line, "no-first-run");
+  append_switch(command_line, "no-pings");
+  append_switch(command_line, "disable-dev-shm-usage");
+  if (g_software_mode) {
+    append_switch(command_line, "disable-gpu");
+    append_switch(command_line, "disable-gpu-compositing");
+  }
+  command_line->base.release(&command_line->base);
+}
+
+static pb_cef_app g_app = {0};
+
+static void init_app_singleton(void) {
+  memset(&g_app, 0, sizeof(g_app));
+  g_app.app.base.size = sizeof(cef_app_t);
+  g_app.app.base.add_ref = app_add_ref;
+  g_app.app.base.release = app_release;
+  g_app.app.base.has_one_ref = app_has_one_ref;
+  g_app.app.base.has_at_least_one_ref = app_has_at_least_one_ref;
+  g_app.app.on_before_command_line_processing = app_on_before_command_line;
+}
+
+// ---- ref-counted tab & CEF client handlers ---------------------------------
+
+typedef struct pb_client_wrap {
+  cef_client_t base;
+  pb_engine_tab *owner;
+} pb_client_wrap;
+
+typedef struct pb_render_wrap {
+  cef_render_handler_t base;
+  pb_engine_tab *owner;
+} pb_render_wrap;
+
+typedef struct pb_display_wrap {
+  cef_display_handler_t base;
+  pb_engine_tab *owner;
+} pb_display_wrap;
+
+typedef struct pb_load_wrap {
+  cef_load_handler_t base;
+  pb_engine_tab *owner;
+} pb_load_wrap;
+
+typedef struct pb_lifespan_wrap {
+  cef_life_span_handler_t base;
+  pb_engine_tab *owner;
+} pb_lifespan_wrap;
+
+typedef struct pb_find_wrap {
+  cef_find_handler_t base;
+  pb_engine_tab *owner;
+} pb_find_wrap;
+
+struct pb_engine_tab {
+  atomic_int ref_count;
+  pthread_mutex_t mu;
+
+  pb_client_wrap client;
+  pb_render_wrap render;
+  pb_display_wrap display;
+  pb_load_wrap load;
+  pb_lifespan_wrap lifespan;
+  pb_find_wrap find_handler;
+
+  cef_browser_t *browser;
+  int view_w;
+  int view_h;
+
+  uint8_t *rgba;
+  size_t rgba_cap;
+  pb_engine_tab_state state;
+};
+
+static void tab_add_ref(pb_engine_tab *tab) {
+  atomic_fetch_add_explicit(&tab->ref_count, 1, memory_order_relaxed);
+}
+
+static int tab_release(pb_engine_tab *tab) {
+  if (atomic_fetch_sub_explicit(&tab->ref_count, 1, memory_order_acq_rel) == 1) {
+    pthread_mutex_destroy(&tab->mu);
+    free(tab->rgba);
+    free(tab);
+    return 1;
+  }
+  return 0;
+}
+
+static int tab_has_one_ref(pb_engine_tab *tab) {
+  return atomic_load_explicit(&tab->ref_count, memory_order_acquire) == 1;
+}
+
+static int tab_has_at_least_one_ref(pb_engine_tab *tab) {
+  return atomic_load_explicit(&tab->ref_count, memory_order_acquire) >= 1;
+}
+
+#define DEFINE_WRAP_REFS(prefix, wrap_type)                                    \
+  static void CEF_CALLBACK prefix##_add_ref(cef_base_ref_counted_t *self) {    \
+    tab_add_ref(((wrap_type *)self)->owner);                                   \
+  }                                                                            \
+  static int CEF_CALLBACK prefix##_release(cef_base_ref_counted_t *self) {     \
+    return tab_release(((wrap_type *)self)->owner);                            \
+  }                                                                            \
+  static int CEF_CALLBACK prefix##_has_one(cef_base_ref_counted_t *self) {     \
+    return tab_has_one_ref(((wrap_type *)self)->owner);                        \
+  }                                                                            \
+  static int CEF_CALLBACK prefix##_has_any(cef_base_ref_counted_t *self) {     \
+    return tab_has_at_least_one_ref(((wrap_type *)self)->owner);               \
+  }
+
+DEFINE_WRAP_REFS(client, pb_client_wrap)
+DEFINE_WRAP_REFS(render, pb_render_wrap)
+DEFINE_WRAP_REFS(display, pb_display_wrap)
+DEFINE_WRAP_REFS(load, pb_load_wrap)
+DEFINE_WRAP_REFS(lifespan, pb_lifespan_wrap)
+DEFINE_WRAP_REFS(findh, pb_find_wrap)
+
+// ---- cef_render_handler_t --------------------------------------------------
+
+static void CEF_CALLBACK render_get_view_rect(cef_render_handler_t *self,
+                                              cef_browser_t *browser,
+                                              cef_rect_t *rect) {
+  pb_engine_tab *tab = ((pb_render_wrap *)self)->owner;
+  if (browser)
+    browser->base.release(&browser->base);
+  pthread_mutex_lock(&tab->mu);
+  rect->x = 0;
+  rect->y = 0;
+  rect->width = tab->view_w > 0 ? tab->view_w : 1280;
+  rect->height = tab->view_h > 0 ? tab->view_h : 680;
+  pthread_mutex_unlock(&tab->mu);
+}
+
+static int CEF_CALLBACK render_get_screen_info(cef_render_handler_t *self,
+                                               cef_browser_t *browser,
+                                               cef_screen_info_t *info) {
+  pb_engine_tab *tab = ((pb_render_wrap *)self)->owner;
+  if (browser)
+    browser->base.release(&browser->base);
+  if (!info)
+    return 0;
+  pthread_mutex_lock(&tab->mu);
+  int w = tab->view_w > 0 ? tab->view_w : 1280;
+  int h = tab->view_h > 0 ? tab->view_h : 680;
+  pthread_mutex_unlock(&tab->mu);
+  info->device_scale_factor = 1.0f;
+  info->depth = 24;
+  info->depth_per_component = 8;
+  info->is_monochrome = 0;
+  info->rect.x = 0;
+  info->rect.y = 0;
+  info->rect.width = w;
+  info->rect.height = h;
+  info->available_rect = info->rect;
+  return 1;
+}
+
+static void CEF_CALLBACK render_on_paint(cef_render_handler_t *self,
+                                         cef_browser_t *browser,
+                                         cef_paint_element_type_t type,
+                                         size_t dirty_count,
+                                         const cef_rect_t *dirty_rects,
+                                         const void *buffer, int width,
+                                         int height) {
+  pb_engine_tab *tab = ((pb_render_wrap *)self)->owner;
+  (void)dirty_count;
+  (void)dirty_rects;
+  if (browser)
+    browser->base.release(&browser->base);
+  if (type != PET_VIEW || !buffer || width <= 0 || height <= 0)
+    return;
+
+  const size_t pixels = (size_t)width * (size_t)height;
+  const size_t bytes = pixels * 4u;
+  const uint8_t *src = (const uint8_t *)buffer;
+
+  pthread_mutex_lock(&tab->mu);
+  if (bytes > tab->rgba_cap) {
+    uint8_t *grown = (uint8_t *)realloc(tab->rgba, bytes);
+    if (!grown) {
+      pthread_mutex_unlock(&tab->mu);
+      return;
+    }
+    tab->rgba = grown;
+    tab->rgba_cap = bytes;
+  }
+  uint8_t *dst = tab->rgba;
+  for (size_t i = 0; i < pixels; ++i) {
+    const size_t o = i * 4u;
+    dst[o + 0] = src[o + 2]; // R <- B
+    dst[o + 1] = src[o + 1]; // G <- G
+    dst[o + 2] = src[o + 0]; // B <- R
+    dst[o + 3] = 0xFFu;      // opaque viewport surface
+  }
+  tab->state.width = width;
+  tab->state.height = height;
+  tab->state.frame_rev++;
+  pthread_mutex_unlock(&tab->mu);
+}
+
+// ---- cef_display_handler_t -------------------------------------------------
+
+static void CEF_CALLBACK display_on_address_change(cef_display_handler_t *self,
+                                                   cef_browser_t *browser,
+                                                   cef_frame_t *frame,
+                                                   const cef_string_t *url) {
+  pb_engine_tab *tab = ((pb_display_wrap *)self)->owner;
+  int main_frame = frame ? frame->is_main(frame) : 0;
+  if (main_frame) {
+    pthread_mutex_lock(&tab->mu);
+    copy_cef_string_to_buf(url, tab->state.url, sizeof(tab->state.url));
+    pthread_mutex_unlock(&tab->mu);
+  }
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+static void CEF_CALLBACK display_on_title_change(cef_display_handler_t *self,
+                                                 cef_browser_t *browser,
+                                                 const cef_string_t *title) {
+  pb_engine_tab *tab = ((pb_display_wrap *)self)->owner;
+  pthread_mutex_lock(&tab->mu);
+  copy_cef_string_to_buf(title, tab->state.title, sizeof(tab->state.title));
+  pthread_mutex_unlock(&tab->mu);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+static void CEF_CALLBACK display_on_status_message(cef_display_handler_t *self,
+                                                   cef_browser_t *browser,
+                                                   const cef_string_t *value) {
+  pb_engine_tab *tab = ((pb_display_wrap *)self)->owner;
+  pthread_mutex_lock(&tab->mu);
+  copy_cef_string_to_buf(value, tab->state.status, sizeof(tab->state.status));
+  pthread_mutex_unlock(&tab->mu);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+// ---- cef_load_handler_t ----------------------------------------------------
+
+static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
+                                                      cef_browser_t *browser,
+                                                      int is_loading,
+                                                      int can_go_back,
+                                                      int can_go_forward) {
+  pb_engine_tab *tab = ((pb_load_wrap *)self)->owner;
+  pthread_mutex_lock(&tab->mu);
+  tab->state.loading = is_loading ? 1 : 0;
+  tab->state.can_go_back = can_go_back ? 1 : 0;
+  tab->state.can_go_forward = can_go_forward ? 1 : 0;
+  pthread_mutex_unlock(&tab->mu);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+// ---- cef_life_span_handler_t -----------------------------------------------
+
+static void CEF_CALLBACK lifespan_on_after_created(
+    cef_life_span_handler_t *self, cef_browser_t *browser) {
+  pb_engine_tab *tab = ((pb_lifespan_wrap *)self)->owner;
+  pthread_mutex_lock(&tab->mu);
+  if (tab->browser)
+    tab->browser->base.release(&tab->browser->base);
+  tab->browser = browser; // takes ownership of incoming ref
+  pthread_mutex_unlock(&tab->mu);
+}
+
+static void CEF_CALLBACK lifespan_on_before_close(
+    cef_life_span_handler_t *self, cef_browser_t *browser) {
+  pb_engine_tab *tab = ((pb_lifespan_wrap *)self)->owner;
+  pthread_mutex_lock(&tab->mu);
+  if (tab->browser) {
+    tab->browser->base.release(&tab->browser->base);
+    tab->browser = NULL;
+  }
+  pthread_mutex_unlock(&tab->mu);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+// ---- cef_find_handler_t ----------------------------------------------------
+
+static void CEF_CALLBACK find_on_result(cef_find_handler_t *self,
+                                        cef_browser_t *browser, int identifier,
+                                        int count,
+                                        const cef_rect_t *selection_rect,
+                                        int active_ordinal, int final_update) {
+  pb_engine_tab *tab = ((pb_find_wrap *)self)->owner;
+  (void)identifier;
+  (void)selection_rect;
+  (void)final_update;
+  pthread_mutex_lock(&tab->mu);
+  tab->state.find_count = count;
+  tab->state.find_active = active_ordinal;
+  pthread_mutex_unlock(&tab->mu);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+// ---- cef_client_t getters --------------------------------------------------
+
+static cef_render_handler_t *CEF_CALLBACK
+client_get_render_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->render.base;
+}
+
+static cef_display_handler_t *CEF_CALLBACK
+client_get_display_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->display.base;
+}
+
+static cef_load_handler_t *CEF_CALLBACK
+client_get_load_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->load.base;
+}
+
+static cef_life_span_handler_t *CEF_CALLBACK
+client_get_life_span_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->lifespan.base;
+}
+
+static cef_find_handler_t *CEF_CALLBACK
+client_get_find_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->find_handler.base;
+}
+
+// ---- public C API ----------------------------------------------------------
+
+int pb_engine_preinit(int argc, char **argv) {
+  cef_api_hash(CEF_API_VERSION, 0);
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--software") == 0)
+      g_software_mode = 1;
+  }
+#ifdef PB_FORCE_SOFTWARE
+  g_software_mode = 1;
+#endif
+  init_app_singleton();
+  cef_main_args_t args = {.argc = argc, .argv = argv};
+  return cef_execute_process(&args, &g_app.app, NULL);
+}
+
+int pb_engine_init(int argc, char **argv, int software_rendering) {
+  if (g_initialized)
+    return 1;
+  if (software_rendering)
+    g_software_mode = 1;
+  cef_api_hash(CEF_API_VERSION, 0);
+  init_app_singleton();
+
+  cef_main_args_t args = {.argc = argc, .argv = argv};
+  cef_settings_t settings = {0};
+  settings.size = sizeof(cef_settings_t);
+  settings.no_sandbox = 1;
+  settings.windowless_rendering_enabled = 1;
+  settings.multi_threaded_message_loop = 0;
+  settings.external_message_pump = 0;
+  settings.log_severity = LOGSEVERITY_WARNING;
+
+  char exe_path[PATH_MAX] = "";
+  char exe_dir[PATH_MAX] = "";
+  char locales_dir[PATH_MAX] = "";
+  if (resolve_exe_dir(exe_path, sizeof(exe_path), exe_dir, sizeof(exe_dir))) {
+    set_cef_string(&settings.browser_subprocess_path, exe_path);
+    set_cef_string(&settings.resources_dir_path, exe_dir);
+    snprintf(locales_dir, sizeof(locales_dir), "%s/locales", exe_dir);
+    set_cef_string(&settings.locales_dir_path, locales_dir);
+  }
+
+  // Ephemeral per-process root_cache_path with empty cache_path (RAM-only cache).
+  snprintf(g_root_cache_dir, sizeof(g_root_cache_dir), "/tmp/pb-cef-XXXXXX");
+  if (mkdtemp(g_root_cache_dir) != NULL)
+    set_cef_string(&settings.root_cache_path, g_root_cache_dir);
+
+  int ok = cef_initialize(&args, &settings, &g_app.app, NULL);
+  cef_string_clear(&settings.browser_subprocess_path);
+  cef_string_clear(&settings.resources_dir_path);
+  cef_string_clear(&settings.locales_dir_path);
+  cef_string_clear(&settings.root_cache_path);
+
+  if (ok)
+    g_initialized = 1;
+  return g_initialized;
+}
+
+void pb_engine_shutdown(void) {
+  if (!g_initialized)
+    return;
+  g_initialized = 0;
+  for (int i = 0; i < 10; ++i)
+    cef_do_message_loop_work();
+  cef_shutdown();
+}
+
+void pb_engine_pump(void) {
+  if (g_initialized)
+    cef_do_message_loop_work();
+}
+
+int pb_engine_is_live(void) { return g_initialized; }
+
+const char *pb_engine_backend_name(void) {
+  return g_initialized ? "CEF " CEF_VERSION " (OSR)" : "stub (CEF inactive)";
+}
+
+static cef_browser_t *acquire_browser(pb_engine_tab *tab) {
+  if (!tab)
+    return NULL;
+  pthread_mutex_lock(&tab->mu);
+  cef_browser_t *b = tab->browser;
+  if (b)
+    b->base.add_ref(&b->base);
+  pthread_mutex_unlock(&tab->mu);
+  return b;
+}
+
+pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
+  if (!g_initialized)
+    return NULL;
+  pb_engine_tab *tab = (pb_engine_tab *)calloc(1, sizeof(pb_engine_tab));
+  if (!tab)
+    return NULL;
+
+  atomic_init(&tab->ref_count, 1);
+  pthread_mutex_init(&tab->mu, NULL);
+  tab->view_w = width > 0 ? width : 1280;
+  tab->view_h = height > 0 ? height : 680;
+
+  tab->client.owner = tab;
+  tab->client.base.base.size = sizeof(cef_client_t);
+  tab->client.base.base.add_ref = client_add_ref;
+  tab->client.base.base.release = client_release;
+  tab->client.base.base.has_one_ref = client_has_one;
+  tab->client.base.base.has_at_least_one_ref = client_has_any;
+  tab->client.base.get_render_handler = client_get_render_handler;
+  tab->client.base.get_display_handler = client_get_display_handler;
+  tab->client.base.get_load_handler = client_get_load_handler;
+  tab->client.base.get_life_span_handler = client_get_life_span_handler;
+  tab->client.base.get_find_handler = client_get_find_handler;
+
+  tab->render.owner = tab;
+  tab->render.base.base.size = sizeof(cef_render_handler_t);
+  tab->render.base.base.add_ref = render_add_ref;
+  tab->render.base.base.release = render_release;
+  tab->render.base.base.has_one_ref = render_has_one;
+  tab->render.base.base.has_at_least_one_ref = render_has_any;
+  tab->render.base.get_view_rect = render_get_view_rect;
+  tab->render.base.get_screen_info = render_get_screen_info;
+  tab->render.base.on_paint = render_on_paint;
+
+  tab->display.owner = tab;
+  tab->display.base.base.size = sizeof(cef_display_handler_t);
+  tab->display.base.base.add_ref = display_add_ref;
+  tab->display.base.base.release = display_release;
+  tab->display.base.base.has_one_ref = display_has_one;
+  tab->display.base.base.has_at_least_one_ref = display_has_any;
+  tab->display.base.on_address_change = display_on_address_change;
+  tab->display.base.on_title_change = display_on_title_change;
+  tab->display.base.on_status_message = display_on_status_message;
+
+  tab->load.owner = tab;
+  tab->load.base.base.size = sizeof(cef_load_handler_t);
+  tab->load.base.base.add_ref = load_add_ref;
+  tab->load.base.base.release = load_release;
+  tab->load.base.base.has_one_ref = load_has_one;
+  tab->load.base.base.has_at_least_one_ref = load_has_any;
+  tab->load.base.on_loading_state_change = load_on_loading_state_change;
+
+  tab->lifespan.owner = tab;
+  tab->lifespan.base.base.size = sizeof(cef_life_span_handler_t);
+  tab->lifespan.base.base.add_ref = lifespan_add_ref;
+  tab->lifespan.base.base.release = lifespan_release;
+  tab->lifespan.base.base.has_one_ref = lifespan_has_one;
+  tab->lifespan.base.base.has_at_least_one_ref = lifespan_has_any;
+  tab->lifespan.base.on_after_created = lifespan_on_after_created;
+  tab->lifespan.base.on_before_close = lifespan_on_before_close;
+
+  tab->find_handler.owner = tab;
+  tab->find_handler.base.base.size = sizeof(cef_find_handler_t);
+  tab->find_handler.base.base.add_ref = findh_add_ref;
+  tab->find_handler.base.base.release = findh_release;
+  tab->find_handler.base.base.has_one_ref = findh_has_one;
+  tab->find_handler.base.base.has_at_least_one_ref = findh_has_any;
+  tab->find_handler.base.on_find_result = find_on_result;
+
+  cef_window_info_t win_info = {0};
+  win_info.size = sizeof(cef_window_info_t);
+  win_info.windowless_rendering_enabled = 1;
+  win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+
+  cef_browser_settings_t bsettings = {0};
+  bsettings.size = sizeof(cef_browser_settings_t);
+  bsettings.windowless_frame_rate = 60;
+  bsettings.background_color = 0xFFFFFFFFu;
+
+  cef_string_t cef_url = {0};
+  set_cef_string(&cef_url, url && url[0] ? url : "about:blank");
+
+  tab_add_ref(tab); // CEF takes ownership of the client reference
+  cef_browser_t *created = cef_browser_host_create_browser_sync(
+      &win_info, &tab->client.base, &cef_url, &bsettings, NULL, NULL);
+  cef_string_clear(&cef_url);
+
+  if (!created) {
+    tab_release(tab);
+    return NULL;
+  }
+  // on_after_created already stored a reference; release the extra returned ref.
+  created->base.release(&created->base);
+  return tab;
+}
+
+void pb_engine_tab_destroy(pb_engine_tab *tab) {
+  if (!tab)
+    return;
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    cef_browser_host_t *host = b->get_host(b);
+    if (host) {
+      host->close_browser(host, 1);
+      host->base.release(&host->base);
+    }
+    b->base.release(&b->base);
+  }
+  tab_release(tab);
+}
+
+void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height) {
+  if (!tab || width <= 0 || height <= 0)
+    return;
+  int changed = 0;
+  pthread_mutex_lock(&tab->mu);
+  if (tab->view_w != width || tab->view_h != height) {
+    tab->view_w = width;
+    tab->view_h = height;
+    changed = 1;
+  }
+  pthread_mutex_unlock(&tab->mu);
+  if (!changed)
+    return;
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    cef_browser_host_t *host = b->get_host(b);
+    if (host) {
+      host->was_resized(host);
+      host->base.release(&host->base);
+    }
+    b->base.release(&b->base);
+  }
+}
+
+void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {
+  if (!tab || !url)
+    return;
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_frame_t *frame = b->get_main_frame(b);
+  if (frame) {
+    cef_string_t cef_url = {0};
+    set_cef_string(&cef_url, url);
+    frame->load_url(frame, &cef_url);
+    cef_string_clear(&cef_url);
+    frame->base.release(&frame->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_go_back(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    b->go_back(b);
+    b->base.release(&b->base);
+  }
+}
+
+void pb_engine_tab_go_forward(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    b->go_forward(b);
+    b->base.release(&b->base);
+  }
+}
+
+void pb_engine_tab_reload(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    b->reload(b);
+    b->base.release(&b->base);
+  }
+}
+
+void pb_engine_tab_set_zoom(pb_engine_tab *tab, int zoom_percent) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    double ratio = (double)(zoom_percent > 10 ? zoom_percent : 100) / 100.0;
+    double level = log(ratio) / log(1.2);
+    host->set_zoom_level(host, level);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_find(pb_engine_tab *tab, const char *query, int forward,
+                        int match_case, int find_next) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    cef_string_t text = {0};
+    set_cef_string(&text, query ? query : "");
+    host->find(host, &text, forward ? 1 : 0, match_case ? 1 : 0,
+               find_next ? 1 : 0);
+    cef_string_clear(&text);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_stop_find(pb_engine_tab *tab) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    host->stop_finding(host, 1);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = 0};
+    host->send_mouse_move_event(host, &ev, leave ? 1 : 0);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
+                                int mouse_up) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    if (!mouse_up)
+      host->set_focus(host, 1);
+    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = 0};
+    cef_mouse_button_type_t mbt = MBT_LEFT;
+    if (button == 1)
+      mbt = MBT_MIDDLE;
+    else if (button == 2)
+      mbt = MBT_RIGHT;
+    host->send_mouse_click_event(host, &ev, mbt, mouse_up ? 1 : 0, 1);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_mouse_wheel(pb_engine_tab *tab, int x, int y, int dx,
+                               int dy) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = 0};
+    host->send_mouse_wheel_event(host, &ev, dx, dy);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
+                       int is_down) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    cef_key_event_t ev = {0};
+    ev.size = sizeof(cef_key_event_t);
+    ev.type = is_down ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
+    ev.modifiers = mods;
+    ev.windows_key_code = windows_vk;
+    ev.native_key_code = windows_vk;
+    host->send_key_event(host, &ev);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+void pb_engine_tab_char(pb_engine_tab *tab, uint32_t codepoint) {
+  cef_browser_t *b = acquire_browser(tab);
+  if (!b)
+    return;
+  cef_browser_host_t *host = b->get_host(b);
+  if (host) {
+    cef_key_event_t ev = {0};
+    ev.size = sizeof(cef_key_event_t);
+    ev.type = KEYEVENT_CHAR;
+    ev.windows_key_code = (int)codepoint;
+    ev.character = (char16_t)codepoint;
+    ev.unmodified_character = (char16_t)codepoint;
+    host->send_key_event(host, &ev);
+    host->base.release(&host->base);
+  }
+  b->base.release(&b->base);
+}
+
+int pb_engine_tab_poll(pb_engine_tab *tab, pb_engine_tab_state *out_state) {
+  if (!tab || !out_state)
+    return 0;
+  pthread_mutex_lock(&tab->mu);
+  *out_state = tab->state;
+  pthread_mutex_unlock(&tab->mu);
+  return 1;
+}
+
+int pb_engine_tab_copy_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
+                            size_t dst_bytes, int *out_w, int *out_h,
+                            uint64_t *out_rev) {
+  if (!tab || !dst_rgba)
+    return 0;
+  pthread_mutex_lock(&tab->mu);
+  const int w = tab->state.width;
+  const int h = tab->state.height;
+  const size_t need = (w > 0 && h > 0) ? (size_t)w * (size_t)h * 4u : 0u;
+  if (need == 0u || !tab->rgba || need > dst_bytes) {
+    pthread_mutex_unlock(&tab->mu);
+    return 0;
+  }
+  memcpy(dst_rgba, tab->rgba, need);
+  if (out_w)
+    *out_w = w;
+  if (out_h)
+    *out_h = h;
+  if (out_rev)
+    *out_rev = tab->state.frame_rev;
+  pthread_mutex_unlock(&tab->mu);
+  return 1;
+}

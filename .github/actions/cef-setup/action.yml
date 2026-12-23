@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Setup CEF 150 minimal runtime
+
+description: >-
+  Installs Chromium Linux runtime dependencies and downloads/caches the pinned
+  minimal CEF 150 binary distribution (Chromium 150.0.7871.323) for x86_64 or
+  arm64, exporting PB_CEF_ROOT into GITHUB_ENV.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Chromium/CEF runtime libraries
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get install -y --no-install-recommends \
+          libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+          libdrm2 libgbm1 libpango-1.0-0 libcairo2 libxcomposite1 libxdamage1 \
+          libxfixes3 libxrandr2 libexpat1 libasound2t64 libxshmfence1 xz-utils
+
+    - name: Restore cached CEF 150 minimal archive
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pb-cef
+        key: cef-${{ runner.arch }}-150.0.26-g3457369-minimal
+
+    - name: Download and unpack pinned CEF 150
+      shell: bash
+      run: |
+        set -euo pipefail
+        ver="150.0.26+g3457369+chromium-150.0.7871.323"
+        case "$(uname -m)" in
+          x86_64)
+            plat="linux64"
+            expected_sha1="8653327ec3e8addc6b8fbbf649001002c58046e2"
+            ;;
+          aarch64)
+            plat="linuxarm64"
+            expected_sha1="eecd5c6c97a326c36b2d9664a8ab9381e424d807"
+            ;;
+          *)
+            echo "Unsupported architecture: $(uname -m)"
+            exit 1
+            ;;
+        esac
+        dir_name="cef_binary_${ver}_${plat}_minimal"
+        cache_dir="$HOME/.cache/pb-cef"
+        mkdir -p "$cache_dir"
+        if [ ! -f "$cache_dir/${dir_name}/Release/libcef.so" ]; then
+          url_ver="${ver//+/%2B}"
+          url="https://cef-builds.spotifycdn.com/cef_binary_${url_ver}_${plat}_minimal.tar.xz"
+          archive="/tmp/cef.tar.xz"
+          echo "Fetching ${url}"
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$archive" "$url"
+          echo "${expected_sha1}  ${archive}" | sha1sum -c -
+          rm -rf "$cache_dir/${dir_name}"
+          tar -xJf "$archive" -C "$cache_dir"
+          rm -f "$archive"
+        fi
+        echo "PB_CEF_ROOT=${cache_dir}/${dir_name}" >> "$GITHUB_ENV"
+        ls -lh "${cache_dir}/${dir_name}/Release/libcef.so"

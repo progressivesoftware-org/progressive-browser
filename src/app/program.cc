@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// pb.app.program: owns browser state, drains typed UI requests, and drives the
-// skiff window scene between frames.
+// pb.app.program: owns browser state, drains typed UI requests, pumps the
+// live Chromium/CEF engine, and drives the skiff window scene between frames.
 export module pb.app.program;
 
 import std;
@@ -16,6 +16,8 @@ export namespace pb::app {
 using window_scene = skiff::scene::Scene<ui::browser_window>;
 
 struct launch_options {
+  int argc = 0;
+  char **argv = nullptr;
   ui_era era = ui_era::proton;
   color_scheme scheme = color_scheme::dark;
   ui_density density = ui_density::normal;
@@ -31,7 +33,7 @@ struct launch_options {
 struct program {
   browser_state state;
   requests queue;
-  engine::stub_backend engine;
+  engine::live_backend engine;
   window_scene scene{std::in_place};
   skiff::scene::detail::PlainPaint paint;
   float initial_width = 1280.0f;
@@ -55,8 +57,11 @@ struct program {
         active->history_index = 0;
       }
     }
-    if (const tab *active = state.current_tab())
-      engine.navigate(active->id, active->url);
+    engine.start(opts.argc, opts.argv, opts.force_software);
+    if (const tab *active = state.current_tab()) {
+      engine.ensure_tab(active->id, active->url, opts.width,
+                        std::max(200, opts.height - 113));
+    }
   }
 
   [[nodiscard]] window_scene &window() noexcept { return scene; }
@@ -64,12 +69,14 @@ struct program {
     return paint;
   }
 
+  void closing() { engine.shutdown(); }
+
   void navigate_active(std::string target) {
     if (target.empty())
       return;
     if (tab *active = state.current_tab()) {
       if (target.find("://") == std::string::npos &&
-          !target.starts_with("about:"))
+          !target.starts_with("about:") && !target.starts_with("data:"))
         target = "https://" + target;
       if (active->history_index + 1 < active->history.size())
         active->history.resize(active->history_index + 1);
@@ -93,12 +100,14 @@ struct program {
               state.app_menu_open = false;
               if (const tab *active = state.current_tab()) {
                 state.status_text = active->url;
-                engine.navigate(active->id, active->url);
+                engine.ensure_tab(active->id, active->url,
+                                  static_cast<int>(initial_width),
+                                  std::max(200, static_cast<int>(initial_height) - 113));
               }
             },
             [&](const new_tab &r) {
               const tab_id id{state.next_tab_id++};
-              const std::string target = r.url.empty() ? "about:newtab" : r.url;
+              const std::string target = r.url.empty() ? "about:blank" : r.url;
               state.tabs.push_back(tab{.id = id,
                                        .title = r.url.empty() ? "New Tab" : target,
                                        .url = target,
@@ -108,11 +117,13 @@ struct program {
               state.active_tab = id;
               state.status_text = target;
               state.app_menu_open = false;
-              engine.navigate(id, target);
+              engine.ensure_tab(id, target, static_cast<int>(initial_width),
+                                std::max(200, static_cast<int>(initial_height) - 113));
             },
             [&](const close_tab &r) {
               if (state.tabs.size() <= 1)
                 return;
+              engine.close_tab(r.id);
               std::size_t removed = state.tabs.size();
               for (std::size_t i = 0; i < state.tabs.size(); ++i) {
                 if (state.tabs[i].id == r.id) {
@@ -128,28 +139,32 @@ struct program {
                 state.active_tab = state.tabs.back().id;
             },
             [&](const go_back &) {
-              if (tab *active = state.current_tab();
-                  active && active->can_go_back()) {
-                --active->history_index;
-                active->url = active->history[active->history_index];
-                active->title = active->url;
-                state.status_text = active->url;
-                engine.navigate(active->id, active->url);
+              if (tab *active = state.current_tab()) {
+                if (engine.is_live()) {
+                  engine.go_back(active->id);
+                } else if (active->can_go_back()) {
+                  --active->history_index;
+                  active->url = active->history[active->history_index];
+                  active->title = active->url;
+                  state.status_text = active->url;
+                }
               }
             },
             [&](const go_forward &) {
-              if (tab *active = state.current_tab();
-                  active && active->can_go_forward()) {
-                ++active->history_index;
-                active->url = active->history[active->history_index];
-                active->title = active->url;
-                state.status_text = active->url;
-                engine.navigate(active->id, active->url);
+              if (tab *active = state.current_tab()) {
+                if (engine.is_live()) {
+                  engine.go_forward(active->id);
+                } else if (active->can_go_forward()) {
+                  ++active->history_index;
+                  active->url = active->history[active->history_index];
+                  active->title = active->url;
+                  state.status_text = active->url;
+                }
               }
             },
             [&](const reload_tab &) {
               if (const tab *active = state.current_tab())
-                engine.navigate(active->id, active->url);
+                engine.reload(active->id);
             },
             [&](const navigate &r) { navigate_active(r.input); },
             [&](const search_submit &r) {
@@ -173,15 +188,38 @@ struct program {
             },
             [&](const toggle_find &) {
               state.find.open = !state.find.open;
+              if (!state.find.open) {
+                if (const tab *active = state.current_tab())
+                  engine.stop_find(active->id);
+              }
               state.app_menu_open = false;
             },
-            [&](const close_find &) { state.find.open = false; },
+            [&](const close_find &) {
+              state.find.open = false;
+              if (const tab *active = state.current_tab())
+                engine.stop_find(active->id);
+            },
             [&](const find_query_submit &r) {
               state.find.query = r.query;
-              state.find.current_match = r.query.empty() ? 0 : 1;
-              state.find.total_matches = r.query.empty() ? 0 : 1;
+              if (const tab *active = state.current_tab();
+                  active && engine.is_live()) {
+                if (r.query.empty())
+                  engine.stop_find(active->id);
+                else
+                  engine.find(active->id, r.query, true, state.find.match_case,
+                              false);
+              } else {
+                state.find.current_match = r.query.empty() ? 0 : 1;
+                state.find.total_matches = r.query.empty() ? 0 : 1;
+              }
             },
             [&](const find_step &r) {
+              if (const tab *active = state.current_tab();
+                  active && engine.is_live() && !state.find.query.empty()) {
+                engine.find(active->id, state.find.query, r.forward,
+                            state.find.match_case, true);
+                return;
+              }
               if (state.find.total_matches <= 0)
                 return;
               if (r.forward)
@@ -225,19 +263,55 @@ struct program {
                     r.delta == 0 ? 100
                                  : std::clamp(active->zoom_percent + r.delta,
                                               30, 300);
+                engine.set_zoom(active->id, active->zoom_percent);
               }
             },
         },
         one);
   }
 
+  void sync_engine_metadata() {
+    if (!engine.is_live())
+      return;
+    for (tab &one : state.tabs) {
+      const auto snap = engine.poll(one.id);
+      if (!snap)
+        continue;
+      if (!snap->title.empty())
+        one.title = snap->title;
+      if (!snap->url.empty()) {
+        one.url = snap->url;
+        one.secure =
+            one.url.starts_with("https://") || one.url.starts_with("about:");
+      }
+      one.loading = snap->loading;
+      one.engine_can_go_back = snap->can_go_back;
+      one.engine_can_go_forward = snap->can_go_forward;
+      if (one.id == state.active_tab) {
+        state.status_text = snap->status;
+        if (state.find.open) {
+          state.find.total_matches = snap->find_count;
+          state.find.current_match = snap->find_active;
+        }
+      }
+    }
+  }
+
   void before_frame() {
+    engine.pump();
     for (const request &one : queue.drain())
       apply_request(one);
+    sync_engine_metadata();
     const auto &bounds = scene.root().fState.fBounds;
     const float w = bounds.width() > 1.0f ? bounds.width() : initial_width;
     const float h = bounds.height() > 1.0f ? bounds.height() : initial_height;
-    scene.root().sync(state, w, h, &queue);
+    const bool new_frame = scene.root().sync(state, &engine, w, h, &queue);
+    if (new_frame)
+      scene.repaintAll();
+  }
+
+  [[nodiscard]] double wake_in() const noexcept {
+    return engine.is_live() ? 16.0 : std::numeric_limits<double>::infinity();
   }
 };
 

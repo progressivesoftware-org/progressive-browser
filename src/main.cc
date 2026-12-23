@@ -25,6 +25,8 @@ namespace {
 
 [[nodiscard]] pb::app::launch_options parse_args(int argc, char **argv) {
   pb::app::launch_options opts{};
+  opts.argc = argc;
+  opts.argv = argv;
 #ifdef PB_FORCE_SOFTWARE
   opts.force_software = true;
 #endif
@@ -65,12 +67,13 @@ namespace {
 } // namespace
 
 int pb_main(int argc, char **argv) {
-  const pb::app::launch_options opts = parse_args(argc, argv);
+  pb::app::launch_options opts = parse_args(argc, argv);
+  const bool use_software =
+      opts.force_software || !pb::platform::gpu_can_be_had();
+  opts.force_software = use_software;
   const skiff::platform::events::kinds kinds;
   static std::optional<pb::app::program> held;
   pb::app::program &one = held.emplace(opts);
-  const bool use_software =
-      opts.force_software || !pb::platform::gpu_can_be_had();
   const skiff::platform::window::options how{
       .title = "Progressive Browser",
       .width = opts.width,

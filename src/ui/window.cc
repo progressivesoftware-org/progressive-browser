@@ -99,6 +99,137 @@ struct click_catcher : scene::Node {
   void forEachChild(auto &&) {}
 };
 
+// Live Chromium/CEF off-screen rendering viewport node inside the skiff scene.
+// Paints RGBA frames from pb.engine as SkImage and forwards pointer/wheel/key
+// events directly to the active Chromium tab.
+struct browser_viewport : scene::Node {
+  engine::live_backend *fEngine = nullptr;
+  tab_id fTab{};
+  std::uint64_t fUploadedRev = 0;
+  skia::Sp<skia::SkImage> fFrame;
+  std::vector<std::uint8_t> fScratch;
+
+  [[nodiscard]] bool has_frame() const noexcept { return fFrame != nullptr; }
+
+  [[nodiscard]] bool acceptsInput() const {
+    return fEngine != nullptr && fEngine->is_live();
+  }
+
+  bool sync_frame(engine::live_backend *eng, tab_id active, float x, float y,
+                  float width, float height) {
+    fEngine = eng;
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = true});
+    if (!fEngine || !fEngine->is_live()) {
+      fFrame.reset();
+      fUploadedRev = 0;
+      return false;
+    }
+    if (fTab != active) {
+      fTab = active;
+      fUploadedRev = 0;
+      fFrame.reset();
+    }
+    const int iw = std::max(1, static_cast<int>(std::lround(width)));
+    const int ih = std::max(1, static_cast<int>(std::lround(height)));
+    fEngine->resize(fTab, iw, ih);
+
+    int fw = 0, fh = 0;
+    if (fEngine->copy_frame_if_newer(fTab, fUploadedRev, fScratch, fw, fh)) {
+      fFrame = skia::imageFromRGBA(fw, fh, fScratch.data());
+      this->markDamaged();
+      return true;
+    }
+    return false;
+  }
+
+  template <class P> void drawSelf(P &p, float alpha) {
+    if (fFrame)
+      p.image(fFrame.get(), fState.fBounds, alpha);
+  }
+
+  using Node::onPointer;
+  void onPointer(scene::phase::target, const scene::pointer::move &at,
+                 scene::PointerReply &) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    const int lx = static_cast<int>(at.x - fState.fBounds.left());
+    const int ly = static_cast<int>(at.y - fState.fBounds.top());
+    fEngine->mouse_move(fTab, lx, ly, false);
+  }
+
+  void onPointer(scene::phase::target, const scene::pointer::down &at,
+                 scene::PointerReply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    const int lx = static_cast<int>(at.x - fState.fBounds.left());
+    const int ly = static_cast<int>(at.y - fState.fBounds.top());
+    fEngine->mouse_button(fTab, lx, ly, at.button, false);
+    reply.handle();
+  }
+
+  void onPointer(scene::phase::target, const scene::pointer::up &at,
+                 scene::PointerReply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    const int lx = static_cast<int>(at.x - fState.fBounds.left());
+    const int ly = static_cast<int>(at.y - fState.fBounds.top());
+    fEngine->mouse_button(fTab, lx, ly, at.button, true);
+    reply.handle();
+  }
+
+  void onPointer(scene::phase::target, const scene::pointer::scroll &at,
+                 scene::PointerReply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    const int lx = static_cast<int>(at.x - fState.fBounds.left());
+    const int ly = static_cast<int>(at.y - fState.fBounds.top());
+    fEngine->mouse_wheel(fTab, lx, ly, static_cast<int>(at.dx * 120.0f),
+                         static_cast<int>(at.dy * 120.0f));
+    reply.handle();
+  }
+
+  using Node::onKey;
+  void onKey(scene::phase::target, const scene::key::down &press,
+             scene::Reply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    namespace keys = scene::keys;
+    int vk = 0;
+    if (press.key == keys::kEnter) vk = 0x0D;
+    else if (press.key == keys::kBackspace) vk = 0x08;
+    else if (press.key == keys::kTab) vk = 0x09;
+    else if (press.key == keys::kLeft) vk = 0x25;
+    else if (press.key == keys::kUp) vk = 0x26;
+    else if (press.key == keys::kRight) vk = 0x27;
+    else if (press.key == keys::kDown) vk = 0x28;
+    else if (press.key == keys::kHome) vk = 0x24;
+    else if (press.key == keys::kEnd) vk = 0x23;
+    else if (press.key == keys::kDelete) vk = 0x2E;
+    if (vk != 0) {
+      fEngine->key(fTab, vk, 0u, true);
+      fEngine->key(fTab, vk, 0u, false);
+      reply.handle();
+    }
+  }
+
+  using Node::onText;
+  void onText(scene::phase::target, const scene::text::commit &typed,
+              scene::Reply &reply) {
+    if (!fEngine || !fEngine->is_live() || typed.text.empty())
+      return;
+    fEngine->text_commit(fTab, typed.text);
+    reply.handle();
+  }
+
+  void forEachChild(auto &&) {}
+};
+
 // Curved Bezier trapezoid tab background used by Firefox Australis (29-56).
 struct australis_tab_bg : scene::Node {
   colour fFill = 0u;
@@ -550,8 +681,9 @@ struct browser_window : scene::Node {
   nodes::Text fSidebarHeading{"Sidebar", 14.0f, 0u, true};
   nodes::Text fSidebarSub{"Vertical Tabs & Panels (M4)", 12.0f, 0u, false};
 
-  // BrowserViewport placeholder (replaced by live Chromium/CEF OSR texture in M3).
+  // BrowserViewport: live Chromium/CEF OSR surface + fallback placeholder card.
   nodes::Box<> fViewportBg{0u};
+  browser_viewport fViewport{};
   nodes::Box<> fCardBg{0u};
   nodes::Text fCardBrand{"Progressive Browser", 24.0f, 0u, true};
   nodes::Text fCardTitle{"", 15.0f, 0u, false};
@@ -647,7 +779,8 @@ struct browser_window : scene::Node {
     }
   }
 
-  void sync(const browser_state &state, float width, float height, requests *sink) {
+  bool sync(const browser_state &state, engine::live_backend *eng, float width,
+            float height, requests *sink) {
     fSink = sink;
     const chrome_palette p = palette_of(state.era, state.scheme);
     const chrome_metrics m = metrics_of(state.era, state.density);
@@ -1028,7 +1161,7 @@ struct browser_window : scene::Node {
                        .y = content_y + 42.0f,
                        .visible = state.sidebar_open});
 
-    // 5. BrowserViewport (placeholder surface until M3 Chromium/CEF OSR).
+    // 5. BrowserViewport (live Chromium/CEF OSR surface with fallback card).
     const float vp_x = sidebar_w;
     const float vp_w = std::max(120.0f, width - sidebar_w);
     fViewportBg.setColour(p.viewport_bg);
@@ -1039,6 +1172,11 @@ struct browser_window : scene::Node {
                        .height = content_h,
                        .relativeSize = scene::axes::kNone,
                        .visible = true});
+
+    const bool got_new_frame =
+        fViewport.sync_frame(eng, state.active_tab, vp_x, content_y, vp_w,
+                             content_h);
+    const bool show_placeholder = !fViewport.has_frame();
 
     const float card_w = std::min(620.0f, vp_w - 48.0f);
     const float card_h = 188.0f;
@@ -1053,13 +1191,13 @@ struct browser_window : scene::Node {
                    .relativeSize = scene::axes::kNone,
                    .cornerRadius = m.popup_radius,
                    .border = scene::Border{.colour = p.viewport_card_border, .width = 1.0f},
-                   .visible = true});
+                   .visible = show_placeholder});
 
     fCardBrand.setColour(p.text);
     fCardBrand.apply({.anchor = scene::anchor::kTopLeft,
                       .x = card_x + 28.0f,
                       .y = card_y + 24.0f,
-                      .visible = true});
+                      .visible = show_placeholder});
 
     fCardTitle.setText(active ? active->title : "No open tab");
     fCardTitle.setColour(p.text_dim);
@@ -1067,7 +1205,7 @@ struct browser_window : scene::Node {
                       .x = card_x + 28.0f,
                       .y = card_y + 64.0f,
                       .maxWidth = card_w - 56.0f,
-                      .visible = true});
+                      .visible = show_placeholder});
 
     fCardUrl.setText(active_url);
     fCardUrl.setColour(p.accent);
@@ -1075,7 +1213,7 @@ struct browser_window : scene::Node {
                     .x = card_x + 28.0f,
                     .y = card_y + 92.0f,
                     .maxWidth = card_w - 56.0f,
-                    .visible = true});
+                    .visible = show_placeholder});
 
     std::string meta = "UI Era: ";
     meta += era_name(state.era);
@@ -1088,11 +1226,11 @@ struct browser_window : scene::Node {
     fCardMeta.apply({.anchor = scene::anchor::kTopLeft,
                      .x = card_x + 28.0f,
                      .y = card_y + 124.0f,
-                     .visible = true});
+                     .visible = show_placeholder});
 
     const int zoom = active ? active->zoom_percent : 100;
     std::string engine_line = "Engine: ";
-    engine_line += engine::stub_backend::backend_name();
+    engine_line += eng ? eng->backend_name() : std::string_view("stub");
     engine_line += "   |   Zoom: ";
     engine_line += std::to_string(zoom) + "%";
     engine_line += "   |   Build: ";
@@ -1102,7 +1240,7 @@ struct browser_window : scene::Node {
     fCardEngine.apply({.anchor = scene::anchor::kTopLeft,
                        .x = card_x + 28.0f,
                        .y = card_y + 150.0f,
-                       .visible = true});
+                       .visible = show_placeholder});
 
     // 6. Firefox FindBar (Ctrl+F, docked at bottom of viewport).
     const float find_top = height - m.findbar_height;
@@ -1357,6 +1495,7 @@ struct browser_window : scene::Node {
       fMenuEraPhoton.apply({.visible = false});
       fMenuEraAustralis.apply({.visible = false});
     }
+    return got_new_frame;
   }
 
   void forEachChild(auto &&f) {
@@ -1403,6 +1542,7 @@ struct browser_window : scene::Node {
     f(fSidebarSub);
 
     f(fViewportBg);
+    f(fViewport);
     f(fCardBg);
     f(fCardBrand);
     f(fCardTitle);
