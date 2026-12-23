@@ -169,6 +169,8 @@ struct url_display : scene::Node {
   colour fMutedColour = 0xFF8F8F9Du;
   requests *fSink = nullptr;
 
+  url_display() { this->fState.setCursor(scene::cursor::text{}); }
+
   [[nodiscard]] bool acceptsInput() const { return true; }
   [[nodiscard]] bool onClick(float, float) {
     if (fSink)
@@ -239,16 +241,48 @@ struct browser_viewport : scene::Node {
   std::uint64_t fUploadedRev = 0;
   skia::Sp<skia::SkImage> fFrame;
   std::vector<std::uint8_t> fScratch;
+  bool fCanConsumeEscape = true;
+  bool fDragging = false;
+  std::chrono::steady_clock::time_point fLastClickTime{};
+  int fLastClickX = 0;
+  int fLastClickY = 0;
+  int fLastClickBtn = 0;
+  int fClickCount = 1;
 
   [[nodiscard]] bool has_frame() const noexcept { return fFrame != nullptr; }
 
   [[nodiscard]] bool acceptsInput() const {
     return fEngine != nullptr && fEngine->is_live();
   }
+  [[nodiscard]] bool focusable() const { return acceptsInput(); }
+  [[nodiscard]] bool takesFocusOnPress() const { return acceptsInput(); }
+  // Reporting text_box semantics instructs skiff-framework to enable SDL3
+  // text input (UTF-8 / IME) whenever the user clicks into a live web page.
+  [[nodiscard]] scene::Semantics semantics() const {
+    return scene::Semantics{.fRole = scene::semantic_role::text_box{}};
+  }
 
-  bool sync_frame(engine::live_backend *eng, tab_id active, float x, float y,
-                  float width, float height) {
+  static scene::Cursor cursor_for_engine(int cursor_type) noexcept {
+    switch (cursor_type) {
+    case 1: // PB_CURSOR_POINTER
+      return scene::cursor::hand{};
+    case 2: // PB_CURSOR_TEXT
+      return scene::cursor::text{};
+    case 7: // PB_CURSOR_EW_RESIZE
+      return scene::cursor::resize_horizontal{};
+    case 8: // PB_CURSOR_NS_RESIZE
+      return scene::cursor::resize_vertical{};
+    default:
+      return scene::cursor::arrow{};
+    }
+  }
+
+  bool sync_frame(engine::live_backend *eng, tab_id active, int cursor_type,
+                  bool can_consume_escape, float x, float y, float width,
+                  float height) {
     fEngine = eng;
+    fCanConsumeEscape = can_consume_escape;
+    this->fState.setCursor(cursor_for_engine(cursor_type));
     this->apply({.anchor = scene::anchor::kTopLeft,
                  .x = x,
                  .y = y,
@@ -300,7 +334,22 @@ struct browser_viewport : scene::Node {
       return;
     const int lx = static_cast<int>(at.x - fState.fBounds.left());
     const int ly = static_cast<int>(at.y - fState.fBounds.top());
-    fEngine->mouse_button(fTab, lx, ly, at.button, false);
+    const auto now = std::chrono::steady_clock::now();
+    const bool consecutive =
+        at.button == fLastClickBtn &&
+        (now - fLastClickTime) <= std::chrono::milliseconds(450) &&
+        std::abs(lx - fLastClickX) <= 6 && std::abs(ly - fLastClickY) <= 6;
+    fClickCount = consecutive ? std::min(3, fClickCount + 1) : 1;
+    fLastClickTime = now;
+    fLastClickX = lx;
+    fLastClickY = ly;
+    fLastClickBtn = at.button;
+    if (at.button == 1) {
+      fDragging = true;
+      reply.capturePointer();
+    }
+    fEngine->mouse_button(fTab, lx, ly, at.button, false, fClickCount);
+    reply.requestFocus();
     reply.handle();
   }
 
@@ -310,8 +359,23 @@ struct browser_viewport : scene::Node {
       return;
     const int lx = static_cast<int>(at.x - fState.fBounds.left());
     const int ly = static_cast<int>(at.y - fState.fBounds.top());
-    fEngine->mouse_button(fTab, lx, ly, at.button, true);
+    if (at.button == 1 && fDragging) {
+      fDragging = false;
+      reply.releasePointer();
+    }
+    fEngine->mouse_button(fTab, lx, ly, at.button, true, fClickCount);
     reply.handle();
+  }
+
+  void onPointer(scene::phase::target, const scene::pointer::cancel &,
+                 scene::PointerReply &reply) {
+    if (fDragging) {
+      fDragging = false;
+      reply.releasePointer();
+      if (fEngine && fEngine->is_live())
+        fEngine->mouse_button(fTab, fLastClickX, fLastClickY, 1, true, 1);
+      reply.handle();
+    }
   }
 
   void onPointer(scene::phase::target, const scene::pointer::scroll &at,
@@ -331,20 +395,77 @@ struct browser_viewport : scene::Node {
     if (!fEngine || !fEngine->is_live())
       return;
     namespace keys = scene::keys;
+    namespace mod = scene::modifier;
+    const bool shift = press.modifiers.has<mod::shift>();
+    const bool ctrl = press.modifiers.has<mod::control>();
+    const bool alt = press.modifiers.has<mod::alt>();
+    const bool super = press.modifiers.has<mod::super>();
+
+    // Allow Firefox browser chrome shortcuts to bubble up to browser_window.
+    if (press.key == keys::kEscape && !fCanConsumeEscape)
+      return;
+    if (ctrl && shift && (press.key == keys::kT || press.key == keys::kB ||
+                          press.key == keys::kTab))
+      return;
+    if (ctrl && !alt && !shift &&
+        (press.key == keys::kT || press.key == keys::kW ||
+         press.key == keys::kL || press.key == keys::kR ||
+         press.key == keys::kF || press.key == keys::kJ ||
+         press.key == keys::kTab ||
+         (press.key.code >= keys::k0.code && press.key.code <= keys::k9.code)))
+      return;
+    if (alt && !ctrl && (press.key == keys::kLeft || press.key == keys::kRight))
+      return;
+
+    // Route standard page clipboard & select-all directly through CEF frame ops.
+    if (ctrl && !alt && !shift) {
+      if (press.key == keys::kC) {
+        fEngine->copy(fTab);
+        reply.handle();
+        return;
+      }
+      if (press.key == keys::kV) {
+        fEngine->paste(fTab);
+        reply.handle();
+        return;
+      }
+      if (press.key == keys::kA) {
+        fEngine->select_all(fTab);
+        reply.handle();
+        return;
+      }
+    }
+
+    const std::uint32_t cef_mods =
+        (shift ? (1u << 1) : 0u) | (ctrl ? (1u << 2) : 0u) |
+        (alt ? (1u << 3) : 0u) | (super ? (1u << 7) : 0u);
+
     int vk = 0;
     if (press.key == keys::kEnter) vk = 0x0D;
     else if (press.key == keys::kBackspace) vk = 0x08;
     else if (press.key == keys::kTab) vk = 0x09;
+    else if (press.key == keys::kSpace) vk = 0x20;
+    else if (press.key == keys::kEscape) vk = 0x1B;
+    else if (press.key == keys::kPageUp) vk = 0x21;
+    else if (press.key == keys::kPageDown) vk = 0x22;
+    else if (press.key == keys::kEnd) vk = 0x23;
+    else if (press.key == keys::kHome) vk = 0x24;
     else if (press.key == keys::kLeft) vk = 0x25;
     else if (press.key == keys::kUp) vk = 0x26;
     else if (press.key == keys::kRight) vk = 0x27;
     else if (press.key == keys::kDown) vk = 0x28;
-    else if (press.key == keys::kHome) vk = 0x24;
-    else if (press.key == keys::kEnd) vk = 0x23;
     else if (press.key == keys::kDelete) vk = 0x2E;
+    else if (press.key == keys::kPeriod && (ctrl || alt || super)) vk = 0xBE;
+    else if ((ctrl || alt || super) &&
+             press.key.code >= keys::kA.code && press.key.code <= keys::kZ.code)
+      vk = 'A' + static_cast<int>(press.key.code - keys::kA.code);
+    else if ((ctrl || alt || super) &&
+             press.key.code >= keys::k0.code && press.key.code <= keys::k9.code)
+      vk = '0' + static_cast<int>(press.key.code - keys::k0.code);
+
     if (vk != 0) {
-      fEngine->key(fTab, vk, 0u, true);
-      fEngine->key(fTab, vk, 0u, false);
+      fEngine->key(fTab, vk, cef_mods, true);
+      fEngine->key(fTab, vk, cef_mods, false);
       reply.handle();
     }
   }
@@ -1257,8 +1378,198 @@ struct config_pref_row : scene::Node {
   }
 };
 
-// Native skiff internal pages: about:preferences (Firefox Settings) and
-// about:config (advanced preference editor), backed directly by pb.storage.
+struct shortcut_tile : scene::Node {
+  nodes::Box<> fIconTile{0u};
+  nodes::Icon fIcon{icons::globe(), 0u};
+  nodes::Text fLabel{"", 12.0f, 0u, false};
+  requests *fSink = nullptr;
+  std::optional<request> fAction;
+
+  shortcut_tile() { fLabel.setElided(true); }
+
+  [[nodiscard]] bool acceptsInput() const { return fAction.has_value(); }
+  [[nodiscard]] bool hoverChangesAppearance() const { return fAction.has_value(); }
+  [[nodiscard]] bool onClick(float, float) {
+    if (fSink && fAction)
+      fSink->ask(*fAction);
+    return true;
+  }
+
+  void configure(requests *sink, const chrome_palette &p,
+                 const chrome_metrics &m, nodes::IconShape icon,
+                 colour icon_colour, std::string label, request action, float x,
+                 float y, float width, float height) {
+    fSink = sink;
+    fAction = std::move(action);
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = m.popup_radius,
+                 .background = 0u,
+                 .hoverBackground = p.button_hover_bg,
+                 .visible = true});
+    const float tile_sz = 48.0f;
+    fIconTile.setColour(p.viewport_card_bg);
+    fIconTile.apply({.anchor = scene::anchor::kTopCentre,
+                     .origin = scene::anchor::kTopCentre,
+                     .x = 0.0f,
+                     .y = 10.0f,
+                     .width = tile_sz,
+                     .height = tile_sz,
+                     .relativeSize = scene::axes::kNone,
+                     .cornerRadius = 10.0f,
+                     .border = scene::Border{.colour = p.viewport_card_border,
+                                             .width = 1.0f},
+                     .visible = true});
+    fIcon.setShape(std::move(icon));
+    fIcon.setColour(icon_colour);
+    fIcon.apply({.anchor = scene::anchor::kTopCentre,
+                 .origin = scene::anchor::kCentre,
+                 .x = 0.0f,
+                 .y = 34.0f,
+                 .width = 20.0f,
+                 .height = 20.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = true});
+    fLabel.setText(std::move(label));
+    fLabel.setColour(p.text);
+    fLabel.apply({.anchor = scene::anchor::kBottomCentre,
+                  .origin = scene::anchor::kBottomCentre,
+                  .x = 0.0f,
+                  .y = -10.0f,
+                  .maxWidth = width - 12.0f,
+                  .visible = true});
+  }
+
+  void hide() { this->apply({.visible = false}); }
+
+  void forEachChild(auto &&f) {
+    f(fIconTile);
+    f(fIcon);
+    f(fLabel);
+  }
+};
+
+[[nodiscard]] inline std::string format_bytes(std::int64_t bytes) {
+  if (bytes <= 0)
+    return "0 B";
+  if (bytes < 1024)
+    return std::to_string(bytes) + " B";
+  const auto fmt_tenths = [](std::int64_t val, std::int64_t unit,
+                             const char *suffix) {
+    const std::int64_t tenths = (val * 10 + unit / 2) / unit;
+    return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) +
+           suffix;
+  };
+  if (bytes < 1024LL * 1024)
+    return fmt_tenths(bytes, 1024LL, " KB");
+  if (bytes < 1024LL * 1024 * 1024)
+    return fmt_tenths(bytes, 1024LL * 1024, " MB");
+  return fmt_tenths(bytes, 1024LL * 1024 * 1024, " GB");
+}
+
+struct download_row : scene::Node {
+  nodes::Icon fIcon{icons::downloads(), 0u};
+  nodes::Text fName{"", 12.5f, 0u, true};
+  nodes::Text fMeta{"", 11.0f, 0u, false};
+  nodes::Box<> fTrack{0u};
+  nodes::Box<> fFill{0u};
+
+  download_row() {
+    fName.setElided(true);
+    fMeta.setElided(true);
+  }
+
+  void configure(const chrome_palette &p, const chrome_metrics &m,
+                 const download_entry &item, float x, float y, float width,
+                 float height) {
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = m.button_radius,
+                 .background = p.viewport_card_bg,
+                 .visible = true});
+    fIcon.setColour(item.complete ? p.accent : p.icon_dim);
+    fIcon.apply({.anchor = scene::anchor::kCentreLeft,
+                 .origin = scene::anchor::kCentre,
+                 .x = 20.0f,
+                 .y = 0.0f,
+                 .width = 16.0f,
+                 .height = 16.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = true});
+    fName.setText(item.filename.empty() ? "download" : item.filename);
+    fName.setColour(p.text);
+    fName.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 38.0f,
+                 .y = 7.0f,
+                 .maxWidth = std::max(60.0f, width - 50.0f),
+                 .visible = true});
+    std::string meta;
+    if (item.canceled) {
+      meta = "Canceled";
+    } else if (item.complete) {
+      meta = "Completed  -  " +
+             format_bytes(item.total_bytes > 0 ? item.total_bytes
+                                               : item.received_bytes);
+    } else {
+      const int pct = std::clamp(item.percent, 0, 100);
+      meta = std::to_string(pct) + "%  -  " + format_bytes(item.received_bytes);
+      if (item.total_bytes > 0)
+        meta += " / " + format_bytes(item.total_bytes);
+    }
+    fMeta.setText(std::move(meta));
+    fMeta.setColour(p.text_muted);
+    fMeta.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 38.0f,
+                 .y = 25.0f,
+                 .maxWidth = std::max(60.0f, width - 50.0f),
+                 .visible = true});
+
+    const bool show_bar = item.in_progress && !item.complete && !item.canceled;
+    const float bar_w = std::max(40.0f, width - 50.0f);
+    const float pct_f = static_cast<float>(std::clamp(item.percent, 0, 100)) / 100.0f;
+    fTrack.setColour(p.popup_separator);
+    fTrack.apply({.anchor = scene::anchor::kBottomLeft,
+                  .origin = scene::anchor::kBottomLeft,
+                  .x = 38.0f,
+                  .y = -6.0f,
+                  .width = bar_w,
+                  .height = 3.0f,
+                  .relativeSize = scene::axes::kNone,
+                  .cornerRadius = 1.5f,
+                  .visible = show_bar});
+    fFill.setColour(p.accent);
+    fFill.apply({.anchor = scene::anchor::kBottomLeft,
+                 .origin = scene::anchor::kBottomLeft,
+                 .x = 38.0f,
+                 .y = -6.0f,
+                 .width = std::max(6.0f, bar_w * pct_f),
+                 .height = 3.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = 1.5f,
+                 .visible = show_bar});
+  }
+
+  void hide() { this->apply({.visible = false}); }
+
+  void forEachChild(auto &&f) {
+    f(fIcon);
+    f(fName);
+    f(fMeta);
+    f(fTrack);
+    f(fFill);
+  }
+};
+
+// Native skiff internal pages: about:newtab (Firefox Home), about:preferences
+// (Firefox Settings), and about:config (advanced preference editor).
 struct about_page_node : scene::Node {
   nodes::Box<> fBg{0u};
   nodes::Box<> fNavRail{0u};
@@ -1270,6 +1581,19 @@ struct about_page_node : scene::Node {
 
   nodes::Text fHeading{"", 22.0f, 0u, true};
   nodes::Text fSubheading{"", 12.5f, 0u, false};
+
+  // about:newtab (Firefox Home) controls.
+  nodes::Text fNewtabTitle{"Progressive Browser", 30.0f, 0u, true};
+  nodes::Text fNewtabSub{"", 13.0f, 0u, false};
+  nodes::Box<> fNewtabSearchBox{0u};
+  nodes::Icon fNewtabSearchIcon{icons::search_glass(), 0u};
+  std::shared_ptr<text_sink> fNewtabSink = std::make_shared<text_sink>();
+  widgets::TextArea<url_submit> fNewtabSearchInput{
+      widgets::Theme{}, "Search with DuckDuckGo or enter address",
+      url_submit{fNewtabSink}};
+  nodes::Text fNewtabShortcutsLabel{"Shortcuts", 13.5f, 0u, true};
+  std::array<shortcut_tile, 8> fShortcuts{};
+  text_pill_button fNewtabMetaBtn{};
 
   // General section controls.
   nodes::Text fEraLabel{"Firefox UI Era", 14.0f, 0u, true};
@@ -1306,6 +1630,7 @@ struct about_page_node : scene::Node {
   std::array<config_pref_row, 10> fConfigRows{};
 
   about_page_node() {
+    fNewtabSearchInput.setSingleLine(true);
     fProfilePathText.setElided(true);
     fProfileStatsText.setElided(true);
     fProfileEngineText.setElided(true);
@@ -1315,6 +1640,7 @@ struct about_page_node : scene::Node {
                  const chrome_palette &p, const chrome_metrics &m,
                  std::string_view url, float x, float y, float width,
                  float height) {
+    fNewtabSink->asked = sink;
     const bool active = is_internal_page(url);
     this->apply({.anchor = scene::anchor::kTopLeft,
                  .x = x,
@@ -1326,9 +1652,11 @@ struct about_page_node : scene::Node {
     if (!active)
       return;
 
+    const bool is_newtab = (url == "about:newtab");
     const bool is_config = (url == "about:config");
-    const bool is_privacy = !is_config && state.prefs_section == "privacy";
-    const bool is_general = !is_config && !is_privacy;
+    const bool is_privacy =
+        !is_newtab && !is_config && state.prefs_section == "privacy";
+    const bool is_general = !is_newtab && !is_config && !is_privacy;
 
     fBg.setColour(p.viewport_bg);
     fBg.apply({.anchor = scene::anchor::kTopLeft,
@@ -1338,6 +1666,184 @@ struct about_page_node : scene::Node {
                .height = height,
                .relativeSize = scene::axes::kNone,
                .visible = true});
+
+    if (is_newtab) {
+      // Hide settings navigation & preference panels.
+      fNavRail.apply({.visible = false});
+      fNavSep.apply({.visible = false});
+      fNavTitle.apply({.visible = false});
+      fNavGeneral.apply({.visible = false});
+      fNavPrivacy.apply({.visible = false});
+      fNavConfig.apply({.visible = false});
+      fHeading.apply({.visible = false});
+      fSubheading.apply({.visible = false});
+      fEraLabel.apply({.visible = false});
+      fEraProton.apply({.visible = false});
+      fEraNova.apply({.visible = false});
+      fEraPhoton.apply({.visible = false});
+      fEraAustralis.apply({.visible = false});
+      fThemeLabel.apply({.visible = false});
+      fThemeDark.apply({.visible = false});
+      fThemeLight.apply({.visible = false});
+      fDensityCompact.apply({.visible = false});
+      fDensityNormal.apply({.visible = false});
+      fDensityTouch.apply({.visible = false});
+      fOptVerticalTabs.hide();
+      fOptBookmarksBar.hide();
+      fProfileSummaryCard.apply({.visible = false});
+      fProfilePathText.apply({.visible = false});
+      fProfileStatsText.apply({.visible = false});
+      fProfileEngineText.apply({.visible = false});
+      fSaveNowBtn.apply({.visible = false});
+      fClearHistBtn.apply({.visible = false});
+      fOptRestoreSession.hide();
+      fOptSaveHistory.hide();
+      fOptEphemeralCache.hide();
+      fOptBlockPings.hide();
+      fOptBlock3pCookies.hide();
+      for (auto &row : fConfigRows)
+        row.hide();
+
+      // Firefox Home centered layout.
+      const float col_w = std::min(720.0f, std::max(320.0f, width - 64.0f));
+      const float col_x = (width - col_w) * 0.5f;
+      const float top_y = std::max(44.0f, height * 0.12f);
+
+      fNewtabTitle.setColour(p.text);
+      fNewtabTitle.apply({.anchor = scene::anchor::kTopCentre,
+                          .origin = scene::anchor::kTopCentre,
+                          .x = 0.0f,
+                          .y = top_y,
+                          .visible = true});
+      fNewtabSub.setText(
+          std::string("Firefox ") + std::string(era_name(state.era)) +
+          "  -  Privacy-first Chromium engine");
+      fNewtabSub.setColour(p.text_muted);
+      fNewtabSub.apply({.anchor = scene::anchor::kTopCentre,
+                        .origin = scene::anchor::kTopCentre,
+                        .x = 0.0f,
+                        .y = top_y + 42.0f,
+                        .visible = true});
+
+      const float sb_w = std::min(600.0f, col_w);
+      const float sb_h = 46.0f;
+      const float sb_x = (width - sb_w) * 0.5f;
+      const float sb_y = top_y + 82.0f;
+      const float sb_cy = sb_y + sb_h * 0.5f;
+      fNewtabSearchBox.setColour(p.urlbar_bg);
+      fNewtabSearchBox.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = sb_x,
+           .y = sb_y,
+           .width = sb_w,
+           .height = sb_h,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = std::max(m.urlbar_radius, 8.0f),
+           .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
+           .shadow = scene::Shadow{.colour = 0x26000000u, .offsetY = 3.0f},
+           .visible = true});
+      fNewtabSearchIcon.setColour(p.icon_dim);
+      fNewtabSearchIcon.apply({.anchor = scene::anchor::kTopLeft,
+                               .origin = scene::anchor::kCentre,
+                               .x = sb_x + 22.0f,
+                               .y = sb_cy,
+                               .width = 16.0f,
+                               .height = 16.0f,
+                               .relativeSize = scene::axes::kNone,
+                               .visible = true});
+      widgets::Theme nt_theme{};
+      nt_theme.fSurface = p.urlbar_bg;
+      nt_theme.fText = p.text;
+      nt_theme.fTextDim = p.text_dim;
+      nt_theme.fTextFaint = p.text_muted;
+      nt_theme.fAccent = p.accent;
+      nt_theme.fCorner = 0.0f;
+      nt_theme.fFontSize = 14.5f;
+      nt_theme.fPaddingX = 6.0f;
+      fNewtabSearchInput.setTheme(nt_theme);
+      fNewtabSearchInput.setFontSize(14.5f);
+      fNewtabSearchInput.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = sb_x + 38.0f,
+           .y = textarea_top_for_center(sb_cy, 14.5f),
+           .width = sb_w - 50.0f,
+           .relativeSize = scene::axes::kNone,
+           .background = 0u,
+           .visible = true});
+
+      const float grid_top = sb_y + sb_h + 40.0f;
+      fNewtabShortcutsLabel.setColour(p.text_dim);
+      fNewtabShortcutsLabel.apply({.anchor = scene::anchor::kTopLeft,
+                                   .x = col_x,
+                                   .y = grid_top,
+                                   .visible = true});
+
+      struct tile_def {
+        nodes::IconShape icon;
+        colour col;
+        std::string label;
+        request act;
+      };
+      std::vector<tile_def> tiles;
+      tiles.reserve(8);
+      for (const auto &bm : state.bookmarks) {
+        if (tiles.size() >= 6)
+          break;
+        tiles.push_back({icons::globe(), p.accent, bm.title, navigate{bm.url}});
+      }
+      tiles.push_back(
+          {icons::settings(), p.icon, "Settings", open_settings{}});
+      if (tiles.size() < 8) {
+        tiles.push_back({icons::shield(), p.accent, "about:config",
+                         open_about_config{}});
+      }
+
+      const int cols = col_w >= 540.0f ? 4 : 2;
+      const float tile_gap = 14.0f;
+      const float tile_w =
+          (col_w - tile_gap * static_cast<float>(cols - 1)) /
+          static_cast<float>(cols);
+      const float tile_h = 92.0f;
+      for (std::size_t i = 0; i < fShortcuts.size(); ++i) {
+        if (i < tiles.size()) {
+          const int c = static_cast<int>(i) % cols;
+          const int r = static_cast<int>(i) / cols;
+          const float tx = col_x + static_cast<float>(c) * (tile_w + tile_gap);
+          const float ty =
+              grid_top + 28.0f + static_cast<float>(r) * (tile_h + 12.0f);
+          fShortcuts[i].configure(sink, p, m, std::move(tiles[i].icon),
+                                  tiles[i].col, std::move(tiles[i].label),
+                                  std::move(tiles[i].act), tx, ty, tile_w,
+                                  tile_h);
+        } else {
+          fShortcuts[i].hide();
+        }
+      }
+
+      const std::string meta_txt =
+          std::string("Profile: ") +
+          (state.ephemeral_mode ? "Ephemeral RAM-only" : "Persistent") +
+          "   |   Customize Firefox Era & Privacy...";
+      const float meta_w =
+          std::min(col_w, measure_ui_text(meta_txt, 12.0f) + 32.0f);
+      fNewtabMetaBtn.configure(
+          sink, open_settings{}, meta_txt, 12.0f, (width - meta_w) * 0.5f,
+          std::max(grid_top + 240.0f, height - 56.0f), meta_w, 32.0f,
+          m.button_radius, p.viewport_card_bg, p.button_hover_bg, p.text_dim,
+          scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
+      return;
+    }
+
+    // Hide New Tab controls on about:preferences / about:config.
+    fNewtabTitle.apply({.visible = false});
+    fNewtabSub.apply({.visible = false});
+    fNewtabSearchBox.apply({.visible = false});
+    fNewtabSearchIcon.apply({.visible = false});
+    fNewtabSearchInput.apply({.visible = false});
+    fNewtabShortcutsLabel.apply({.visible = false});
+    for (auto &sc : fShortcuts)
+      sc.hide();
+    fNewtabMetaBtn.apply({.visible = false});
 
     const float nav_w = std::min(220.0f, width * 0.25f);
     fNavRail.setColour(p.toolbar_bg);
@@ -1649,6 +2155,15 @@ struct about_page_node : scene::Node {
 
   void forEachChild(auto &&f) {
     f(fBg);
+    f(fNewtabTitle);
+    f(fNewtabSub);
+    f(fNewtabSearchBox);
+    f(fNewtabSearchIcon);
+    f(fNewtabSearchInput);
+    f(fNewtabShortcutsLabel);
+    for (auto &sc : fShortcuts)
+      f(sc);
+    f(fNewtabMetaBtn);
     f(fNavRail);
     f(fNavSep);
     f(fNavTitle);
@@ -1815,6 +2330,17 @@ struct browser_window : scene::Node {
   nodes::Text fIdentityProfileLine{"", 11.5f, 0u, false};
   menu_row fIdentitySettingsRow{};
 
+  // Native Firefox Downloads popup panel (Ctrl+J / toolbar Downloads button).
+  nodes::Box<> fDownloadsCard{0u};
+  nodes::Text fDownloadsHeader{"Downloads", 14.0f, 0u, true};
+  nodes::Text fDownloadsDirHint{"~/Downloads", 11.5f, 0u, false};
+  nodes::Box<> fDownloadsSep{0u};
+  nodes::Text fDownloadsEmptyTitle{"No downloads yet", 13.0f, 0u, true};
+  nodes::Text fDownloadsEmptyHint{
+      "Files downloaded from web pages are saved in ~/Downloads.", 11.5f, 0u,
+      false};
+  std::array<download_row, 6> fDownloadRows{};
+
   // Native Firefox Context Menu (for Tabs & Live Chromium Web Pages).
   nodes::Box<> fCtxCard{0u};
   std::array<menu_row, 11> fCtxRows{};
@@ -1865,6 +2391,7 @@ struct browser_window : scene::Node {
     fIdentityProtLine1.setElided(true);
     fIdentityProtLine2.setElided(true);
     fIdentityProfileLine.setElided(true);
+    fDownloadsEmptyHint.setElided(true);
   }
 
   [[nodiscard]] widgets::TextArea<url_submit> &url_input() noexcept {
@@ -1892,9 +2419,16 @@ struct browser_window : scene::Node {
     namespace mod = scene::modifier;
     const bool ctrl = press.modifiers.has<mod::control>();
     const bool shift = press.modifiers.has<mod::shift>();
+    const bool alt = press.modifiers.has<mod::alt>();
     if (press.key == keys::kEscape) {
       fSink->ask(close_popups{});
       fSink->ask(close_find{});
+      reply.handle();
+    } else if (alt && !ctrl && press.key == keys::kLeft) {
+      fSink->ask(go_back{});
+      reply.handle();
+    } else if (alt && !ctrl && press.key == keys::kRight) {
+      fSink->ask(go_forward{});
       reply.handle();
     } else if (ctrl && shift && press.key == keys::kT) {
       fSink->ask(reopen_closed_tab{});
@@ -1910,6 +2444,12 @@ struct browser_window : scene::Node {
       reply.handle();
     } else if (ctrl && press.key == keys::kF) {
       fSink->ask(toggle_find{});
+      reply.handle();
+    } else if (ctrl && press.key == keys::kJ) {
+      fSink->ask(toggle_downloads_popup{});
+      reply.handle();
+    } else if (ctrl && press.key == keys::k0) {
+      fSink->ask(zoom_change{0});
       reply.handle();
     } else if (ctrl && shift && press.key == keys::kB) {
       fSink->ask(toggle_bookmarks_bar{});
@@ -2278,9 +2818,17 @@ struct browser_window : scene::Node {
                             p.button_hover_bg, p.icon, true, true);
     }
     right_x -= m.button_size + btn_gap;
-    fDownloadsBtn.configure(sink, std::nullopt, right_x, btn_y, m.button_size,
-                            m.button_size, m.button_radius, 15.0f, 0u,
-                            p.button_hover_bg, p.icon_dim, true, true);
+    const float downloads_btn_x = right_x;
+    bool any_dl_active = false;
+    for (const auto &d : state.downloads)
+      if (d.in_progress)
+        any_dl_active = true;
+    fDownloadsBtn.configure(
+        sink, toggle_downloads_popup{}, right_x, btn_y, m.button_size,
+        m.button_size, m.button_radius, 15.0f,
+        state.downloads_popup_open ? p.button_hover_bg : 0u, p.button_hover_bg,
+        (state.downloads_popup_open || any_dl_active) ? p.accent : p.icon_dim,
+        true, true);
 
     const float urlbar_y = nav_y + (m.navbar_height - m.urlbar_height) * 0.5f;
     const float urlbar_cy = urlbar_y + m.urlbar_height * 0.5f;
@@ -2746,12 +3294,18 @@ struct browser_window : scene::Node {
                        .visible = true});
 
     const bool internal_view = is_internal_page(active_url);
+    const bool can_consume_esc = !state.find.open && !state.app_menu_open &&
+                                 !state.identity_popup_open &&
+                                 !state.downloads_popup_open &&
+                                 !state.context_menu.open() && !urlbar_active;
     bool got_new_frame = false;
     if (internal_view) {
       fViewport.apply({.visible = false});
     } else {
-      got_new_frame = fViewport.sync_frame(eng, state.active_tab, vp_x,
-                                           content_y, vp_w, content_h);
+      got_new_frame =
+          fViewport.sync_frame(eng, state.active_tab, state.active_cursor_type,
+                               can_consume_esc, vp_x, content_y, vp_w,
+                               content_h);
     }
     fAboutPage.configure(sink, state, p, m, active_url, vp_x, content_y, vp_w,
                          content_h);
@@ -3026,10 +3580,11 @@ struct browser_window : scene::Node {
 
     // 9. Dismiss backdrop for active overlays.
     const bool any_overlay = state.app_menu_open || state.identity_popup_open ||
+                             state.downloads_popup_open ||
                              state.context_menu.open() || urlbar_active;
     const float shade_y =
         (urlbar_active && !state.app_menu_open && !state.identity_popup_open &&
-         !state.context_menu.open())
+         !state.downloads_popup_open && !state.context_menu.open())
             ? (nav_y + m.navbar_height)
             : 0.0f;
     fDismissShade.configure(sink, close_popups{}, 0.0f, shade_y, width,
@@ -3143,6 +3698,84 @@ struct browser_window : scene::Node {
       fIdentityPopupSep2.apply({.visible = false});
       fIdentityProfileLine.apply({.visible = false});
       fIdentitySettingsRow.hide();
+    }
+
+    // 9c. Native Firefox Downloads popup panel (Ctrl+J / toolbar button).
+    if (state.downloads_popup_open) {
+      const float dw = 352.0f;
+      const std::size_t show_n =
+          std::min<std::size_t>(state.downloads.size(), fDownloadRows.size());
+      const float dh =
+          show_n == 0 ? 128.0f : (56.0f + static_cast<float>(show_n) * 56.0f);
+      const float dx = std::clamp(downloads_btn_x + m.button_size - dw, 8.0f,
+                                  std::max(8.0f, width - dw - 8.0f));
+      const float dy = nav_y + m.navbar_height + 2.0f;
+      fDownloadsCard.setColour(p.popup_bg);
+      fDownloadsCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = dx,
+           .y = dy,
+           .width = dw,
+           .height = dh,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = m.popup_radius,
+           .border = scene::Border{.colour = p.popup_border, .width = 1.0f},
+           .shadow = scene::Shadow{.colour = 0x55000000u, .offsetY = 4.0f},
+           .visible = true});
+      fDownloadsHeader.setColour(p.text);
+      fDownloadsHeader.apply({.anchor = scene::anchor::kTopLeft,
+                              .x = dx + 16.0f,
+                              .y = dy + 13.0f,
+                              .visible = true});
+      fDownloadsDirHint.setColour(p.text_muted);
+      fDownloadsDirHint.apply({.anchor = scene::anchor::kTopLeft,
+                               .x = dx + dw - 104.0f,
+                               .y = dy + 15.0f,
+                               .visible = true});
+      fDownloadsSep.setColour(p.popup_separator);
+      fDownloadsSep.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = dx + 1.0f,
+                           .y = dy + 42.0f,
+                           .width = dw - 2.0f,
+                           .height = 1.0f,
+                           .relativeSize = scene::axes::kNone,
+                           .visible = true});
+      if (show_n == 0) {
+        fDownloadsEmptyTitle.setColour(p.text);
+        fDownloadsEmptyTitle.apply({.anchor = scene::anchor::kTopLeft,
+                                    .x = dx + 16.0f,
+                                    .y = dy + 58.0f,
+                                    .visible = true});
+        fDownloadsEmptyHint.setColour(p.text_muted);
+        fDownloadsEmptyHint.apply({.anchor = scene::anchor::kTopLeft,
+                                   .x = dx + 16.0f,
+                                   .y = dy + 82.0f,
+                                   .maxWidth = dw - 32.0f,
+                                   .visible = true});
+        for (auto &row : fDownloadRows)
+          row.hide();
+      } else {
+        fDownloadsEmptyTitle.apply({.visible = false});
+        fDownloadsEmptyHint.apply({.visible = false});
+        for (std::size_t i = 0; i < fDownloadRows.size(); ++i) {
+          if (i < show_n) {
+            fDownloadRows[i].configure(
+                p, m, state.downloads[i], dx + 10.0f,
+                dy + 50.0f + static_cast<float>(i) * 54.0f, dw - 20.0f, 48.0f);
+          } else {
+            fDownloadRows[i].hide();
+          }
+        }
+      }
+    } else {
+      fDownloadsCard.apply({.visible = false});
+      fDownloadsHeader.apply({.visible = false});
+      fDownloadsDirHint.apply({.visible = false});
+      fDownloadsSep.apply({.visible = false});
+      fDownloadsEmptyTitle.apply({.visible = false});
+      fDownloadsEmptyHint.apply({.visible = false});
+      for (auto &row : fDownloadRows)
+        row.hide();
     }
 
     // 10. Firefox Megabar Urlbar results popup.
@@ -3615,6 +4248,15 @@ struct browser_window : scene::Node {
     f(fIdentityPopupSep2);
     f(fIdentityProfileLine);
     f(fIdentitySettingsRow);
+
+    f(fDownloadsCard);
+    f(fDownloadsHeader);
+    f(fDownloadsDirHint);
+    f(fDownloadsSep);
+    f(fDownloadsEmptyTitle);
+    f(fDownloadsEmptyHint);
+    for (auto &row : fDownloadRows)
+      f(row);
 
     f(fMegabarCard);
     f(fMegabarSep);

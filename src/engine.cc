@@ -27,6 +27,7 @@ struct tab_snapshot {
   bool can_go_forward = false;
   int find_count = 0;
   int find_active = 0;
+  int cursor_type = 0;
   std::uint64_t favicon_rev = 0;
   int favicon_w = 0;
   int favicon_h = 0;
@@ -35,11 +36,26 @@ struct tab_snapshot {
   int ctx_y = 0;
   bool ctx_is_editable = false;
   bool ctx_has_selection = false;
+  std::uint64_t popup_rev = 0;
   std::string title;
   std::string url;
   std::string status;
   std::string ctx_link_url;
   std::string ctx_selection;
+  std::string popup_url;
+};
+
+struct download_snapshot {
+  std::uint32_t id = 0;
+  int percent = 0;
+  bool in_progress = false;
+  bool complete = false;
+  bool canceled = false;
+  std::int64_t received_bytes = 0;
+  std::int64_t total_bytes = 0;
+  std::string filename;
+  std::string full_path;
+  std::string url;
 };
 
 class live_backend {
@@ -78,13 +94,39 @@ public:
     return name ? std::string_view(name) : std::string_view("stub");
   }
 
-  void ensure_tab(tab_id id, std::string_view url, int width, int height) {
+  [[nodiscard]] std::vector<download_snapshot> poll_downloads() const {
+    std::array<pb_engine_download_info, 16> buf{};
+    const int n =
+        pb_engine_poll_downloads(buf.data(), static_cast<int>(buf.size()));
+    std::vector<download_snapshot> out;
+    out.reserve(static_cast<std::size_t>(std::max(0, n)));
+    for (int i = 0; i < n; ++i) {
+      out.push_back(download_snapshot{
+          .id = buf[static_cast<std::size_t>(i)].id,
+          .percent = buf[static_cast<std::size_t>(i)].percent,
+          .in_progress = buf[static_cast<std::size_t>(i)].in_progress != 0,
+          .complete = buf[static_cast<std::size_t>(i)].complete != 0,
+          .canceled = buf[static_cast<std::size_t>(i)].canceled != 0,
+          .received_bytes = buf[static_cast<std::size_t>(i)].received_bytes,
+          .total_bytes = buf[static_cast<std::size_t>(i)].total_bytes,
+          .filename = buf[static_cast<std::size_t>(i)].filename,
+          .full_path = buf[static_cast<std::size_t>(i)].full_path,
+          .url = buf[static_cast<std::size_t>(i)].url,
+      });
+    }
+    return out;
+  }
+
+  void ensure_tab(tab_id id, std::string_view url, int width, int height,
+                  tab_container container = tab_container::none) {
     if (!is_live())
       return;
     if (fTabs.contains(id.value))
       return;
     const std::string target(url);
-    pb_engine_tab *handle = pb_engine_tab_create(target.c_str(), width, height);
+    const std::string ckey(container_key(container));
+    pb_engine_tab *handle =
+        pb_engine_tab_create(target.c_str(), width, height, ckey.c_str());
     if (handle)
       fTabs.emplace(id.value, handle);
   }
@@ -104,14 +146,15 @@ public:
   }
 
   void navigate(tab_id id, std::string_view url, int width = 1280,
-                int height = 680) {
+                int height = 680,
+                tab_container container = tab_container::none) {
     if (!is_live())
       return;
     if (pb_engine_tab *h = find(id)) {
       const std::string target(url);
       pb_engine_tab_load_url(h, target.c_str());
     } else {
-      ensure_tab(id, url, width, height);
+      ensure_tab(id, url, width, height, container);
     }
   }
 
@@ -174,9 +217,11 @@ public:
       pb_engine_tab_mouse_move(h, x, y, leave ? 1 : 0);
   }
 
-  void mouse_button(tab_id id, int x, int y, int button, bool mouse_up) {
+  void mouse_button(tab_id id, int x, int y, int button, bool mouse_up,
+                    int click_count = 1) {
     if (pb_engine_tab *h = find(id))
-      pb_engine_tab_mouse_button(h, x, y, button, mouse_up ? 1 : 0);
+      pb_engine_tab_mouse_button(h, x, y, button, mouse_up ? 1 : 0,
+                                 click_count);
   }
 
   void mouse_wheel(tab_id id, int x, int y, int dx, int dy) {
@@ -234,6 +279,7 @@ public:
     out.can_go_forward = raw.can_go_forward != 0;
     out.find_count = raw.find_count;
     out.find_active = raw.find_active;
+    out.cursor_type = raw.cursor_type;
     out.favicon_rev = raw.favicon_rev;
     out.favicon_w = raw.favicon_w;
     out.favicon_h = raw.favicon_h;
@@ -242,11 +288,13 @@ public:
     out.ctx_y = raw.ctx_y;
     out.ctx_is_editable = raw.ctx_is_editable != 0;
     out.ctx_has_selection = raw.ctx_has_selection != 0;
+    out.popup_rev = raw.popup_rev;
     out.title = raw.title;
     out.url = raw.url;
     out.status = raw.status;
     out.ctx_link_url = raw.ctx_link_url;
     out.ctx_selection = raw.ctx_selection;
+    out.popup_url = raw.popup_url;
     return out;
   }
 

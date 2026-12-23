@@ -72,6 +72,7 @@ struct tab {
   int zoom_percent = 100;
   tab_container container = tab_container::none;
   std::uint64_t last_context_menu_rev = 0;
+  std::uint64_t last_popup_rev = 0;
 
   [[nodiscard]] bool can_go_back() const noexcept {
     return engine_can_go_back || history_index > 0;
@@ -88,6 +89,19 @@ struct bookmark_item {
 
 struct history_entry {
   std::string title;
+  std::string url;
+};
+
+struct download_entry {
+  std::uint32_t id = 0;
+  int percent = 0;
+  bool in_progress = false;
+  bool complete = false;
+  bool canceled = false;
+  std::int64_t received_bytes = 0;
+  std::int64_t total_bytes = 0;
+  std::string filename;
+  std::string full_path;
   std::string url;
 };
 
@@ -145,6 +159,7 @@ struct browser_state {
 
   std::vector<bookmark_item> bookmarks;
   std::vector<history_entry> history_log;
+  std::vector<download_entry> downloads;
 
   bool show_bookmarks_bar = true;
   bool vertical_tabs = false;
@@ -154,7 +169,9 @@ struct browser_state {
 
   bool app_menu_open = false;
   bool identity_popup_open = false;
+  bool downloads_popup_open = false;
   bool urlbar_open = false;
+  int active_cursor_type = 0;
   std::string urlbar_query;
   std::optional<tab_id> forced_preview_tab;
   context_menu_state context_menu{};
@@ -369,7 +386,17 @@ density_of(std::string_view text) noexcept {
 }
 
 [[nodiscard]] constexpr bool is_internal_page(std::string_view url) noexcept {
-  return url == "about:preferences" || url == "about:config";
+  return url == "about:preferences" || url == "about:config" ||
+         url == "about:newtab";
+}
+
+[[nodiscard]] constexpr std::string_view
+internal_page_title(std::string_view url) noexcept {
+  if (url == "about:config")
+    return "Advanced Preferences";
+  if (url == "about:newtab")
+    return "New Tab";
+  return "Settings";
 }
 
 // Splits a URL into (scheme_prefix, host, rest) for Firefox-style domain emphasis.

@@ -21,12 +21,15 @@
 #include "include/capi/cef_command_line_capi.h"
 #include "include/capi/cef_context_menu_handler_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
+#include "include/capi/cef_download_handler_capi.h"
+#include "include/capi/cef_download_item_capi.h"
 #include "include/capi/cef_find_handler_capi.h"
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_image_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/cef_api_hash.h"
 #include "include/cef_version.h"
@@ -35,6 +38,17 @@ static int g_initialized = 0;
 static int g_software_mode = 0;
 static int g_persistent_profile = 0;
 static char g_root_cache_dir[PATH_MAX] = "";
+static char g_engine_root_dir[PATH_MAX + 16] = "";
+
+#define PB_MAX_CONTAINERS 4
+static const char *const g_container_names[PB_MAX_CONTAINERS] = {
+    "personal", "work", "banking", "shopping"};
+static cef_request_context_t *g_container_ctx[PB_MAX_CONTAINERS] = {NULL};
+
+#define PB_MAX_DOWNLOADS 16
+static pthread_mutex_t g_downloads_mu = PTHREAD_MUTEX_INITIALIZER;
+static pb_engine_download_info g_downloads[PB_MAX_DOWNLOADS];
+static int g_download_count = 0;
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -178,6 +192,11 @@ typedef struct pb_ctxmenu_wrap {
   pb_engine_tab *owner;
 } pb_ctxmenu_wrap;
 
+typedef struct pb_download_wrap {
+  cef_download_handler_t base;
+  pb_engine_tab *owner;
+} pb_download_wrap;
+
 struct pb_engine_tab {
   atomic_int ref_count;
   pthread_mutex_t mu;
@@ -189,10 +208,12 @@ struct pb_engine_tab {
   pb_lifespan_wrap lifespan;
   pb_find_wrap find_handler;
   pb_ctxmenu_wrap ctxmenu;
+  pb_download_wrap download_handler;
 
   cef_browser_t *browser;
   int view_w;
   int view_h;
+  uint32_t mouse_buttons;
 
   uint8_t *rgba;
   size_t rgba_cap;
@@ -246,6 +267,7 @@ DEFINE_WRAP_REFS(load, pb_load_wrap)
 DEFINE_WRAP_REFS(lifespan, pb_lifespan_wrap)
 DEFINE_WRAP_REFS(findh, pb_find_wrap)
 DEFINE_WRAP_REFS(ctxmenu, pb_ctxmenu_wrap)
+DEFINE_WRAP_REFS(downloadh, pb_download_wrap)
 
 // ---- favicon download callback ---------------------------------------------
 
@@ -505,6 +527,52 @@ static void CEF_CALLBACK display_on_favicon_urlchange(
     browser->base.release(&browser->base);
 }
 
+static int map_cef_cursor_type(cef_cursor_type_t type) {
+  switch (type) {
+  case CT_HAND: return 1;
+  case CT_IBEAM:
+  case CT_VERTICALTEXT: return 2;
+  case CT_WAIT: return 3;
+  case CT_PROGRESS: return 4;
+  case CT_CROSS: return 5;
+  case CT_MOVE:
+  case CT_GRAB:
+  case CT_GRABBING: return 6;
+  case CT_EASTRESIZE:
+  case CT_WESTRESIZE:
+  case CT_EASTWESTRESIZE:
+  case CT_COLUMNRESIZE: return 7;
+  case CT_NORTHRESIZE:
+  case CT_SOUTHRESIZE:
+  case CT_NORTHSOUTHRESIZE:
+  case CT_ROWRESIZE: return 8;
+  case CT_NORTHWESTRESIZE:
+  case CT_SOUTHEASTRESIZE:
+  case CT_NORTHWESTSOUTHEASTRESIZE: return 9;
+  case CT_NORTHEASTRESIZE:
+  case CT_SOUTHWESTRESIZE:
+  case CT_NORTHEASTSOUTHWESTRESIZE: return 10;
+  case CT_NOTALLOWED:
+  case CT_NODROP: return 11;
+  default: return 0;
+  }
+}
+
+static int CEF_CALLBACK display_on_cursor_change(
+    cef_display_handler_t *self, cef_browser_t *browser,
+    cef_cursor_handle_t cursor, cef_cursor_type_t type,
+    const cef_cursor_info_t *custom_cursor_info) {
+  pb_engine_tab *tab = ((pb_display_wrap *)self)->owner;
+  (void)cursor;
+  (void)custom_cursor_info;
+  pthread_mutex_lock(&tab->mu);
+  tab->state.cursor_type = map_cef_cursor_type(type);
+  pthread_mutex_unlock(&tab->mu);
+  if (browser)
+    browser->base.release(&browser->base);
+  return 1;
+}
+
 // ---- cef_load_handler_t ----------------------------------------------------
 
 static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
@@ -523,6 +591,39 @@ static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
 }
 
 // ---- cef_life_span_handler_t -----------------------------------------------
+
+static int CEF_CALLBACK lifespan_on_before_popup(
+    cef_life_span_handler_t *self, cef_browser_t *browser, cef_frame_t *frame,
+    int popup_id, const cef_string_t *target_url,
+    const cef_string_t *target_frame_name,
+    cef_window_open_disposition_t target_disposition, int user_gesture,
+    const cef_popup_features_t *popupFeatures, cef_window_info_t *windowInfo,
+    cef_client_t **client, cef_browser_settings_t *settings,
+    cef_dictionary_value_t **extra_info, int *no_javascript_access) {
+  pb_engine_tab *tab = ((pb_lifespan_wrap *)self)->owner;
+  (void)popup_id;
+  (void)target_frame_name;
+  (void)target_disposition;
+  (void)user_gesture;
+  (void)popupFeatures;
+  (void)windowInfo;
+  (void)client;
+  (void)settings;
+  (void)extra_info;
+  (void)no_javascript_access;
+  if (target_url && target_url->str && target_url->length > 0) {
+    pthread_mutex_lock(&tab->mu);
+    copy_cef_string_to_buf(target_url, tab->state.popup_url,
+                           sizeof(tab->state.popup_url));
+    tab->state.popup_rev++;
+    pthread_mutex_unlock(&tab->mu);
+  }
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return 1; // suppress raw popup window; UI opens target_url in a new tab
+}
 
 static void CEF_CALLBACK lifespan_on_after_created(
     cef_life_span_handler_t *self, cef_browser_t *browser) {
@@ -611,6 +712,125 @@ static int CEF_CALLBACK ctx_run_context_menu(
   return 1; // handled natively by Progressive Browser's skiff context menu
 }
 
+// ---- cef_download_handler_t ------------------------------------------------
+
+static int CEF_CALLBACK download_can_download(cef_download_handler_t *self,
+                                              cef_browser_t *browser,
+                                              const cef_string_t *url,
+                                              const cef_string_t *method) {
+  (void)self;
+  (void)url;
+  (void)method;
+  if (browser)
+    browser->base.release(&browser->base);
+  return 1;
+}
+
+static int CEF_CALLBACK download_on_before_download(
+    cef_download_handler_t *self, cef_browser_t *browser,
+    cef_download_item_t *download_item, const cef_string_t *suggested_name,
+    cef_before_download_callback_t *callback) {
+  (void)self;
+  char name_buf[256] = "download";
+  if (suggested_name) {
+    copy_cef_string_to_buf(suggested_name, name_buf, sizeof(name_buf));
+    if (name_buf[0] == '\0')
+      snprintf(name_buf, sizeof(name_buf), "download");
+  }
+  // Strip any path separators for safety.
+  for (char *p = name_buf; *p; ++p) {
+    if (*p == '/' || *p == '\\')
+      *p = '_';
+  }
+  const char *home = getenv("HOME");
+  char dl_dir[PATH_MAX] = "/tmp";
+  if (home && home[0] != '\0') {
+    snprintf(dl_dir, sizeof(dl_dir), "%s/Downloads", home);
+    mkdir(dl_dir, 0755);
+  }
+  char full_path[PATH_MAX + 300] = "";
+  snprintf(full_path, sizeof(full_path), "%s/%s", dl_dir, name_buf);
+
+  if (callback) {
+    cef_string_t cef_path = {0};
+    set_cef_string(&cef_path, full_path);
+    callback->cont(callback, &cef_path, 0);
+    cef_string_clear(&cef_path);
+    callback->base.release(&callback->base);
+  }
+  if (download_item)
+    download_item->base.release(&download_item->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return 1;
+}
+
+static void CEF_CALLBACK download_on_download_updated(
+    cef_download_handler_t *self, cef_browser_t *browser,
+    cef_download_item_t *download_item,
+    cef_download_item_callback_t *callback) {
+  (void)self;
+  if (download_item) {
+    pb_engine_download_info info = {0};
+    info.id = download_item->get_id(download_item);
+    info.percent = download_item->get_percent_complete(download_item);
+    info.in_progress = download_item->is_in_progress(download_item) ? 1 : 0;
+    info.complete = download_item->is_complete(download_item) ? 1 : 0;
+    info.canceled = download_item->is_canceled(download_item) ? 1 : 0;
+    info.received_bytes = download_item->get_received_bytes(download_item);
+    info.total_bytes = download_item->get_total_bytes(download_item);
+
+    cef_string_userfree_t fp = download_item->get_full_path(download_item);
+    cef_string_userfree_t sn =
+        download_item->get_suggested_file_name(download_item);
+    cef_string_userfree_t u = download_item->get_url(download_item);
+    copy_cef_string_to_buf(fp, info.full_path, sizeof(info.full_path));
+    copy_cef_string_to_buf(sn, info.filename, sizeof(info.filename));
+    copy_cef_string_to_buf(u, info.url, sizeof(info.url));
+    if (info.filename[0] == '\0' && info.full_path[0] != '\0') {
+      const char *slash = strrchr(info.full_path, '/');
+      snprintf(info.filename, sizeof(info.filename), "%s",
+               slash ? (slash + 1) : info.full_path);
+    }
+    if (fp)
+      cef_string_userfree_free(fp);
+    if (sn)
+      cef_string_userfree_free(sn);
+    if (u)
+      cef_string_userfree_free(u);
+
+    pthread_mutex_lock(&g_downloads_mu);
+    int found = -1;
+    for (int i = 0; i < g_download_count; ++i) {
+      if (g_downloads[i].id == info.id) {
+        found = i;
+        break;
+      }
+    }
+    if (found >= 0) {
+      g_downloads[found] = info;
+    } else {
+      if (g_download_count < PB_MAX_DOWNLOADS) {
+        memmove(&g_downloads[1], &g_downloads[0],
+                (size_t)g_download_count * sizeof(pb_engine_download_info));
+        g_download_count++;
+      } else {
+        memmove(&g_downloads[1], &g_downloads[0],
+                (size_t)(PB_MAX_DOWNLOADS - 1) *
+                    sizeof(pb_engine_download_info));
+      }
+      g_downloads[0] = info;
+    }
+    pthread_mutex_unlock(&g_downloads_mu);
+
+    download_item->base.release(&download_item->base);
+  }
+  if (callback)
+    callback->base.release(&callback->base);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
 // ---- cef_client_t getters --------------------------------------------------
 
 static cef_render_handler_t *CEF_CALLBACK
@@ -653,6 +873,13 @@ client_get_context_menu_handler(cef_client_t *self) {
   pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
   tab_add_ref(tab);
   return &tab->ctxmenu.base;
+}
+
+static cef_download_handler_t *CEF_CALLBACK
+client_get_download_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->download_handler.base;
 }
 
 // ---- public C API ----------------------------------------------------------
@@ -700,15 +927,17 @@ int pb_engine_init(int argc, char **argv, int software_rendering,
   }
 
   g_persistent_profile = 0;
+  g_engine_root_dir[0] = '\0';
   if (profile_dir && profile_dir[0] != '\0') {
-    char engine_root[PATH_MAX + 16] = "";
     char engine_cache[PATH_MAX + 32] = "";
-    snprintf(engine_root, sizeof(engine_root), "%s/engine", profile_dir);
-    snprintf(engine_cache, sizeof(engine_cache), "%s/engine/cache", profile_dir);
+    snprintf(g_engine_root_dir, sizeof(g_engine_root_dir), "%s/engine",
+             profile_dir);
+    snprintf(engine_cache, sizeof(engine_cache), "%s/engine/cache",
+             profile_dir);
     mkdir(profile_dir, 0700);
-    mkdir(engine_root, 0700);
+    mkdir(g_engine_root_dir, 0700);
     mkdir(engine_cache, 0700);
-    set_cef_string(&settings.root_cache_path, engine_root);
+    set_cef_string(&settings.root_cache_path, g_engine_root_dir);
     set_cef_string(&settings.cache_path, engine_cache);
     g_persistent_profile = 1;
   } else {
@@ -738,9 +967,62 @@ void pb_engine_shutdown(void) {
   if (!g_initialized)
     return;
   g_initialized = 0;
+  for (int i = 0; i < PB_MAX_CONTAINERS; ++i) {
+    if (g_container_ctx[i]) {
+      g_container_ctx[i]->base.base.release(&g_container_ctx[i]->base.base);
+      g_container_ctx[i] = NULL;
+    }
+  }
   for (int i = 0; i < 10; ++i)
     cef_do_message_loop_work();
   cef_shutdown();
+}
+
+int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count) {
+  if (!out_items || max_count <= 0)
+    return 0;
+  pthread_mutex_lock(&g_downloads_mu);
+  int n = g_download_count < max_count ? g_download_count : max_count;
+  if (n > 0)
+    memcpy(out_items, g_downloads, (size_t)n * sizeof(pb_engine_download_info));
+  pthread_mutex_unlock(&g_downloads_mu);
+  return n;
+}
+
+static cef_request_context_t *acquire_container_context(
+    const char *container_key) {
+  if (!container_key || container_key[0] == '\0' ||
+      strcmp(container_key, "none") == 0)
+    return NULL;
+  int idx = -1;
+  for (int i = 0; i < PB_MAX_CONTAINERS; ++i) {
+    if (strcmp(container_key, g_container_names[i]) == 0) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0)
+    return NULL;
+  if (!g_container_ctx[idx]) {
+    cef_request_context_settings_t rcs = {0};
+    rcs.size = sizeof(cef_request_context_settings_t);
+    if (g_persistent_profile && g_engine_root_dir[0] != '\0') {
+      char containers_dir[PATH_MAX + 32] = "";
+      char one_dir[PATH_MAX + 64] = "";
+      snprintf(containers_dir, sizeof(containers_dir), "%s/containers",
+               g_engine_root_dir);
+      snprintf(one_dir, sizeof(one_dir), "%s/containers/%s", g_engine_root_dir,
+               g_container_names[idx]);
+      mkdir(containers_dir, 0700);
+      mkdir(one_dir, 0700);
+      set_cef_string(&rcs.cache_path, one_dir);
+    }
+    g_container_ctx[idx] = cef_request_context_create_context(&rcs, NULL);
+    cef_string_clear(&rcs.cache_path);
+  }
+  if (g_container_ctx[idx])
+    g_container_ctx[idx]->base.base.add_ref(&g_container_ctx[idx]->base.base);
+  return g_container_ctx[idx];
 }
 
 void pb_engine_pump(void) {
@@ -765,7 +1047,8 @@ static cef_browser_t *acquire_browser(pb_engine_tab *tab) {
   return b;
 }
 
-pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
+pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
+                                    const char *container_key) {
   if (!g_initialized)
     return NULL;
   pb_engine_tab *tab = (pb_engine_tab *)calloc(1, sizeof(pb_engine_tab));
@@ -789,6 +1072,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->client.base.get_life_span_handler = client_get_life_span_handler;
   tab->client.base.get_find_handler = client_get_find_handler;
   tab->client.base.get_context_menu_handler = client_get_context_menu_handler;
+  tab->client.base.get_download_handler = client_get_download_handler;
 
   tab->render.owner = tab;
   tab->render.base.base.size = sizeof(cef_render_handler_t);
@@ -810,6 +1094,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->display.base.on_title_change = display_on_title_change;
   tab->display.base.on_status_message = display_on_status_message;
   tab->display.base.on_favicon_urlchange = display_on_favicon_urlchange;
+  tab->display.base.on_cursor_change = display_on_cursor_change;
 
   tab->load.owner = tab;
   tab->load.base.base.size = sizeof(cef_load_handler_t);
@@ -825,6 +1110,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->lifespan.base.base.release = lifespan_release;
   tab->lifespan.base.base.has_one_ref = lifespan_has_one;
   tab->lifespan.base.base.has_at_least_one_ref = lifespan_has_any;
+  tab->lifespan.base.on_before_popup = lifespan_on_before_popup;
   tab->lifespan.base.on_after_created = lifespan_on_after_created;
   tab->lifespan.base.on_before_close = lifespan_on_before_close;
 
@@ -844,6 +1130,16 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   tab->ctxmenu.base.base.has_at_least_one_ref = ctxmenu_has_any;
   tab->ctxmenu.base.run_context_menu = ctx_run_context_menu;
 
+  tab->download_handler.owner = tab;
+  tab->download_handler.base.base.size = sizeof(cef_download_handler_t);
+  tab->download_handler.base.base.add_ref = downloadh_add_ref;
+  tab->download_handler.base.base.release = downloadh_release;
+  tab->download_handler.base.base.has_one_ref = downloadh_has_one;
+  tab->download_handler.base.base.has_at_least_one_ref = downloadh_has_any;
+  tab->download_handler.base.can_download = download_can_download;
+  tab->download_handler.base.on_before_download = download_on_before_download;
+  tab->download_handler.base.on_download_updated = download_on_download_updated;
+
   cef_window_info_t win_info = {0};
   win_info.size = sizeof(cef_window_info_t);
   win_info.windowless_rendering_enabled = 1;
@@ -857,9 +1153,10 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
   cef_string_t cef_url = {0};
   set_cef_string(&cef_url, url && url[0] ? url : "about:blank");
 
+  cef_request_context_t *req_ctx = acquire_container_context(container_key);
   tab_add_ref(tab); // CEF takes ownership of the client reference
   cef_browser_t *created = cef_browser_host_create_browser_sync(
-      &win_info, &tab->client.base, &cef_url, &bsettings, NULL, NULL);
+      &win_info, &tab->client.base, &cef_url, &bsettings, NULL, req_ctx);
   cef_string_clear(&cef_url);
 
   if (!created) {
@@ -1047,13 +1344,24 @@ void pb_engine_tab_stop_find(pb_engine_tab *tab) {
   b->base.release(&b->base);
 }
 
+#define PB_CEF_MOD_CONTROL (1u << 2)
+#define PB_CEF_MOD_ALT (1u << 3)
+#define PB_CEF_MOD_LEFT_MOUSE (1u << 4)
+#define PB_CEF_MOD_MIDDLE_MOUSE (1u << 5)
+#define PB_CEF_MOD_RIGHT_MOUSE (1u << 6)
+#define PB_CEF_MOD_COMMAND (1u << 7)
+
 void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave) {
   cef_browser_t *b = acquire_browser(tab);
   if (!b)
     return;
+  uint32_t mods = 0;
+  pthread_mutex_lock(&tab->mu);
+  mods = tab->mouse_buttons;
+  pthread_mutex_unlock(&tab->mu);
   cef_browser_host_t *host = b->get_host(b);
   if (host) {
-    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = 0};
+    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = mods};
     host->send_mouse_move_event(host, &ev, leave ? 1 : 0);
     host->base.release(&host->base);
   }
@@ -1061,22 +1369,34 @@ void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave) {
 }
 
 void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
-                                int mouse_up) {
+                                int mouse_up, int click_count) {
   cef_browser_t *b = acquire_browser(tab);
   if (!b)
     return;
+  // SDL3 / skiff button numbering: 1 = left, 2 = middle, 3 = right.
+  cef_mouse_button_type_t mbt = MBT_LEFT;
+  uint32_t bit = PB_CEF_MOD_LEFT_MOUSE;
+  if (button == 2) {
+    mbt = MBT_MIDDLE;
+    bit = PB_CEF_MOD_MIDDLE_MOUSE;
+  } else if (button == 3) {
+    mbt = MBT_RIGHT;
+    bit = PB_CEF_MOD_RIGHT_MOUSE;
+  }
+  pthread_mutex_lock(&tab->mu);
+  if (mouse_up)
+    tab->mouse_buttons &= ~bit;
+  else
+    tab->mouse_buttons |= bit;
+  uint32_t mods = tab->mouse_buttons;
+  pthread_mutex_unlock(&tab->mu);
   cef_browser_host_t *host = b->get_host(b);
   if (host) {
     if (!mouse_up)
       host->set_focus(host, 1);
-    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = 0};
-    // SDL3 / skiff button numbering: 1 = left, 2 = middle, 3 = right.
-    cef_mouse_button_type_t mbt = MBT_LEFT;
-    if (button == 2)
-      mbt = MBT_MIDDLE;
-    else if (button == 3)
-      mbt = MBT_RIGHT;
-    host->send_mouse_click_event(host, &ev, mbt, mouse_up ? 1 : 0, 1);
+    cef_mouse_event_t ev = {.x = x, .y = y, .modifiers = mods};
+    host->send_mouse_click_event(host, &ev, mbt, mouse_up ? 1 : 0,
+                                 click_count > 0 ? click_count : 1);
     host->base.release(&host->base);
   }
   b->base.release(&b->base);
@@ -1110,6 +1430,19 @@ void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
     ev.windows_key_code = windows_vk;
     ev.native_key_code = windows_vk;
     host->send_key_event(host, &ev);
+    if (is_down && windows_vk == 0x0D &&
+        (mods & (PB_CEF_MOD_CONTROL | PB_CEF_MOD_ALT | PB_CEF_MOD_COMMAND)) ==
+            0) {
+      cef_key_event_t ch = {0};
+      ch.size = sizeof(cef_key_event_t);
+      ch.type = KEYEVENT_CHAR;
+      ch.modifiers = mods;
+      ch.windows_key_code = 0x0D;
+      ch.native_key_code = 0x0D;
+      ch.character = 0x0D;
+      ch.unmodified_character = 0x0D;
+      host->send_key_event(host, &ch);
+    }
     host->base.release(&host->base);
   }
   b->base.release(&b->base);

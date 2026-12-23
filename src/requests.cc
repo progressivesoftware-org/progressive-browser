@@ -61,6 +61,7 @@ struct set_sidebar_panel {
 };
 struct toggle_app_menu {};
 struct toggle_identity_popup {};
+struct toggle_downloads_popup {};
 struct open_urlbar {};
 struct close_urlbar {};
 struct open_tab_context_menu {
@@ -145,6 +146,7 @@ using request = spl::variant<
     set_sidebar_panel,
     toggle_app_menu,
     toggle_identity_popup,
+    toggle_downloads_popup,
     open_urlbar,
     close_urlbar,
     open_tab_context_menu,

@@ -24,6 +24,7 @@ typedef struct pb_engine_tab_state {
   int can_go_forward;
   int find_count;
   int find_active;
+  int cursor_type;
   uint64_t favicon_rev;
   int favicon_w;
   int favicon_h;
@@ -32,12 +33,27 @@ typedef struct pb_engine_tab_state {
   int ctx_y;
   int ctx_is_editable;
   int ctx_has_selection;
+  uint64_t popup_rev;
   char title[512];
   char url[2048];
   char status[512];
   char ctx_link_url[2048];
   char ctx_selection[512];
+  char popup_url[2048];
 } pb_engine_tab_state;
+
+typedef struct pb_engine_download_info {
+  uint32_t id;
+  int percent;
+  int in_progress;
+  int complete;
+  int canceled;
+  int64_t received_bytes;
+  int64_t total_bytes;
+  char filename[256];
+  char full_path[1024];
+  char url[2048];
+} pb_engine_download_info;
 
 // Must be called at the very start of main() before SDL3/Skia initialization.
 // Returns >= 0 if this invocation was a Chromium helper subprocess that has
@@ -66,8 +82,14 @@ int pb_engine_is_live(void);
 // Human-readable backend identifier.
 const char *pb_engine_backend_name(void);
 
+// Copies up to max_count recent downloads into out_items; returns count copied.
+int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count);
+
 // Tab lifecycle and navigation.
-pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height);
+// container_key ("", "none", "personal", "work", "banking", "shopping") selects
+// an isolated Chromium request context (separate cookies, cache, localStorage).
+pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
+                                    const char *container_key);
 void pb_engine_tab_destroy(pb_engine_tab *tab);
 void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height);
 void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url);
@@ -86,7 +108,7 @@ void pb_engine_tab_stop_find(pb_engine_tab *tab);
 // Viewport input forwarding (viewport-local DIP coordinates).
 void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave);
 void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
-                                int mouse_up);
+                                int mouse_up, int click_count);
 void pb_engine_tab_mouse_wheel(pb_engine_tab *tab, int x, int y, int dx, int dy);
 void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
                        int is_down);

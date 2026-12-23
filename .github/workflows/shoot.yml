@@ -74,12 +74,14 @@ jobs:
             tail -n 15 "${out}.log" || true
           }
 
-          # 1. Native internal pages (about:preferences Privacy & Profile, about:config)
+          # 1. Native internal pages (about:newtab Firefox Home, about:preferences, about:config)
+          capture live_about_newtab --ephemeral --era=proton --dark --url=about:newtab
           capture live_about_preferences --ephemeral --era=proton --dark --prefs-section=privacy --url=about:preferences
           capture live_about_config --ephemeral --era=nova --light --url=about:config
 
-          # 2. Container tabs + Site Identity & Tracking Protection popup on live GitHub
+          # 2. Container tabs + Site Identity popup & Downloads panel on live pages
           capture live_identity_containers --ephemeral --era=proton --dark --identity --url=https://github.com/progressivesoftware-org/progressive-browser
+          capture live_downloads_panel --ephemeral --era=nova --dark --downloads --url=https://example.com
 
           # 3. End-to-end profile persistence round-trip test:
           #    Run 1 writes prefs.json, bookmarks.json, history.json, session.json + engine/

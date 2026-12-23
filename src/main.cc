@@ -52,6 +52,8 @@ namespace {
       opts.open_menu = true;
     } else if (arg == "--identity") {
       opts.open_identity = true;
+    } else if (arg == "--downloads") {
+      opts.open_downloads = true;
     } else if (arg == "--find") {
       opts.open_find = true;
     } else if (arg == "--sidebar") {

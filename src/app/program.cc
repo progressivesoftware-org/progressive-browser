@@ -34,6 +34,7 @@ struct launch_options {
   std::string profile_dir;
   bool open_menu = false;
   bool open_identity = false;
+  bool open_downloads = false;
   bool open_find = false;
   bool open_sidebar = false;
   bool open_urlbar = false;
@@ -55,6 +56,7 @@ struct program {
   float initial_height = 800.0f;
   bool dirty = false;
   std::chrono::steady_clock::time_point dirty_since{};
+  std::string last_window_title;
 
   explicit program(const launch_options &opts)
       : state(initial_state()),
@@ -91,6 +93,7 @@ struct program {
 
     state.app_menu_open = opts.open_menu;
     state.identity_popup_open = opts.open_identity;
+    state.downloads_popup_open = opts.open_downloads;
     state.find.open = opts.open_find;
     if (opts.open_sidebar || opts.sidebar_panel_init != sidebar_panel::none)
       state.sidebar_open = true;
@@ -120,9 +123,7 @@ struct program {
       if (tab *active = state.current_tab()) {
         active->url = opts.initial_url;
         active->title = is_internal_page(opts.initial_url)
-                            ? (opts.initial_url == "about:config"
-                                   ? "Advanced Preferences"
-                                   : "Settings")
+                            ? std::string(internal_page_title(opts.initial_url))
                             : opts.initial_url;
         active->history = {opts.initial_url};
         active->history_index = 0;
@@ -144,7 +145,7 @@ struct program {
     if (const tab *active = state.current_tab();
         active && !is_internal_page(active->url)) {
       engine.ensure_tab(active->id, active->url, opts.width,
-                        std::max(200, opts.height - 113));
+                        std::max(200, opts.height - 113), active->container);
     }
 
     // Persist initial/overridden profile promptly so crashes or SIGTERM still
@@ -203,6 +204,7 @@ struct program {
   void dismiss_overlays() {
     state.app_menu_open = false;
     state.identity_popup_open = false;
+    state.downloads_popup_open = false;
     state.urlbar_open = false;
     state.context_menu = {};
     state.forced_preview_tab.reset();
@@ -259,17 +261,18 @@ struct program {
       active->history_index = active->history.size() - 1;
       active->url = target;
       active->title = is_internal_page(target)
-                          ? (target == "about:config" ? "Advanced Preferences"
-                                                      : "Settings")
+                          ? std::string(internal_page_title(target))
                           : target;
       active->secure =
           target.starts_with("https://") || target.starts_with("about:");
-      state.status_text = target;
+      state.status_text = is_internal_page(target) ? std::string{} : target;
       dismiss_overlays();
       scene.clearFocus();
       record_history(active->title, target);
       if (!is_internal_page(active->url))
-        engine.navigate(active->id, active->url);
+        engine.navigate(active->id, active->url, static_cast<int>(initial_width),
+                        std::max(200, static_cast<int>(initial_height) - 113),
+                        active->container);
       mark_dirty();
     }
   }
@@ -281,20 +284,26 @@ struct program {
               state.active_tab = r.id;
               dismiss_overlays();
               if (const tab *active = state.current_tab()) {
-                state.status_text = active->url;
+                state.status_text =
+                    is_internal_page(active->url) ? std::string{} : active->url;
                 if (!is_internal_page(active->url)) {
                   engine.ensure_tab(
                       active->id, active->url, static_cast<int>(initial_width),
-                      std::max(200, static_cast<int>(initial_height) - 113));
+                      std::max(200, static_cast<int>(initial_height) - 113),
+                      active->container);
                 }
               }
               mark_dirty();
             },
             [&](const new_tab &r) {
               const tab_id id{state.next_tab_id++};
-              const std::string target = r.url.empty() ? "about:blank" : r.url;
+              const std::string target = r.url.empty() ? "about:newtab" : r.url;
               state.tabs.push_back(tab{.id = id,
-                                       .title = r.url.empty() ? "New Tab" : target,
+                                       .title = is_internal_page(target)
+                                                    ? std::string(
+                                                          internal_page_title(
+                                                              target))
+                                                    : target,
                                        .url = target,
                                        .history = {target},
                                        .history_index = 0,
@@ -302,12 +311,14 @@ struct program {
                                                  target.starts_with("about:"),
                                        .container = r.container});
               state.active_tab = id;
-              state.status_text = target;
+              state.status_text =
+                  is_internal_page(target) ? std::string{} : target;
               dismiss_overlays();
               if (!is_internal_page(target)) {
                 engine.ensure_tab(
                     id, target, static_cast<int>(initial_width),
-                    std::max(200, static_cast<int>(initial_height) - 113));
+                    std::max(200, static_cast<int>(initial_height) - 113),
+                    r.container);
               }
               mark_dirty();
             },
@@ -350,13 +361,15 @@ struct program {
               copy.id = tab_id{state.next_tab_id++};
               copy.pinned = false;
               copy.last_context_menu_rev = 0;
+              copy.last_popup_rev = 0;
               state.tabs.push_back(copy);
               state.active_tab = copy.id;
               dismiss_overlays();
               if (!is_internal_page(copy.url)) {
                 engine.ensure_tab(
                     copy.id, copy.url, static_cast<int>(initial_width),
-                    std::max(200, static_cast<int>(initial_height) - 113));
+                    std::max(200, static_cast<int>(initial_height) - 113),
+                    copy.container);
               }
               mark_dirty();
             },
@@ -387,6 +400,16 @@ struct program {
             [&](const cycle_tab_container &r) {
               if (tab *t = state.find_tab(r.id)) {
                 t->container = next_container(t->container);
+                t->last_context_menu_rev = 0;
+                t->last_popup_rev = 0;
+                // Recreate the Chromium tab under the new isolated request context.
+                engine.close_tab(t->id);
+                if (!is_internal_page(t->url)) {
+                  engine.ensure_tab(
+                      t->id, t->url, static_cast<int>(initial_width),
+                      std::max(200, static_cast<int>(initial_height) - 113),
+                      t->container);
+                }
                 mark_dirty();
               }
               state.context_menu = {};
@@ -410,13 +433,15 @@ struct program {
               state.recently_closed.pop_back();
               restored.id = tab_id{state.next_tab_id++};
               restored.last_context_menu_rev = 0;
+              restored.last_popup_rev = 0;
               state.tabs.push_back(restored);
               normalize_tab_order();
               state.active_tab = restored.id;
               if (!is_internal_page(restored.url)) {
                 engine.ensure_tab(
                     restored.id, restored.url, static_cast<int>(initial_width),
-                    std::max(200, static_cast<int>(initial_height) - 113));
+                    std::max(200, static_cast<int>(initial_height) - 113),
+                    restored.container);
               }
               mark_dirty();
             },
@@ -434,11 +459,13 @@ struct program {
               state.active_tab = state.tabs[next].id;
               dismiss_overlays();
               const tab &active = state.tabs[next];
-              state.status_text = active.url;
+              state.status_text =
+                  is_internal_page(active.url) ? std::string{} : active.url;
               if (!is_internal_page(active.url)) {
                 engine.ensure_tab(
                     active.id, active.url, static_cast<int>(initial_width),
-                    std::max(200, static_cast<int>(initial_height) - 113));
+                    std::max(200, static_cast<int>(initial_height) - 113),
+                    active.container);
               }
               mark_dirty();
             },
@@ -561,6 +588,11 @@ struct program {
               const bool next = !state.identity_popup_open;
               dismiss_overlays();
               state.identity_popup_open = next;
+            },
+            [&](const toggle_downloads_popup &) {
+              const bool next = !state.downloads_popup_open;
+              dismiss_overlays();
+              state.downloads_popup_open = next;
             },
             [&](const open_urlbar &) {
               dismiss_overlays();
@@ -757,6 +789,8 @@ struct program {
   void sync_engine_metadata() {
     if (!engine.is_live())
       return;
+    std::vector<std::pair<std::string, tab_container>> pending_popups;
+    state.active_cursor_type = 0;
     for (tab &one : state.tabs) {
       if (is_internal_page(one.url))
         continue;
@@ -779,8 +813,14 @@ struct program {
       one.loading = snap->loading;
       one.engine_can_go_back = snap->can_go_back;
       one.engine_can_go_forward = snap->can_go_forward;
+      if (snap->popup_rev != 0 && snap->popup_rev != one.last_popup_rev) {
+        one.last_popup_rev = snap->popup_rev;
+        if (!snap->popup_url.empty())
+          pending_popups.emplace_back(snap->popup_url, one.container);
+      }
       if (one.id == state.active_tab) {
         state.status_text = snap->status;
+        state.active_cursor_type = snap->cursor_type;
         if (state.find.open) {
           state.find.total_matches = snap->find_count;
           state.find.current_match = snap->find_active;
@@ -802,6 +842,36 @@ struct program {
         }
       }
     }
+    for (const auto &[url, container] : pending_popups)
+      apply_request(new_tab{url, container});
+
+    const auto polled_dl = engine.poll_downloads();
+    state.downloads.clear();
+    state.downloads.reserve(polled_dl.size());
+    for (const auto &d : polled_dl) {
+      state.downloads.push_back(download_entry{
+          .id = d.id,
+          .percent = d.percent,
+          .in_progress = d.in_progress,
+          .complete = d.complete,
+          .canceled = d.canceled,
+          .received_bytes = d.received_bytes,
+          .total_bytes = d.total_bytes,
+          .filename = d.filename,
+          .full_path = d.full_path,
+          .url = d.url,
+      });
+    }
+  }
+
+  void update_window_title() {
+    std::string desired = "Progressive Browser";
+    if (const tab *active = state.current_tab(); active && !active->title.empty())
+      desired = active->title + " — Progressive Browser";
+    if (desired != last_window_title) {
+      last_window_title = std::move(desired);
+      pb_window_set_title(last_window_title.c_str());
+    }
   }
 
   void before_frame() {
@@ -809,6 +879,7 @@ struct program {
     for (const request &one : queue.drain())
       apply_request(one);
     sync_engine_metadata();
+    update_window_title();
     if (dirty && !state.ephemeral_mode) {
       const auto elapsed = std::chrono::steady_clock::now() - dirty_since;
       if (elapsed >= std::chrono::milliseconds(1500))

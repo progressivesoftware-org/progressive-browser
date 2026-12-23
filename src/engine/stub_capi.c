@@ -24,10 +24,18 @@ void pb_engine_pump(void) {}
 int pb_engine_is_live(void) { return 0; }
 const char *pb_engine_backend_name(void) { return "stub (no CEF)"; }
 
-pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height) {
+int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count) {
+  (void)out_items;
+  (void)max_count;
+  return 0;
+}
+
+pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
+                                    const char *container_key) {
   (void)url;
   (void)width;
   (void)height;
+  (void)container_key;
   return NULL;
 }
 void pb_engine_tab_destroy(pb_engine_tab *tab) { (void)tab; }
@@ -67,12 +75,13 @@ void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave) {
   (void)leave;
 }
 void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
-                                int mouse_up) {
+                                int mouse_up, int click_count) {
   (void)tab;
   (void)x;
   (void)y;
   (void)button;
   (void)mouse_up;
+  (void)click_count;
 }
 void pb_engine_tab_mouse_wheel(pb_engine_tab *tab, int x, int y, int dx, int dy) {
   (void)tab;
