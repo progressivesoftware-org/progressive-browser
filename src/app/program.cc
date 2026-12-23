@@ -128,6 +128,9 @@ struct program {
         active->history_index = 0;
         active->secure = opts.initial_url.starts_with("https://") ||
                          opts.initial_url.starts_with("about:");
+        state.status_text = is_internal_page(opts.initial_url)
+                                ? std::string{}
+                                : opts.initial_url;
       }
     }
 
@@ -229,7 +232,7 @@ struct program {
                              .history_index = 0,
                              .secure = true});
     state.active_tab = id;
-    state.status_text = u;
+    state.status_text.clear();
     mark_dirty();
   }
 

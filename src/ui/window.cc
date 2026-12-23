@@ -1861,6 +1861,10 @@ struct browser_window : scene::Node {
     fStatusText.setElided(true);
     fPreviewTitle.setElided(true);
     fPreviewHost.setElided(true);
+    fIdentityHost.setElided(true);
+    fIdentityProtLine1.setElided(true);
+    fIdentityProtLine2.setElided(true);
+    fIdentityProfileLine.setElided(true);
   }
 
   [[nodiscard]] widgets::TextArea<url_submit> &url_input() noexcept {
@@ -3033,7 +3037,7 @@ struct browser_window : scene::Node {
 
     // 9b. Site Identity & Tracking Protection popup (shield / lock click).
     if (state.identity_popup_open) {
-      const float iw = 316.0f;
+      const float iw = 356.0f;
       const float ih = 216.0f;
       const float ix = std::clamp(urlbar_x, 8.0f, std::max(8.0f, width - iw - 8.0f));
       const float iy = urlbar_y + m.urlbar_height + 4.0f;
@@ -3093,15 +3097,17 @@ struct browser_window : scene::Node {
       fIdentityProtLine1.apply({.anchor = scene::anchor::kTopLeft,
                                 .x = ix + 16.0f,
                                 .y = iy + 94.0f,
+                                .maxWidth = iw - 32.0f,
                                 .visible = true});
       fIdentityProtLine2.setText(
           std::string("Third-party cookies: ") +
           (state.prefs.block_third_party_cookies ? "Blocked" : "Allowed") +
-          "   |   Background pings: Off");
+          "  |  Pings: Off");
       fIdentityProtLine2.setColour(p.text_dim);
       fIdentityProtLine2.apply({.anchor = scene::anchor::kTopLeft,
                                 .x = ix + 16.0f,
                                 .y = iy + 114.0f,
+                                .maxWidth = iw - 32.0f,
                                 .visible = true});
       fIdentityPopupSep2.setColour(p.popup_separator);
       fIdentityPopupSep2.apply({.anchor = scene::anchor::kTopLeft,
