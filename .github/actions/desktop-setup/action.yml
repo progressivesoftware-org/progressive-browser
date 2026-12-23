@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Setup — clang 23, CMake 4, Ninja, gn
+
+description: >-
+  Installs the C++26 modules toolchain (clang 23 + libc++), SDL3 desktop
+  headers, system sans-serif fonts, CMake 4.4.4, Ninja, and gn for Skia on
+  Linux x86_64 and arm64 runners.
+
+runs:
+  using: composite
+  steps:
+    - name: Install clang 23 and Ninja
+      shell: bash
+      run: |
+        set -euo pipefail
+        codename="$(. /etc/os-release && echo "${UBUNTU_CODENAME:-noble}")"
+        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+          | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+        echo "deb http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-23 main" \
+          | sudo tee /etc/apt/sources.list.d/llvm23.list
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          clang-23 lld-23 libc++-23-dev libc++abi-23-dev llvm-23 ninja-build python3
+        sudo rm -f /usr/bin/clang /usr/bin/clang++ /usr/bin/llvm-config /usr/bin/clang-scan-deps
+        for tool in clang clang++ llvm-config clang-scan-deps; do
+          sudo ln -sf "/usr/lib/llvm-23/bin/${tool}" "/usr/bin/${tool}"
+        done
+
+    - name: Install SDL3 windowing headers and fonts
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get install -y --no-install-recommends \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+          libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libudev-dev \
+          libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libpulse-dev \
+          fonts-dejavu-core fonts-liberation
+
+    - name: Restore cached CMake and gn
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pb-toolchain
+        key: toolchain-${{ runner.arch }}-cmake-4.4.4-gn
+
+    - name: Install CMake 4.4.4
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd /tmp
+        case "$(uname -m)" in
+          x86_64) machine=x86_64 ;;
+          aarch64) machine=aarch64 ;;
+          *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
+        esac
+        kept="$HOME/.cache/pb-toolchain"
+        mkdir -p "$kept"
+        if [ ! -x "$kept/cmake-4.4.4-linux-${machine}/bin/cmake" ]; then
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors \
+            -o cmake.tar.gz \
+            "https://github.com/Kitware/CMake/releases/download/v4.4.4/cmake-4.4.4-linux-${machine}.tar.gz"
+          tar xzf cmake.tar.gz -C "$kept"
+        fi
+        sudo ln -sf "$kept/cmake-4.4.4-linux-${machine}/bin/cmake" /usr/local/bin/cmake
+        sudo ln -sf "$kept/cmake-4.4.4-linux-${machine}/bin/ctest" /usr/local/bin/ctest
+
+    - name: Install gn for Skia
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd /tmp
+        case "$(uname -m)" in
+          x86_64) machine=linux-amd64 ;;
+          aarch64) machine=linux-arm64 ;;
+          *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
+        esac
+        kept="$HOME/.cache/pb-toolchain"
+        mkdir -p "$kept"
+        if [ ! -x "$kept/gn-${machine}" ]; then
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors \
+            -o gn.zip "https://chrome-infra-packages.appspot.com/dl/gn/gn/${machine}/+/latest"
+          python3 -c "import zipfile; zipfile.ZipFile('gn.zip').extract('gn', 'gn-unpacked')"
+          install -m 755 gn-unpacked/gn "$kept/gn-${machine}"
+        fi
+        sudo ln -sf "$kept/gn-${machine}" /usr/local/bin/gn
+
+    - name: Print toolchain versions
+      shell: bash
+      run: |
+        clang++ --version
+        cmake --version
+        ninja --version
+        gn --version

@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+cmake_minimum_required(VERSION 4.3.4 FATAL_ERROR)
+
+# Progressive Browser: C++26 modules on the j4niwzis/mux UI stack
+# (skiff, skiff-widgets, skiff-framework, Skia, SDL3) via cmake-everywhere.
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/import-std.cmake)
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT COMMAND cme_declare_port AND NOT CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
+  set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES ${CMAKE_CURRENT_LIST_DIR}/cmake/get_cme.cmake)
+endif()
+
+project(progressive-browser VERSION 0.1 LANGUAGES C CXX)
+
+if(NOT PB_REVISION)
+  find_program(GIT_EXECUTABLE NAMES git)
+  if(GIT_EXECUTABLE)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE pb_revision OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET)
+    set(PB_REVISION "${pb_revision}" CACHE STRING
+      "Short git commit hash embedded into the version string" FORCE)
+  endif()
+endif()
+if(PB_REVISION)
+  set(PB_VERSION_STRING "${PROJECT_VERSION}-${PB_REVISION}")
+else()
+  set(PB_VERSION_STRING "${PROJECT_VERSION}")
+endif()
+option(PB_GL "Draw on the GPU through OpenGL in addition to software raster" ON)
+if(NOT PB_GL)
+  add_compile_definitions(PB_FORCE_SOFTWARE=1)
+endif()
+add_compile_definitions(PB_VERSION_STRING="${PB_VERSION_STRING}")
+
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(__GLIBCXX__ "version" pb_libstdcxx)
+if(pb_libstdcxx AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 23.1.4)
+  message(FATAL_ERROR
+    "progressive-browser with libstdc++ needs clang 23.1.4 or later "
+    "(found ${CMAKE_CXX_COMPILER_VERSION})")
+endif()
+
+if(NOT COMMAND cme_provider)
+  message(FATAL_ERROR
+    "cmake-everywhere is not installed in this build. Configure the top-level "
+    "directory so CMAKE_PROJECT_TOP_LEVEL_INCLUDES is processed.")
+endif()
+
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+
+# Full BMIs in every build: avoids clang 23 crashes when importing non-inline
+# deduced local-class definitions across modules.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-modules-reduced-bmi>)
+endif()
+
+set(PB_CONSTEXPR_STEPS 300000000 CACHE STRING
+  "clang -fconstexpr-steps shared by progressive-browser and its module stack")
+set(pb_std_flags
+  $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fconstexpr-steps=${PB_CONSTEXPR_STEPS}>
+  $<$<AND:$<COMPILE_LANG_AND_ID:CXX,Clang>,$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,23>>:-fno-experimental-new-constant-interpreter>)
+
+# Pinned j4niwzis/mux family libraries.
+cme_declare_port(NAME splice PROVIDES splice
+  GITHUB_REPOSITORY j4niwzis/splice
+  GIT_TAG 3197b7cc3a4656916d09b4a49454a43b9bff5556
+  VERSION 0.4.3
+  LICENSE GPL-3.0-only
+  TARGETS splice)
+cme_options(splice "SPLICE_TESTS OFF")
+cme_find_package(splice 0.4.3 REQUIRED)
+
+cme_declare_port(NAME skiff PROVIDES skiff
+  GITHUB_REPOSITORY j4niwzis/skiff
+  GIT_TAG 4ed6367b24f8d7d67b6b9b3afc62d15732cff5a0
+  VERSION 0.1.0
+  LICENSE AGPL-3.0-only)
+cme_declare_port(NAME skiff-widgets PROVIDES skiff-widgets skiff_widgets
+  GITHUB_REPOSITORY j4niwzis/skiff-widgets
+  GIT_TAG d1bcbf6288b34fa58e1e8f4cfb12ea582080130a
+  VERSION 0.1.0
+  LICENSE AGPL-3.0-only)
+cme_declare_port(NAME skiff-framework PROVIDES skiff-framework skiff_framework
+  GITHUB_REPOSITORY j4niwzis/skiff-framework
+  GIT_TAG 3b32853da648774e44087d4343ca42c75283b8cd
+  VERSION 0.1.0
+  LICENSE AGPL-3.0-only)
+
+set(pb_skiff_components fontmgr-directory text-shaping)
+if(PB_GL)
+  list(APPEND pb_skiff_components gl)
+endif()
+cme_options(skiff "SKIFF_WEB_DOM memory")
+cme_options(skiff-framework
+  "SKIFF_FRAMEWORK_APP OFF"
+  "SKIFF_FRAMEWORK_SITE OFF"
+  "SKIFF_FRAMEWORK_WINDOW ON"
+  "SKIFF_FRAMEWORK_PAGE OFF")
+
+cme_find_package(skiff 0.1.0 COMPONENTS ${pb_skiff_components} REQUIRED)
+cme_find_package(SDL3 REQUIRED)
+cme_find_package(skiff-widgets 0.1.0 REQUIRED)
+cme_find_package(skiff-framework 0.1.0 REQUIRED)
+
+# Browser model, typed requests, and engine boundary (independent of the UI).
+add_library(pb_core)
+target_sources(pb_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src
+  FILES src/core.cc src/requests.cc src/engine.cc)
+target_compile_features(pb_core PUBLIC cxx_std_26)
+target_compile_options(pb_core PUBLIC ${pb_std_flags})
+target_link_libraries(pb_core PUBLIC splice)
+
+# Native Firefox-like UI shell on skiff + Skia + SDL3.
+add_library(pb_ui)
+target_sources(pb_ui PUBLIC FILE_SET CXX_MODULES BASE_DIRS src
+  FILES src/platform/drawn.cc src/platform/kept.cc
+        src/ui/tokens.cc src/ui/icons.cc src/ui/window.cc src/ui.cc)
+target_compile_features(pb_ui PUBLIC cxx_std_26)
+target_compile_options(pb_ui PUBLIC ${pb_std_flags})
+target_link_libraries(pb_ui PUBLIC pb_core SDL3::SDL3 skiff::skiff skiff::widgets skiff::window)
+
+add_executable(progressive-browser
+  src/main.cc src/main_desktop.cc src/window_host.cc)
+target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
+  FILES src/app/program.cc)
+target_compile_features(progressive-browser PRIVATE cxx_std_26)
+target_link_libraries(progressive-browser PRIVATE pb_ui pb_core)
+
+# Normalize C++26 module flags across all targets in the build tree so CMake
+# synthesizes a single compatible `std` BMI for Clang 23.
+function(pb_targets_under dir out)
+  get_property(found DIRECTORY ${dir} PROPERTY BUILDSYSTEM_TARGETS)
+  get_property(subdirectories DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
+  foreach(subdirectory IN LISTS subdirectories)
+    pb_targets_under(${subdirectory} more)
+    list(APPEND found ${more})
+  endforeach()
+  set(${out} ${found} PARENT_SCOPE)
+endfunction()
+pb_targets_under(${CMAKE_CURRENT_SOURCE_DIR} pb_all_targets)
+foreach(target IN LISTS pb_all_targets)
+  get_target_property(module_sets ${target} CXX_MODULE_SETS)
+  get_target_property(imported ${target} IMPORTED)
+  get_target_property(kind ${target} TYPE)
+  if(NOT imported AND kind MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+    set_target_properties(${target} PROPERTIES
+      INTERPROCEDURAL_OPTIMIZATION OFF
+      INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+  endif()
+  if(NOT imported AND (module_sets OR
+      (target MATCHES "^(pb_|progressive-browser)" AND
+       kind MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")))
+    set_target_properties(${target} PROPERTIES
+      CXX_STANDARD 26 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  endif()
+  if(module_sets AND NOT imported AND NOT target MATCHES "^(pb_|progressive-browser)")
+    target_compile_options(${target} PUBLIC ${pb_std_flags})
+  endif()
+endforeach()

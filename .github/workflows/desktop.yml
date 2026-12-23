@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - machine: x86_64
+            runs: ubuntu-24.04
+          - machine: arm64
+            runs: ubuntu-24.04-arm
+    name: linux (${{ matrix.machine }})
+    runs-on: ${{ matrix.runs }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop-setup
+      - uses: actions/cache@v4
+        with:
+          path: build-desktop
+          key: desktop-${{ matrix.machine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/workflows/desktop.yml', '.github/actions/desktop-setup/action.yml') }}
+      - name: Clean stale archives
+        run: rm -f build-desktop/progressive-browser-*-linux-${{ matrix.machine }}.tar.gz
+      - name: Configure
+        run: |
+          cmake -S . -B build-desktop -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_BUILD_RPATH='$ORIGIN' \
+            -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
+      - name: Build
+        run: cmake --build build-desktop --target progressive-browser --parallel 4
+      - name: Name artifact
+        id: called
+        run: |
+          version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build-desktop/CMakeCache.txt)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          echo "name=progressive-browser-${version}-${commit}-linux-${{ matrix.machine }}" >> "$GITHUB_OUTPUT"
+      - name: Package
+        run: |
+          set -euo pipefail
+          staging="build-desktop/${{ steps.called.outputs.name }}"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          install -m 755 build-desktop/progressive-browser "$staging/progressive-browser"
+          ldd build-desktop/progressive-browser \
+            | awk '$1 ~ /^(libc\+\+|libunwind)/ && $2 == "=>" && $3 ~ /^\// {
+                     print $1 "\t" $3 }' \
+            | while IFS=$'\t' read -r asked found; do
+                cp -L "$found" "$staging/$asked"
+              done
+          for built in $(find build-desktop -maxdepth 6 -name '*.so*' -type f); do
+            name="$(basename "$built")"
+            if ldd build-desktop/progressive-browser | grep -q "$name"; then
+              cp -n "$built" "$staging/" || true
+            fi
+          done
+          cp LICENSE "$staging/LICENSE"
+          tar -czf "${staging}.tar.gz" -C build-desktop "$(basename "$staging")"
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.name }}
+          path: build-desktop/progressive-browser-*-linux-${{ matrix.machine }}.tar.gz
+          if-no-files-found: error

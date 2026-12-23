@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: shoot
+
+on:
+  workflow_dispatch:
+    inputs:
+      screen:
+        description: 'Viewport dimensions as WxH'
+        required: false
+        default: '1280x800'
+
+permissions:
+  contents: read
+
+jobs:
+  shot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop-setup
+      - name: Install Xvfb and capture tools
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11-apps imagemagick gdb libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+      - uses: actions/cache@v4
+        with:
+          path: build-shoot
+          key: shoot-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/workflows/shoot.yml', '.github/actions/desktop-setup/action.yml') }}
+      - name: Configure (software Skia)
+        run: |
+          cmake -S . -B build-shoot -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPB_GL=OFF \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
+      - name: Build
+        run: cmake --build build-shoot --target progressive-browser --parallel 4
+      - name: Capture era and theme screenshots
+        env:
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          set -euo pipefail
+          IFS=x read -r width height <<< "${{ inputs.screen }}"
+          Xvfb :99 -screen 0 "${width}x${height}x24" &
+          xvfb_pid=$!
+          trap 'kill $xvfb_pid 2>/dev/null || true' EXIT
+          sleep 2
+
+          capture() {
+            local out="$1"
+            shift
+            DISPLAY=:99 ./build-shoot/progressive-browser --software --width="$width" --height="$height" "$@" > "${out}.log" 2>&1 &
+            local pid=$!
+            sleep 3
+            DISPLAY=:99 xwd -root -silent | convert xwd:- "${out}.png"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          }
+
+          capture proton_dark --era=proton --dark
+          capture proton_light --era=proton --light
+          capture photon_dark --era=photon --dark
+          ls -lh proton_dark.png proton_light.png photon_dark.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ github.sha }}
+          path: |
+            proton_dark.png
+            proton_light.png
+            photon_dark.png
+          if-no-files-found: error

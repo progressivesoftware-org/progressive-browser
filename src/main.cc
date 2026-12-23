@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// main.cc: parses CLI options at the boundary and hands the program to the
+// platform window host.
+import std;
+import skiff.platform.window;
+import skiff.platform.events;
+import pb.core;
+import pb.platform.drawn;
+import pb.platform.kept;
+import pb.app.program;
+
+int pb_run(pb::app::program &one, const skiff::platform::window::options &how,
+           const skiff::platform::events::kinds &kinds);
+
+namespace {
+
+[[nodiscard]] std::optional<int> parse_positive_int(std::string_view text) {
+  int value = 0;
+  const auto [end, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), value);
+  if (ec != std::errc{} || end != text.data() + text.size() || value <= 0)
+    return std::nullopt;
+  return value;
+}
+
+[[nodiscard]] pb::app::launch_options parse_args(int argc, char **argv) {
+  pb::app::launch_options opts{};
+#ifdef PB_FORCE_SOFTWARE
+  opts.force_software = true;
+#endif
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--light") {
+      opts.scheme = pb::color_scheme::light;
+    } else if (arg == "--dark") {
+      opts.scheme = pb::color_scheme::dark;
+    } else if (arg == "--compact") {
+      opts.density = pb::ui_density::compact;
+    } else if (arg == "--touch") {
+      opts.density = pb::ui_density::touch;
+    } else if (arg == "--software") {
+      opts.force_software = true;
+    } else if (arg.starts_with("--era=")) {
+      if (const auto parsed = pb::era_of(arg.substr(6)))
+        opts.era = *parsed;
+    } else if (arg.starts_with("--width=")) {
+      if (const auto parsed = parse_positive_int(arg.substr(8)))
+        opts.width = *parsed;
+    } else if (arg.starts_with("--height=")) {
+      if (const auto parsed = parse_positive_int(arg.substr(9)))
+        opts.height = *parsed;
+    }
+  }
+  return opts;
+}
+
+} // namespace
+
+int pb_main(int argc, char **argv) {
+  const pb::app::launch_options opts = parse_args(argc, argv);
+  const skiff::platform::events::kinds kinds;
+  static std::optional<pb::app::program> held;
+  pb::app::program &one = held.emplace(opts);
+  const bool use_software =
+      opts.force_software || !pb::platform::gpu_can_be_had();
+  const skiff::platform::window::options how{
+      .title = "Progressive Browser",
+      .width = opts.width,
+      .height = opts.height,
+      .software = use_software,
+      .programs = use_software ? std::string{} : pb::platform::programs_dir()};
+  return pb_run(one, how, kinds);
+}
