@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: engine-ungoogled
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'patch-audit (fast ~2 min compatibility check) or full-build (chained multi-part engine compile)'
+        required: true
+        default: 'patch-audit'
+        type: choice
+        options:
+          - patch-audit
+          - full-build
+      arch:
+        description: 'Target Linux architecture'
+        required: true
+        default: 'x86_64'
+        type: choice
+        options:
+          - x86_64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  patch_audit:
+    name: Patch & GN audit (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate shell scripts
+        run: |
+          bash -n engine/ungoogled/scripts/prep.sh
+          bash -n engine/ungoogled/scripts/build_chunk.sh
+          bash -n engine/ungoogled/scripts/audit_domains.sh
+      - name: Run ungoogled-chromium vs CEF patch overlap & GN audit
+        run: |
+          chmod +x engine/ungoogled/scripts/*.sh
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          ./engine/ungoogled/scripts/prep.sh --mode=patch-audit --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/pb-audit"
+      - name: Upload patch overlap report
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1b-patch-audit-${{ inputs.arch }}
+          path: ${{ runner.temp }}/pb-audit/patch-overlap-report.md
+          retention-days: 14
+
+  prep_full:
+    name: Stage 1b Prep (${{ inputs.arch }})
+    if: ${{ inputs.mode == 'full-build' }}
+    needs: patch_audit
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h
+      - name: Provision 14 GB swapfile
+        run: |
+          sudo fallocate -l 14G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git curl python3 ninja-build xz-utils zstd pkg-config lsb-release \
+            libglib2.0-dev libnss3-dev libatk1.0-dev libatk-bridge2.0-dev \
+            libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
+            libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
+            libasound2-dev libpulse-dev libudev-dev
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${RUNNER_TEMP}/depot_tools"
+          echo "${RUNNER_TEMP}/depot_tools" >> "$GITHUB_PATH"
+      - name: Prepare ungoogled Chromium + CEF tree
+        run: |
+          chmod +x engine/ungoogled/scripts/*.sh
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          ./engine/ungoogled/scripts/prep.sh --mode=full --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/work"
+      - name: Compress prepared tree for chunked build jobs
+        run: |
+          tar -cf - -C "${RUNNER_TEMP}" work | zstd -T0 -3 -o "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+          ls -lh "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}/engine-state-${{ inputs.arch }}.tar.zst
+          retention-days: 1
+          overwrite: true
+
+  build_01:
+    name: Build chunk 01 (${{ inputs.arch }})
+    if: ${{ inputs.mode == 'full-build' }}
+    needs: prep_full
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 355
+    outputs:
+      status: ${{ steps.chunk.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk & add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}
+      - name: Restore state & run chunk
+        id: chunk
+        run: |
+          zstd -d -T0 "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst" --stdout | tar -xf - -C "${RUNNER_TEMP}"
+          rm -f "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          chmod +x engine/ungoogled/scripts/build_chunk.sh
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+      - name: Checkpoint state
+        run: |
+          tar -cf - -C "${RUNNER_TEMP}" work | zstd -T0 -3 -o "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}/engine-state-${{ inputs.arch }}.tar.zst
+          retention-days: 1
+          overwrite: true
+
+  build_02:
+    name: Build chunk 02 (${{ inputs.arch }})
+    if: ${{ inputs.mode == 'full-build' && needs.build_01.outputs.status == 'running' }}
+    needs: build_01
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 355
+    outputs:
+      status: ${{ steps.chunk.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk & add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}
+      - name: Restore state & run chunk
+        id: chunk
+        run: |
+          zstd -d -T0 "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst" --stdout | tar -xf - -C "${RUNNER_TEMP}"
+          rm -f "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          chmod +x engine/ungoogled/scripts/build_chunk.sh
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+      - name: Checkpoint state
+        run: |
+          tar -cf - -C "${RUNNER_TEMP}" work | zstd -T0 -3 -o "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}/engine-state-${{ inputs.arch }}.tar.zst
+          retention-days: 1
+          overwrite: true
+
+  build_03:
+    name: Build chunk 03 (${{ inputs.arch }})
+    if: ${{ inputs.mode == 'full-build' && needs.build_02.outputs.status == 'running' }}
+    needs: build_02
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 355
+    outputs:
+      status: ${{ steps.chunk.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk & add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}
+      - name: Restore state & run chunk
+        id: chunk
+        run: |
+          zstd -d -T0 "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst" --stdout | tar -xf - -C "${RUNNER_TEMP}"
+          rm -f "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          chmod +x engine/ungoogled/scripts/build_chunk.sh
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+      - name: Checkpoint state
+        run: |
+          tar -cf - -C "${RUNNER_TEMP}" work | zstd -T0 -3 -o "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}/engine-state-${{ inputs.arch }}.tar.zst
+          retention-days: 1
+          overwrite: true
+
+  build_04:
+    name: Build chunk 04 (${{ inputs.arch }})
+    if: ${{ inputs.mode == 'full-build' && needs.build_03.outputs.status == 'running' }}
+    needs: build_03
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 355
+    outputs:
+      status: ${{ steps.chunk.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk & add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}
+      - name: Restore state & run chunk
+        id: chunk
+        run: |
+          zstd -d -T0 "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst" --stdout | tar -xf - -C "${RUNNER_TEMP}"
+          rm -f "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          chmod +x engine/ungoogled/scripts/build_chunk.sh
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+      - name: Checkpoint state
+        run: |
+          tar -cf - -C "${RUNNER_TEMP}" work | zstd -T0 -3 -o "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}/engine-state-${{ inputs.arch }}.tar.zst
+          retention-days: 1
+          overwrite: true
+
+  audit_and_package:
+    name: Privacy audit & package (${{ inputs.arch }})
+    if: ${{ inputs.mode == 'full-build' && !cancelled() && !failure() && contains(fromJSON('["success", "skipped"]'), needs.build_04.result) }}
+    needs: [build_01, build_02, build_03, build_04]
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage1b-state-${{ inputs.arch }}
+          path: ${{ runner.temp }}
+      - name: Audit binary & package drop-in engine tarball
+        run: |
+          set -euo pipefail
+          source engine/ungoogled/versions.env
+          cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          zstd -d -T0 "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst" --stdout | tar -xf - -C "${RUNNER_TEMP}"
+          out_dir="${RUNNER_TEMP}/work/src/out/Release_${cpu}"
+          pkg="pb-engine-ungoogled-${PB_CHROMIUM_VERSION}-linux-${{ inputs.arch }}"
+          stage="${RUNNER_TEMP}/${pkg}"
+          mkdir -p "${stage}/Release" "${stage}/Resources" "${stage}/include"
+          cp -a "${out_dir}/libcef.so" "${out_dir}/v8_context_snapshot.bin" "${out_dir}/"*.so* "${stage}/Release/" 2>/dev/null || true
+          cp -a "${out_dir}/"*.pak "${out_dir}/icudtl.dat" "${out_dir}/locales" "${stage}/Resources/" 2>/dev/null || true
+          cp -a "${RUNNER_TEMP}/work/src/cef/include/." "${stage}/include/"
+          chmod +x engine/ungoogled/scripts/audit_domains.sh
+          PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh "${stage}"
+          tar -cJf "${RUNNER_TEMP}/${pkg}.tar.xz" -C "${RUNNER_TEMP}" "${pkg}"
+          (cd "${RUNNER_TEMP}" && sha256sum "${pkg}.tar.xz" > "${pkg}.tar.xz.sha256")
+          ls -lh "${RUNNER_TEMP}/${pkg}.tar.xz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pb-engine-ungoogled-linux-${{ inputs.arch }}
+          path: |
+            ${{ runner.temp }}/pb-engine-ungoogled-*.tar.xz
+            ${{ runner.temp }}/pb-engine-ungoogled-*.tar.xz.sha256
+          retention-days: 30

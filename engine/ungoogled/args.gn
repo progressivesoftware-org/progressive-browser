@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Hardened GN arguments for Progressive Browser Stage 1b (Ungoogled-CEF Linux).
+# Tuned for privacy (ungoogled baseline) and 16 GB RAM free GitHub Actions runners.
+
+# ---- Build type & CI memory safety ----
+is_debug = false
+is_official_build = false
+is_component_build = false
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+use_thin_lto = false
+chrome_pgo_phase = 0
+enable_precompiled_headers = false
+treat_warnings_as_errors = false
+use_lld = true
+use_sysroot = true
+
+# ---- Ungoogled / Privacy hardening ----
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+use_official_google_api_keys = false
+safe_browsing_mode = 0
+enable_reporting = false
+enable_mdns = false
+enable_service_discovery = false
+enable_media_remoting = false
+enable_remoting = false
+enable_reading_list = false
+enable_vr = false
+enable_nacl = false
+enable_widevine = false
+bundle_widevine_cdm = false
+enable_hangout_services_extension = false
+enable_clickonce = false
+enable_gwp_asan = false
+enable_rust_crash = false
+enable_background_mode = false
+enable_background_contents = false
+
+# ---- Pure FOSS media baseline ----
+proprietary_codecs = false
+ffmpeg_branding = "Chromium"
+
+# ---- CEF Alloy / OSR Linux configuration ----
+enable_cef = true
+is_clang = true
+use_ozone = true
+ozone_platform_x11 = true
+ozone_platform_wayland = true
+ozone_platform_headless = true
+enable_print_preview = false
+enable_extensions = false
+enable_pdf = true

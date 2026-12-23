@@ -68,9 +68,12 @@ long-term architectural goals:
 
 ## Documentation
 
-- [`docs/GUI.md`](docs/GUI.md) — Multi-era 1:1 Firefox GUI architecture,
-  reference tokens, compositing, CI visual verification, and Stage 1a
-  milestones.
+- [`docs/GUI.md`](docs/GUI.md) — Multi-era 1:1 Firefox GUI architecture
+  (Proton, Nova, Photon, Australis), reference tokens, compositing, CI visual
+  verification, and Stage 1a milestones.
+- [`docs/ENGINE_PIPELINE.md`](docs/ENGINE_PIPELINE.md) — Stage 1b custom
+  ungoogled & hardened Chromium engine CI pipeline (free GitHub Actions budget,
+  chunked multi-part builds, patch compatibility audit, and domain auditing).
 
 ## Repository Conventions
 
