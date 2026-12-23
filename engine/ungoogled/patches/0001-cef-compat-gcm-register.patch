@@ -1,0 +1,17 @@
+# Return GCM_DISABLED immediately from GCMClientImpl::Register() after
+# ungoogled-chromium's disable-gcm.patch, matching CEF's components_gcm_disable
+# behavior without colliding with u-c's Start() removal.
+
+--- a/components/gcm_driver/gcm_client_impl.cc
++++ b/components/gcm_driver/gcm_client_impl.cc
+@@ -584,6 +584,10 @@ void GCMClientImpl::ResetCache() {
+ 
+ void GCMClientImpl::Register(
+     scoped_refptr<RegistrationInfo> registration_info) {
++  // Progressive Browser / CEF: GCM is unconditionally disabled.
++  delegate_->OnRegisterFinished(registration_info, std::string(), GCM_DISABLED);
++  return;
++
+   DCHECK_EQ(state_, READY);
+   DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
+ 

@@ -1,0 +1,25 @@
+# Default-deny navigator.sendBeacon() background telemetry pings unless
+# explicitly opted in via --pb-allow-beacon.
+
+--- a/third_party/blink/renderer/modules/beacon/navigator_beacon.cc	2026-12-24 00:23:05.228892856 +0100
++++ b/third_party/blink/renderer/modules/beacon/navigator_beacon.cc	2026-12-24 00:23:05.246551043 +0100
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/beacon/navigator_beacon.h"
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybuffer_arraybufferview_blob_formdata_readablestream_urlsearchparams_usvstring.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/fileapi/blob.h"
+@@ -75,6 +76,11 @@
+     const String& url_string,
+     const V8UnionReadableStreamOrXMLHttpRequestBodyInit* data,
+     ExceptionState& exception_state) {
++  // Progressive Browser: default-deny background beacon telemetry.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-beacon")) {
++    return false;
++  }
++
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+   KURL url = execution_context->CompleteURL(url_string);
+   if (!CanSendBeacon(execution_context, url, exception_state)) {

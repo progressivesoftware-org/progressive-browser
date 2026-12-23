@@ -22,11 +22,18 @@ Actions runners (`ubuntu-24.04` and `ubuntu-24.04-arm`).**
 ```
 
 ### Phase 1b-alpha: Ungoogled-CEF (Drop-In Replacement)
-- Aligns pinned **Chromium 158 (`158.0.8127.107`)**, **`ungoogled-chromium`
+- Aligns pinned **Chromium 158 (`158.0.8127.108`)**, **`ungoogled-chromium`
   (`158.0.8127.107-1`)**, and **CEF branch `8127`**.
 - Runs `ungoogled-chromium` binary pruning, domain substitution (`*.qjz9zk`),
-  and core privacy patches, followed by CEF's Alloy/OSR patches plus our
-  conflict-resolution / hardening patch series in `engine/ungoogled/patches/`.
+  and filtered privacy patches (`exclude_uc_patches.txt` drops unused Chromium
+  Views UI patches), followed by filtered CEF Alloy/OSR patches
+  (`exclude_cef_patches.txt`) and Progressive Browser's verified series in
+  `engine/ungoogled/patches/series`:
+  - `0001-cef-compat-gcm-register.patch` — CEF `GCM_DISABLED` compatibility
+  - `0002-cef-compat-disable-gaia-list-accounts.patch` — unconditional Gaia polling suppression
+  - `0101-pb-disable-hyperlink-auditing.patch` — disables `<a ping>` in Blink
+  - `0102-pb-disable-legacy-client-hints.patch` — disables legacy fingerprinting Client Hints (`dpr`, `device-memory`, `width`, `viewport-width`)
+  - `0103-pb-disable-beacon-api-by-default.patch` — default-denies `navigator.sendBeacon()` unless `--pb-allow-beacon` is passed
 - Produces a self-contained `pb-engine-ungoogled-<ver>-linux-<arch>.tar.xz`
   tarball exposing the exact `Release/libcef.so` + `Resources/` layout expected
   by `.github/actions/cef-setup/action.yml` and `desktop.yml`.

@@ -1,0 +1,5 @@
+# ungoogled-chromium patches excluded for Progressive Browser Stage 1b-alpha.
+# These only modify Chromium Views chrome/ UI (unused by our native skiff GUI)
+# and overlap with CEF's chrome_runtime_views.patch.
+extra/ungoogled-chromium/add-flag-for-incognito-themes.patch
+extra/ungoogled-chromium/add-flag-to-show-avatar-button.patch

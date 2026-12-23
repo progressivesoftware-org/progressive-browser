@@ -1,0 +1,19 @@
+# Unconditionally disable HTML <a ping> hyperlink auditing in Blink.
+# Chromium forces link click pings on by default; Progressive Browser
+# suppresses hyperlink auditing at the engine layer.
+
+--- a/third_party/blink/renderer/core/html/anchor_element_utils.cc	2026-12-24 00:23:05.000892988 +0100
++++ b/third_party/blink/renderer/core/html/anchor_element_utils.cc	2026-12-24 00:23:05.046837096 +0100
+@@ -233,6 +233,12 @@
+ void AnchorElementUtils::SendPings(const KURL& destination_url,
+                                    Document& document,
+                                    const AtomicString& ping_value) {
++  // Progressive Browser: hyperlink auditing (<a ping>) is disabled.
++  (void)destination_url;
++  (void)document;
++  (void)ping_value;
++  return;
++
+   if (ping_value.IsNull() || !document.GetSettings() ||
+       !document.GetSettings()->GetHyperlinkAuditingEnabled()) {
+     return;

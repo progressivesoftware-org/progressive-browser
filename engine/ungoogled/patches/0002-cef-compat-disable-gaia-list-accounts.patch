@@ -1,0 +1,16 @@
+# Unconditionally suppress Gaia /ListAccounts background fetches without
+# referencing prefs::kSigninAllowed (removed by ungoogled-chromium's
+# remove-unused-preferences-fields.patch).
+
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
+@@ -527,6 +527,9 @@ GaiaCookieManagerService::GetCachedListAccounts() {
+ }
+ 
+ void GaiaCookieManagerService::TriggerListAccounts() {
++  // Progressive Browser: Google sign-in and Gaia polling are disabled.
++  return;
++
+   // Callers suspect that a check to Gaia needs to be done, don't rely on the
+   // in progress request, conditions might have changed while the request is
+   // in-flight.

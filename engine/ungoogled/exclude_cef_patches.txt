@@ -1,0 +1,6 @@
+# CEF patches excluded because ungoogled-chromium + Progressive Browser patches
+# already enforce stricter equivalents without redundant hunks:
+# - components_gcm_disable: replaced by u-c disable-gcm.patch + 0001-cef-compat-gcm-register.patch
+# - signin_allowed_4276: replaced by u-c remove-unused-preferences-fields.patch + 0002-cef-compat-disable-gaia-list-accounts.patch
+components_gcm_disable
+signin_allowed_4276
