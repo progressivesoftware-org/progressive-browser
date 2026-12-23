@@ -514,6 +514,7 @@ struct text_pill_button : scene::Node {
 struct tab_node : scene::Node {
   australis_tab_bg fCurveBg{};
   nodes::Box<> fTopAccent{0u};
+  nodes::Box<> fContainerLine{0u};
   nodes::Box<> fSeparator{0u};
   nodes::Box<> fPinDot{0u};
   favicon_view fFavicon{};
@@ -651,6 +652,22 @@ struct tab_node : scene::Node {
                       .relativeSize = scene::axes::kNone,
                       .visible = selected && m.tab_top_accent});
 
+    // Firefox Multi-Account Container indicator stripe (--tab-context-line).
+    const colour c_col = container_colour(one.container);
+    const bool has_container = (c_col >> 24) != 0;
+    const float c_inset = m.curved_tabs ? (m.tab_shoulder + 2.0f) : 6.0f;
+    fContainerLine.setColour(c_col);
+    fContainerLine.apply(
+        {.anchor = scene::anchor::kBottomLeft,
+         .origin = scene::anchor::kBottomLeft,
+         .x = c_inset,
+         .y = -2.0f,
+         .width = std::max(12.0f, width - c_inset * 2.0f),
+         .height = 2.0f,
+         .relativeSize = scene::axes::kNone,
+         .cornerRadius = 1.0f,
+         .visible = has_container && !pinned});
+
     // Subtle pinned tab indicator dot at bottom center.
     fPinDot.setColour(selected ? p.accent : p.text_muted);
     fPinDot.apply({.anchor = scene::anchor::kBottomCentre,
@@ -718,6 +735,7 @@ struct tab_node : scene::Node {
   void forEachChild(auto &&f) {
     f(fCurveBg);
     f(fTopAccent);
+    f(fContainerLine);
     f(fSeparator);
     f(fPinDot);
     f(fFavicon);
@@ -786,16 +804,18 @@ struct vertical_tab_node : scene::Node {
           scene::Border{.colour = p.tab_selected_border, .width = 1.0f};
     this->apply(spec);
 
-    fActiveBar.setColour(p.accent);
+    const colour c_col = container_colour(one.container);
+    const bool has_container = (c_col >> 24) != 0;
+    fActiveBar.setColour(has_container ? c_col : p.accent);
     fActiveBar.apply({.anchor = scene::anchor::kCentreLeft,
                       .origin = scene::anchor::kCentreLeft,
                       .x = 2.0f,
                       .y = 0.0f,
                       .width = 3.0f,
-                      .height = height - 14.0f,
+                      .height = height - 12.0f,
                       .relativeSize = scene::axes::kNone,
                       .cornerRadius = 1.5f,
-                      .visible = selected && !pinned_tile});
+                      .visible = (selected || has_container) && !pinned_tile});
 
     if (!expanded || pinned_tile) {
       fFavicon.configure(std::move(favicon), selected ? p.icon : p.icon_dim,
@@ -1130,6 +1150,542 @@ struct cached_favicon {
   skia::Sp<skia::SkImage> image;
 };
 
+struct pref_toggle_row : scene::Node {
+  nodes::Text fTitle{"", 13.0f, 0u, false};
+  nodes::Text fDesc{"", 11.5f, 0u, false};
+  text_pill_button fToggle{};
+
+  pref_toggle_row() {
+    fTitle.setElided(true);
+    fDesc.setElided(true);
+  }
+
+  void configure(requests *sink, const chrome_palette &p,
+                 const chrome_metrics &m, std::string title, std::string desc,
+                 bool checked, request action, float x, float y, float width,
+                 float height) {
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = m.button_radius,
+                 .background = p.viewport_card_bg,
+                 .border = scene::Border{.colour = p.viewport_card_border,
+                                         .width = 1.0f},
+                 .visible = true});
+    fTitle.setText(std::move(title));
+    fTitle.setColour(p.text);
+    fTitle.apply({.anchor = scene::anchor::kTopLeft,
+                  .x = 14.0f,
+                  .y = 9.0f,
+                  .maxWidth = std::max(80.0f, width - 110.0f),
+                  .visible = true});
+    fDesc.setText(std::move(desc));
+    fDesc.setColour(p.text_muted);
+    fDesc.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 14.0f,
+                 .y = 28.0f,
+                 .maxWidth = std::max(80.0f, width - 110.0f),
+                 .visible = true});
+    fToggle.configure(
+        sink, std::move(action), checked ? "On" : "Off", 12.0f, width - 74.0f,
+        (height - 28.0f) * 0.5f, 60.0f, 28.0f, m.button_radius,
+        checked ? p.accent : p.button_hover_bg,
+        checked ? p.accent : p.button_checked_bg,
+        checked ? 0xFF0C0C0Du : p.text, std::nullopt, true);
+  }
+
+  void hide() { this->apply({.visible = false}); }
+
+  void forEachChild(auto &&f) {
+    f(fTitle);
+    f(fDesc);
+    f(fToggle);
+  }
+};
+
+struct config_pref_row : scene::Node {
+  nodes::Text fKey{"", 12.5f, 0u, false};
+  nodes::Text fValue{"", 12.5f, 0u, true};
+  text_pill_button fBtn{};
+
+  config_pref_row() { fKey.setElided(true); }
+
+  void configure(requests *sink, const chrome_palette &p,
+                 const chrome_metrics &m, std::string key, std::string value,
+                 std::string btn_label, request action, bool striped, float x,
+                 float y, float width, float height) {
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = 4.0f,
+                 .background = striped ? p.viewport_card_bg : 0u,
+                 .visible = true});
+    fKey.setText(std::move(key));
+    fKey.setColour(p.text);
+    fKey.apply({.anchor = scene::anchor::kCentreLeft,
+                .origin = scene::anchor::kCentreLeft,
+                .x = 12.0f,
+                .y = 0.0f,
+                .maxWidth = std::max(120.0f, width * 0.55f),
+                .visible = true});
+    fValue.setText(std::move(value));
+    fValue.setColour(p.accent);
+    fValue.apply({.anchor = scene::anchor::kCentreLeft,
+                  .origin = scene::anchor::kCentreLeft,
+                  .x = width * 0.60f,
+                  .y = 0.0f,
+                  .maxWidth = std::max(60.0f, width * 0.24f),
+                  .visible = true});
+    fBtn.configure(sink, std::move(action), std::move(btn_label), 11.5f,
+                   width - 78.0f, (height - 24.0f) * 0.5f, 68.0f, 24.0f,
+                   m.button_radius, p.button_hover_bg, p.button_checked_bg,
+                   p.text, std::nullopt, true);
+  }
+
+  void hide() { this->apply({.visible = false}); }
+
+  void forEachChild(auto &&f) {
+    f(fKey);
+    f(fValue);
+    f(fBtn);
+  }
+};
+
+// Native skiff internal pages: about:preferences (Firefox Settings) and
+// about:config (advanced preference editor), backed directly by pb.storage.
+struct about_page_node : scene::Node {
+  nodes::Box<> fBg{0u};
+  nodes::Box<> fNavRail{0u};
+  nodes::Box<> fNavSep{0u};
+  nodes::Text fNavTitle{"Settings", 18.0f, 0u, true};
+  text_pill_button fNavGeneral{};
+  text_pill_button fNavPrivacy{};
+  text_pill_button fNavConfig{};
+
+  nodes::Text fHeading{"", 22.0f, 0u, true};
+  nodes::Text fSubheading{"", 12.5f, 0u, false};
+
+  // General section controls.
+  nodes::Text fEraLabel{"Firefox UI Era", 14.0f, 0u, true};
+  text_pill_button fEraProton{};
+  text_pill_button fEraNova{};
+  text_pill_button fEraPhoton{};
+  text_pill_button fEraAustralis{};
+
+  nodes::Text fThemeLabel{"Theme & Toolbar Density", 14.0f, 0u, true};
+  text_pill_button fThemeDark{};
+  text_pill_button fThemeLight{};
+  text_pill_button fDensityCompact{};
+  text_pill_button fDensityNormal{};
+  text_pill_button fDensityTouch{};
+
+  pref_toggle_row fOptVerticalTabs{};
+  pref_toggle_row fOptBookmarksBar{};
+
+  // Privacy & Profile section controls.
+  nodes::Box<> fProfileSummaryCard{0u};
+  nodes::Text fProfilePathText{"", 12.5f, 0u, true};
+  nodes::Text fProfileStatsText{"", 12.0f, 0u, false};
+  nodes::Text fProfileEngineText{"", 12.0f, 0u, false};
+  text_pill_button fSaveNowBtn{};
+  text_pill_button fClearHistBtn{};
+
+  pref_toggle_row fOptRestoreSession{};
+  pref_toggle_row fOptSaveHistory{};
+  pref_toggle_row fOptEphemeralCache{};
+  pref_toggle_row fOptBlockPings{};
+  pref_toggle_row fOptBlock3pCookies{};
+
+  // about:config table rows.
+  std::array<config_pref_row, 10> fConfigRows{};
+
+  about_page_node() {
+    fProfilePathText.setElided(true);
+    fProfileStatsText.setElided(true);
+    fProfileEngineText.setElided(true);
+  }
+
+  void configure(requests *sink, const browser_state &state,
+                 const chrome_palette &p, const chrome_metrics &m,
+                 std::string_view url, float x, float y, float width,
+                 float height) {
+    const bool active = is_internal_page(url);
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = active});
+    if (!active)
+      return;
+
+    const bool is_config = (url == "about:config");
+    const bool is_privacy = !is_config && state.prefs_section == "privacy";
+    const bool is_general = !is_config && !is_privacy;
+
+    fBg.setColour(p.viewport_bg);
+    fBg.apply({.anchor = scene::anchor::kTopLeft,
+               .x = 0.0f,
+               .y = 0.0f,
+               .width = width,
+               .height = height,
+               .relativeSize = scene::axes::kNone,
+               .visible = true});
+
+    const float nav_w = std::min(220.0f, width * 0.25f);
+    fNavRail.setColour(p.toolbar_bg);
+    fNavRail.apply({.anchor = scene::anchor::kTopLeft,
+                    .x = 0.0f,
+                    .y = 0.0f,
+                    .width = nav_w,
+                    .height = height,
+                    .relativeSize = scene::axes::kNone,
+                    .visible = true});
+    fNavSep.setColour(p.chrome_separator);
+    fNavSep.apply({.anchor = scene::anchor::kTopLeft,
+                   .x = nav_w - 1.0f,
+                   .y = 0.0f,
+                   .width = 1.0f,
+                   .height = height,
+                   .relativeSize = scene::axes::kNone,
+                   .visible = true});
+
+    fNavTitle.setColour(p.text);
+    fNavTitle.apply({.anchor = scene::anchor::kTopLeft,
+                     .x = 20.0f,
+                     .y = 22.0f,
+                     .visible = true});
+
+    const auto nav_btn = [&](text_pill_button &btn, std::string label,
+                             bool selected, request act, float by) {
+      btn.configure(sink, std::move(act), std::move(label), 13.0f, 12.0f, by,
+                    nav_w - 24.0f, 34.0f, m.button_radius,
+                    selected ? p.button_checked_bg : 0u, p.button_hover_bg,
+                    selected ? p.accent : p.text, std::nullopt, true);
+    };
+    nav_btn(fNavGeneral, "General & Appearance", is_general,
+            is_config ? request{open_settings{}}
+                      : request{set_prefs_section{"general"}},
+            64.0f);
+    nav_btn(fNavPrivacy, "Privacy & Profile", is_privacy,
+            set_prefs_section{"privacy"}, 104.0f);
+    nav_btn(fNavConfig, "about:config", is_config, open_about_config{}, 144.0f);
+
+    const float body_x = nav_w + 36.0f;
+    const float body_w = std::min(760.0f, std::max(260.0f, width - body_x - 36.0f));
+
+    if (is_config) {
+      fHeading.setText("Advanced Preferences (about:config)");
+      fSubheading.setText(
+          "Typed Progressive Browser preferences persisted atomically to prefs.json.");
+    } else if (is_privacy) {
+      fHeading.setText("Privacy & Profile Storage");
+      fSubheading.setText(
+          "Control session restoration, bookmarks, browsing history, and Chromium engine cache persistence.");
+    } else {
+      fHeading.setText("General & Firefox Era");
+      fSubheading.setText(
+          "Switch multi-era Firefox chrome skins, density, and tab layout without restarting the engine.");
+    }
+    fHeading.setColour(p.text);
+    fHeading.apply({.anchor = scene::anchor::kTopLeft,
+                    .x = body_x,
+                    .y = 24.0f,
+                    .visible = true});
+    fSubheading.setColour(p.text_muted);
+    fSubheading.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = body_x,
+                       .y = 56.0f,
+                       .maxWidth = body_w,
+                       .visible = true});
+
+    // ---- General section ----
+    if (is_general) {
+      fEraLabel.setColour(p.text);
+      fEraLabel.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = body_x,
+                       .y = 96.0f,
+                       .visible = true});
+      const float era_w = (body_w - 24.0f) * 0.25f;
+      const auto place_era = [&](text_pill_button &btn, std::string lbl,
+                                 ui_era e, int idx) {
+        const bool sel = state.era == e;
+        btn.configure(
+            sink, set_era{e}, std::move(lbl), 12.5f,
+            body_x + static_cast<float>(idx) * (era_w + 8.0f), 124.0f, era_w,
+            36.0f, m.button_radius,
+            sel ? p.button_checked_bg : p.viewport_card_bg, p.button_hover_bg,
+            sel ? p.accent : p.text,
+            scene::Border{.colour = sel ? p.accent : p.viewport_card_border,
+                          .width = sel ? 1.5f : 1.0f},
+            true);
+      };
+      place_era(fEraProton, "Proton (136+)", ui_era::proton, 0);
+      place_era(fEraNova, "Nova (2026)", ui_era::nova, 1);
+      place_era(fEraPhoton, "Photon (57-88)", ui_era::photon, 2);
+      place_era(fEraAustralis, "Australis (29-56)", ui_era::australis, 3);
+
+      fThemeLabel.setColour(p.text);
+      fThemeLabel.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = body_x,
+                         .y = 182.0f,
+                         .visible = true});
+      const auto place_opt = [&](text_pill_button &btn, std::string lbl,
+                                 bool sel, request act, float bx, float bw) {
+        btn.configure(
+            sink, std::move(act), std::move(lbl), 12.5f, bx, 210.0f, bw, 34.0f,
+            m.button_radius, sel ? p.button_checked_bg : p.viewport_card_bg,
+            p.button_hover_bg, sel ? p.accent : p.text,
+            scene::Border{.colour = sel ? p.accent : p.viewport_card_border,
+                          .width = 1.0f},
+            true);
+      };
+      place_opt(fThemeDark, "Dark", state.scheme == color_scheme::dark,
+                toggle_scheme{}, body_x, 96.0f);
+      place_opt(fThemeLight, "Light", state.scheme == color_scheme::light,
+                toggle_scheme{}, body_x + 104.0f, 96.0f);
+      place_opt(fDensityCompact, "Compact",
+                state.density == ui_density::compact,
+                set_density{ui_density::compact}, body_x + 224.0f, 96.0f);
+      place_opt(fDensityNormal, "Normal", state.density == ui_density::normal,
+                set_density{ui_density::normal}, body_x + 328.0f, 96.0f);
+      place_opt(fDensityTouch, "Touch", state.density == ui_density::touch,
+                set_density{ui_density::touch}, body_x + 432.0f, 96.0f);
+
+      fOptVerticalTabs.configure(
+          sink, p, m, "Vertical Tabs (Firefox 136+ Revamped Sidebar)",
+          "Move tabs into the collapsible left sidebar with pinned tiles and tools rail.",
+          state.vertical_tabs, toggle_vertical_tabs{}, body_x, 268.0f, body_w,
+          54.0f);
+      fOptBookmarksBar.configure(
+          sink, p, m, "Show Bookmarks Toolbar (Ctrl+Shift+B)",
+          "Display PersonalToolbar below the navigation bar.",
+          state.show_bookmarks_bar, toggle_bookmarks_bar{}, body_x, 332.0f,
+          body_w, 54.0f);
+    } else {
+      fEraLabel.apply({.visible = false});
+      fEraProton.apply({.visible = false});
+      fEraNova.apply({.visible = false});
+      fEraPhoton.apply({.visible = false});
+      fEraAustralis.apply({.visible = false});
+      fThemeLabel.apply({.visible = false});
+      fThemeDark.apply({.visible = false});
+      fThemeLight.apply({.visible = false});
+      fDensityCompact.apply({.visible = false});
+      fDensityNormal.apply({.visible = false});
+      fDensityTouch.apply({.visible = false});
+      fOptVerticalTabs.hide();
+      fOptBookmarksBar.hide();
+    }
+
+    // ---- Privacy & Profile section ----
+    if (is_privacy) {
+      fProfileSummaryCard.setColour(p.viewport_card_bg);
+      fProfileSummaryCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = body_x,
+           .y = 92.0f,
+           .width = body_w,
+           .height = 104.0f,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = m.popup_radius,
+           .border = scene::Border{.colour = p.viewport_card_border,
+                                   .width = 1.0f},
+           .visible = true});
+      fProfilePathText.setText(
+          state.ephemeral_mode
+              ? "Profile directory: Ephemeral RAM-only session (--ephemeral)"
+              : ("Profile directory: " + state.profile_dir));
+      fProfilePathText.setColour(p.text);
+      fProfilePathText.apply({.anchor = scene::anchor::kTopLeft,
+                              .x = body_x + 16.0f,
+                              .y = 106.0f,
+                              .maxWidth = body_w - 32.0f,
+                              .visible = true});
+      fProfileStatsText.setText(
+          "Status: " + state.last_saved_status + "   |   Tabs: " +
+          std::to_string(state.tabs.size()) + "   |   Bookmarks: " +
+          std::to_string(state.bookmarks.size()) + "   |   History: " +
+          std::to_string(state.history_log.size()));
+      fProfileStatsText.setColour(p.accent);
+      fProfileStatsText.apply({.anchor = scene::anchor::kTopLeft,
+                               .x = body_x + 16.0f,
+                               .y = 132.0f,
+                               .maxWidth = body_w - 250.0f,
+                               .visible = true});
+      fProfileEngineText.setText(
+          state.engine_persistent
+              ? "Chromium engine storage: Persistent (<profile>/engine, cookies & cache kept)"
+              : "Chromium engine storage: RAM-only ephemeral cache (cleared on exit)");
+      fProfileEngineText.setColour(p.text_muted);
+      fProfileEngineText.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = body_x + 16.0f,
+                                .y = 158.0f,
+                                .maxWidth = body_w - 250.0f,
+                                .visible = true});
+      fSaveNowBtn.configure(
+          sink, save_profile_now{}, "Save Profile Now", 12.0f,
+          body_x + body_w - 248.0f, 148.0f, 126.0f, 32.0f, m.button_radius,
+          p.button_checked_bg, p.button_hover_bg, p.text, std::nullopt,
+          !state.ephemeral_mode);
+      fClearHistBtn.configure(sink, clear_history{}, "Clear History", 12.0f,
+                              body_x + body_w - 114.0f, 148.0f, 100.0f, 32.0f,
+                              m.button_radius, p.button_hover_bg,
+                              p.close_hover_bg, p.text, std::nullopt, true);
+
+      float py = 212.0f;
+      fOptRestoreSession.configure(
+          sink, p, m, "Restore previous session on startup",
+          "Reopen tabs, pinned state, container identities, and recently closed tabs from session.json.",
+          state.prefs.restore_session, toggle_pref_restore_session{}, body_x,
+          py, body_w, 52.0f);
+      py += 60.0f;
+      fOptSaveHistory.configure(
+          sink, p, m, "Remember browsing history",
+          "Persist visited URLs and titles in history.json for Sidebar History and Megabar suggestions.",
+          state.prefs.save_history, toggle_pref_save_history{}, body_x, py,
+          body_w, 52.0f);
+      py += 60.0f;
+      fOptEphemeralCache.configure(
+          sink, p, m, "RAM-only Chromium engine cache (takes effect on restart)",
+          "Keep bookmarks and prefs on disk while running Chromium cookies and HTTP cache purely in memory.",
+          state.prefs.ephemeral_engine_cache, toggle_pref_ephemeral_cache{},
+          body_x, py, body_w, 52.0f);
+      py += 60.0f;
+      fOptBlockPings.configure(
+          sink, p, m, "Disable HTML <a ping> hyperlink auditing",
+          "Suppress background link-click tracking pings (Stage 1b engine patch + --no-pings).",
+          state.prefs.block_hyperlink_auditing, toggle_pref_block_pings{},
+          body_x, py, body_w, 52.0f);
+      py += 60.0f;
+      fOptBlock3pCookies.configure(
+          sink, p, m, "Block third-party cookies by default",
+          "Enforce strict cross-site cookie isolation across containers and sessions.",
+          state.prefs.block_third_party_cookies, toggle_pref_block_3p_cookies{},
+          body_x, py, body_w, 52.0f);
+    } else {
+      fProfileSummaryCard.apply({.visible = false});
+      fProfilePathText.apply({.visible = false});
+      fProfileStatsText.apply({.visible = false});
+      fProfileEngineText.apply({.visible = false});
+      fSaveNowBtn.apply({.visible = false});
+      fClearHistBtn.apply({.visible = false});
+      fOptRestoreSession.hide();
+      fOptSaveHistory.hide();
+      fOptEphemeralCache.hide();
+      fOptBlockPings.hide();
+      fOptBlock3pCookies.hide();
+    }
+
+    // ---- about:config table ----
+    if (is_config) {
+      const auto next_era = [](ui_era e) {
+        switch (e) {
+        case ui_era::proton: return ui_era::nova;
+        case ui_era::nova: return ui_era::photon;
+        case ui_era::photon: return ui_era::australis;
+        case ui_era::australis: return ui_era::proton;
+        }
+        return ui_era::proton;
+      };
+      const auto next_density = [](ui_density d) {
+        switch (d) {
+        case ui_density::compact: return ui_density::normal;
+        case ui_density::normal: return ui_density::touch;
+        case ui_density::touch: return ui_density::compact;
+        }
+        return ui_density::normal;
+      };
+      struct row_def {
+        std::string key;
+        std::string val;
+        std::string btn;
+        request act;
+      };
+      const std::array<row_def, 10> defs{{
+          {"pb.ui.era", std::string(era_key(state.era)), "Cycle",
+           set_era{next_era(state.era)}},
+          {"pb.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle",
+           toggle_scheme{}},
+          {"pb.ui.density", std::string(density_key(state.density)), "Cycle",
+           set_density{next_density(state.density)}},
+          {"pb.ui.vertical_tabs", state.vertical_tabs ? "true" : "false",
+           "Toggle", toggle_vertical_tabs{}},
+          {"pb.ui.bookmarks_bar", state.show_bookmarks_bar ? "true" : "false",
+           "Toggle", toggle_bookmarks_bar{}},
+          {"pb.session.restore",
+           state.prefs.restore_session ? "true" : "false", "Toggle",
+           toggle_pref_restore_session{}},
+          {"pb.history.save", state.prefs.save_history ? "true" : "false",
+           "Toggle", toggle_pref_save_history{}},
+          {"pb.engine.ephemeral_cache",
+           state.prefs.ephemeral_engine_cache ? "true" : "false", "Toggle",
+           toggle_pref_ephemeral_cache{}},
+          {"pb.privacy.block_hyperlink_auditing",
+           state.prefs.block_hyperlink_auditing ? "true" : "false", "Toggle",
+           toggle_pref_block_pings{}},
+          {"pb.privacy.block_third_party_cookies",
+           state.prefs.block_third_party_cookies ? "true" : "false", "Toggle",
+           toggle_pref_block_3p_cookies{}},
+      }};
+      for (std::size_t i = 0; i < fConfigRows.size(); ++i) {
+        fConfigRows[i].configure(sink, p, m, defs[i].key, defs[i].val,
+                                 defs[i].btn, defs[i].act, (i % 2) == 0, body_x,
+                                 96.0f + static_cast<float>(i) * 38.0f, body_w,
+                                 36.0f);
+      }
+    } else {
+      for (auto &row : fConfigRows)
+        row.hide();
+    }
+  }
+
+  void forEachChild(auto &&f) {
+    f(fBg);
+    f(fNavRail);
+    f(fNavSep);
+    f(fNavTitle);
+    f(fNavGeneral);
+    f(fNavPrivacy);
+    f(fNavConfig);
+    f(fHeading);
+    f(fSubheading);
+    f(fEraLabel);
+    f(fEraProton);
+    f(fEraNova);
+    f(fEraPhoton);
+    f(fEraAustralis);
+    f(fThemeLabel);
+    f(fThemeDark);
+    f(fThemeLight);
+    f(fDensityCompact);
+    f(fDensityNormal);
+    f(fDensityTouch);
+    f(fOptVerticalTabs);
+    f(fOptBookmarksBar);
+    f(fProfileSummaryCard);
+    f(fProfilePathText);
+    f(fProfileStatsText);
+    f(fProfileEngineText);
+    f(fSaveNowBtn);
+    f(fClearHistBtn);
+    f(fOptRestoreSession);
+    f(fOptSaveHistory);
+    f(fOptEphemeralCache);
+    f(fOptBlockPings);
+    f(fOptBlock3pCookies);
+    for (auto &row : fConfigRows)
+      f(row);
+  }
+};
+
 struct browser_window : scene::Node {
   // Chrome backgrounds.
   nodes::Box<> fFrameBg{0u};
@@ -1154,13 +1710,14 @@ struct browser_window : scene::Node {
 
   // Unified Firefox Urlbar (with domain highlight display + focused TextArea).
   nodes::Box<> fUrlbarBox{0u};
-  nodes::Icon fShieldIcon{icons::shield(), 0u};
-  nodes::Icon fLockIcon{icons::lock(), 0u};
+  chrome_button fShieldBtn{icons::shield()};
+  chrome_button fLockBtn{icons::lock()};
   nodes::Box<> fIdentitySep{0u};
   url_display fUrlDisplay{};
   std::shared_ptr<text_sink> fUrlSink = std::make_shared<text_sink>();
   widgets::TextArea<url_submit> fUrlInput{
       widgets::Theme{}, "Search or enter address", url_submit{fUrlSink}};
+  text_pill_button fContainerBadge{};
   chrome_button fPageActionsBtn{icons::more()};
   chrome_button fStarBtn{icons::star(false)};
 
@@ -1200,9 +1757,10 @@ struct browser_window : scene::Node {
   nodes::Box<> fPanelHeaderSep{0u};
   std::array<sidebar_list_row, 12> fPanelRows{};
 
-  // BrowserViewport: live Chromium/CEF OSR surface + fallback placeholder card.
+  // BrowserViewport: live Chromium/CEF OSR surface + native about: pages + fallback.
   nodes::Box<> fViewportBg{0u};
   browser_viewport fViewport{};
+  about_page_node fAboutPage{};
   nodes::Box<> fCardBg{0u};
   nodes::Text fCardBrand{"Progressive Browser", 24.0f, 0u, true};
   nodes::Text fCardTitle{"", 15.0f, 0u, false};
@@ -1245,18 +1803,32 @@ struct browser_window : scene::Node {
   nodes::Box<> fMegabarSep{0u};
   std::array<megabar_row, 6> fMegabarRows{};
 
+  // Native Firefox Site Identity & Tracking Protection popup.
+  nodes::Box<> fIdentityCard{0u};
+  nodes::Text fIdentityHost{"", 14.0f, 0u, true};
+  nodes::Text fIdentityStatus{"", 12.5f, 0u, false};
+  nodes::Box<> fIdentityPopupSep1{0u};
+  nodes::Text fIdentityProtTitle{"Enhanced Tracking Protection", 12.5f, 0u, true};
+  nodes::Text fIdentityProtLine1{"", 12.0f, 0u, false};
+  nodes::Text fIdentityProtLine2{"", 12.0f, 0u, false};
+  nodes::Box<> fIdentityPopupSep2{0u};
+  nodes::Text fIdentityProfileLine{"", 11.5f, 0u, false};
+  menu_row fIdentitySettingsRow{};
+
   // Native Firefox Context Menu (for Tabs & Live Chromium Web Pages).
   nodes::Box<> fCtxCard{0u};
-  std::array<menu_row, 10> fCtxRows{};
+  std::array<menu_row, 11> fCtxRows{};
   nodes::Box<> fCtxSep1{0u};
   nodes::Box<> fCtxSep2{0u};
 
-  // Native Firefox AppMenu overlay (with Vertical Tabs, Zoom, and 4 Eras).
+  // Native Firefox AppMenu overlay (with Vertical Tabs, Settings, Zoom, 4 Eras).
   nodes::Box<> fMenuCard{0u};
   menu_row fMenuNewTab{};
   menu_row fMenuFind{};
   menu_row fMenuBookmarks{};
   menu_row fMenuVerticalTabs{};
+  menu_row fMenuSettings{};
+  menu_row fMenuAboutConfig{};
   nodes::Box<> fMenuSep1{0u};
   nodes::Text fMenuZoomLabel{"Zoom", 13.0f, 0u, false};
   chrome_button fMenuZoomOut{icons::minus()};
@@ -1776,28 +2348,22 @@ struct browser_window : scene::Node {
              .width = urlbar_active ? 2.0f : 1.0f},
          .visible = true});
 
-    fShieldIcon.setColour(p.icon_dim);
-    fShieldIcon.apply({.anchor = scene::anchor::kTopLeft,
-                       .origin = scene::anchor::kCentre,
-                       .x = urlbar_x + 15.0f,
-                       .y = urlbar_cy,
-                       .width = 14.5f,
-                       .height = 14.5f,
-                       .relativeSize = scene::axes::kNone,
-                       .visible = !m.separate_search_bar});
-    const float lock_x =
-        m.separate_search_bar ? (urlbar_x + 15.0f) : (urlbar_x + 37.0f);
+    const float id_btn_h = m.urlbar_height - 6.0f;
+    const float id_btn_y = urlbar_y + 3.0f;
+    fShieldBtn.configure(
+        sink, toggle_identity_popup{}, urlbar_x + 3.0f, id_btn_y, 24.0f,
+        id_btn_h, m.button_radius, 14.5f,
+        state.identity_popup_open ? p.button_hover_bg : 0u, p.button_hover_bg,
+        p.icon_dim, true, !m.separate_search_bar);
+    const float lock_btn_x =
+        m.separate_search_bar ? (urlbar_x + 3.0f) : (urlbar_x + 27.0f);
     const float sep_x =
-        m.separate_search_bar ? (urlbar_x + 29.0f) : (urlbar_x + 51.0f);
-    fLockIcon.setColour(active && active->secure ? p.icon_dim : p.text_muted);
-    fLockIcon.apply({.anchor = scene::anchor::kTopLeft,
-                     .origin = scene::anchor::kCentre,
-                     .x = lock_x,
-                     .y = urlbar_cy,
-                     .width = 14.0f,
-                     .height = 14.0f,
-                     .relativeSize = scene::axes::kNone,
-                     .visible = true});
+        m.separate_search_bar ? (urlbar_x + 30.0f) : (urlbar_x + 54.0f);
+    fLockBtn.configure(
+        sink, toggle_identity_popup{}, lock_btn_x, id_btn_y, 24.0f, id_btn_h,
+        m.button_radius, 14.0f,
+        state.identity_popup_open ? p.button_hover_bg : 0u, p.button_hover_bg,
+        active && active->secure ? p.icon_dim : p.text_muted, true, true);
     fIdentitySep.setColour(p.tab_separator);
     fIdentitySep.apply({.anchor = scene::anchor::kTopLeft,
                         .x = sep_x,
@@ -1807,7 +2373,7 @@ struct browser_window : scene::Node {
                         .relativeSize = scene::axes::kNone,
                         .visible = true});
 
-    // Urlbar right-side page actions.
+    // Urlbar right-side page actions (+ Firefox Container badge when active).
     const float action_size = m.urlbar_height - 6.0f;
     float action_x = urlbar_x + urlbar_w - action_size - 4.0f;
     const bool bookmarked = active && active->bookmarked;
@@ -1825,6 +2391,20 @@ struct browser_window : scene::Node {
                                 true);
     } else {
       fPageActionsBtn.apply({.visible = false});
+    }
+
+    if (active && active->container != tab_container::none && !urlbar_active) {
+      const std::string cname(container_name(active->container));
+      const colour ccol = container_colour(active->container);
+      const float cw = measure_ui_text(cname, 11.5f) + 18.0f;
+      action_x -= cw + 6.0f;
+      fContainerBadge.configure(
+          sink, cycle_tab_container{active->id}, cname, 11.5f, action_x,
+          urlbar_y + 4.0f, cw, m.urlbar_height - 8.0f, m.button_radius, 0u,
+          p.button_hover_bg, ccol,
+          scene::Border{.colour = ccol, .width = 1.0f}, true);
+    } else {
+      fContainerBadge.apply({.visible = false});
     }
 
     const std::string active_url = active ? active->url : std::string{};
@@ -2036,7 +2616,7 @@ struct browser_window : scene::Node {
         fSideTabsToggleBtn.configure(sink, toggle_vertical_tabs{}, 82.0f, ty,
                                      32.0f, 32.0f, m.button_radius, 15.0f, 0u,
                                      p.button_hover_bg, p.icon_dim, true, true);
-        fSideSettingsBtn.configure(sink, toggle_app_menu{}, vert_w - 42.0f, ty,
+        fSideSettingsBtn.configure(sink, open_settings{}, vert_w - 42.0f, ty,
                                    32.0f, 32.0f, m.button_radius, 15.0f, 0u,
                                    p.button_hover_bg, p.icon_dim, true, true);
       } else {
@@ -2055,7 +2635,7 @@ struct browser_window : scene::Node {
                                      tools_top + 78.0f, 32.0f, 32.0f,
                                      m.button_radius, 15.0f, 0u,
                                      p.button_hover_bg, p.icon_dim, true, true);
-        fSideSettingsBtn.configure(sink, toggle_app_menu{}, tx,
+        fSideSettingsBtn.configure(sink, open_settings{}, tx,
                                    tools_top + 114.0f, 32.0f, 32.0f,
                                    m.button_radius, 15.0f, 0u,
                                    p.button_hover_bg, p.icon_dim, true, true);
@@ -2161,10 +2741,17 @@ struct browser_window : scene::Node {
                        .relativeSize = scene::axes::kNone,
                        .visible = true});
 
-    const bool got_new_frame =
-        fViewport.sync_frame(eng, state.active_tab, vp_x, content_y, vp_w,
-                             content_h);
-    const bool show_placeholder = !fViewport.has_frame();
+    const bool internal_view = is_internal_page(active_url);
+    bool got_new_frame = false;
+    if (internal_view) {
+      fViewport.apply({.visible = false});
+    } else {
+      got_new_frame = fViewport.sync_frame(eng, state.active_tab, vp_x,
+                                           content_y, vp_w, content_h);
+    }
+    fAboutPage.configure(sink, state, p, m, active_url, vp_x, content_y, vp_w,
+                         content_h);
+    const bool show_placeholder = !internal_view && !fViewport.has_frame();
 
     const float card_w = std::min(620.0f, vp_w - 48.0f);
     const float card_h = 188.0f;
@@ -2434,14 +3021,123 @@ struct browser_window : scene::Node {
     }
 
     // 9. Dismiss backdrop for active overlays.
-    const bool any_overlay =
-        state.app_menu_open || state.context_menu.open() || urlbar_active;
+    const bool any_overlay = state.app_menu_open || state.identity_popup_open ||
+                             state.context_menu.open() || urlbar_active;
     const float shade_y =
-        (urlbar_active && !state.app_menu_open && !state.context_menu.open())
+        (urlbar_active && !state.app_menu_open && !state.identity_popup_open &&
+         !state.context_menu.open())
             ? (nav_y + m.navbar_height)
             : 0.0f;
     fDismissShade.configure(sink, close_popups{}, 0.0f, shade_y, width,
                             std::max(0.0f, height - shade_y), any_overlay);
+
+    // 9b. Site Identity & Tracking Protection popup (shield / lock click).
+    if (state.identity_popup_open) {
+      const float iw = 316.0f;
+      const float ih = 216.0f;
+      const float ix = std::clamp(urlbar_x, 8.0f, std::max(8.0f, width - iw - 8.0f));
+      const float iy = urlbar_y + m.urlbar_height + 4.0f;
+      const url_parts parts = split_url_domain(active_url);
+      const std::string host_str =
+          internal_view
+              ? "Progressive Browser"
+              : (parts.host.empty() ? active_url : std::string(parts.host));
+      fIdentityCard.setColour(p.popup_bg);
+      fIdentityCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = ix,
+           .y = iy,
+           .width = iw,
+           .height = ih,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = m.popup_radius,
+           .border = scene::Border{.colour = p.popup_border, .width = 1.0f},
+           .shadow = scene::Shadow{.colour = 0x55000000u, .offsetY = 4.0f},
+           .visible = true});
+      fIdentityHost.setText(host_str);
+      fIdentityHost.setColour(p.text);
+      fIdentityHost.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = ix + 16.0f,
+                           .y = iy + 14.0f,
+                           .maxWidth = iw - 32.0f,
+                           .visible = true});
+      fIdentityStatus.setText(
+          internal_view
+              ? "Internal native browser page (skiff / C++26)"
+              : (active && active->secure ? "Connection secure (HTTPS)"
+                                          : "Connection not secure (HTTP)"));
+      fIdentityStatus.setColour(active && active->secure ? p.accent
+                                                         : p.text_muted);
+      fIdentityStatus.apply({.anchor = scene::anchor::kTopLeft,
+                             .x = ix + 16.0f,
+                             .y = iy + 36.0f,
+                             .maxWidth = iw - 32.0f,
+                             .visible = true});
+      fIdentityPopupSep1.setColour(p.popup_separator);
+      fIdentityPopupSep1.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = ix + 1.0f,
+                                .y = iy + 62.0f,
+                                .width = iw - 2.0f,
+                                .height = 1.0f,
+                                .relativeSize = scene::axes::kNone,
+                                .visible = true});
+      fIdentityProtTitle.setColour(p.text);
+      fIdentityProtTitle.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = ix + 16.0f,
+                                .y = iy + 72.0f,
+                                .visible = true});
+      fIdentityProtLine1.setText(
+          std::string("Hyperlink auditing (<a ping>): ") +
+          (state.prefs.block_hyperlink_auditing ? "Blocked" : "Allowed"));
+      fIdentityProtLine1.setColour(p.text_dim);
+      fIdentityProtLine1.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = ix + 16.0f,
+                                .y = iy + 94.0f,
+                                .visible = true});
+      fIdentityProtLine2.setText(
+          std::string("Third-party cookies: ") +
+          (state.prefs.block_third_party_cookies ? "Blocked" : "Allowed") +
+          "   |   Background pings: Off");
+      fIdentityProtLine2.setColour(p.text_dim);
+      fIdentityProtLine2.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = ix + 16.0f,
+                                .y = iy + 114.0f,
+                                .visible = true});
+      fIdentityPopupSep2.setColour(p.popup_separator);
+      fIdentityPopupSep2.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = ix + 1.0f,
+                                .y = iy + 140.0f,
+                                .width = iw - 2.0f,
+                                .height = 1.0f,
+                                .relativeSize = scene::axes::kNone,
+                                .visible = true});
+      fIdentityProfileLine.setText(
+          state.ephemeral_mode
+              ? "Profile: Ephemeral RAM-only (--ephemeral)"
+              : (state.engine_persistent ? "Profile: Persistent on disk"
+                                         : "Profile: Prefs on disk, RAM cache"));
+      fIdentityProfileLine.setColour(p.text_muted);
+      fIdentityProfileLine.apply({.anchor = scene::anchor::kTopLeft,
+                                  .x = ix + 16.0f,
+                                  .y = iy + 150.0f,
+                                  .maxWidth = iw - 32.0f,
+                                  .visible = true});
+      fIdentitySettingsRow.configure(sink, p, m,
+                                     "Protection & Profile Settings...", "",
+                                     open_settings{}, ix + 6.0f, iy + 174.0f,
+                                     iw - 12.0f, 32.0f);
+    } else {
+      fIdentityCard.apply({.visible = false});
+      fIdentityHost.apply({.visible = false});
+      fIdentityStatus.apply({.visible = false});
+      fIdentityPopupSep1.apply({.visible = false});
+      fIdentityProtTitle.apply({.visible = false});
+      fIdentityProtLine1.apply({.visible = false});
+      fIdentityProtLine2.apply({.visible = false});
+      fIdentityPopupSep2.apply({.visible = false});
+      fIdentityProfileLine.apply({.visible = false});
+      fIdentitySettingsRow.hide();
+    }
 
     // 10. Firefox Megabar Urlbar results popup.
     if (urlbar_active && !state.app_menu_open && !state.context_menu.open()) {
@@ -2560,6 +3256,12 @@ struct browser_window : scene::Node {
         entries.push_back(
             {false, is_pinned ? "Unpin Tab" : "Pin Tab", "", pin_tab{tid},
              true});
+        entries.push_back(
+            {false,
+             "Container: " +
+                 std::string(container_name(target ? target->container
+                                                   : tab_container::none)),
+             "Cycle", cycle_tab_container{tid}, true});
         entries.push_back({true, "", "", std::nullopt, false});
         entries.push_back(
             {false, "Move Tab Left", "", move_tab{tid, -1}, true});
@@ -2664,10 +3366,10 @@ struct browser_window : scene::Node {
         r.hide();
     }
 
-    // 12. Native Firefox AppMenu overlay (Vertical Tabs + Zoom + 4 Eras).
+    // 12. Native Firefox AppMenu overlay (Vertical Tabs, Settings, Zoom, 4 Eras).
     const float menu_w = 290.0f;
     const float row_h = 31.0f;
-    const float menu_h = row_h * 10.0f + 34.0f;
+    const float menu_h = row_h * 12.0f + 34.0f;
     const float menu_x = std::max(8.0f, width - menu_w - 8.0f);
     const float menu_y = nav_y + m.navbar_height + 2.0f;
     fMenuCard.setColour(p.popup_bg);
@@ -2701,6 +3403,13 @@ struct browser_window : scene::Node {
       fMenuVerticalTabs.configure(
           sink, p, m, "Vertical Tabs", state.vertical_tabs ? "On" : "Off",
           toggle_vertical_tabs{}, rx, ry, rw, row_h, state.vertical_tabs);
+      ry += row_h;
+      fMenuSettings.configure(sink, p, m, "Settings", "about:preferences",
+                              open_settings{}, rx, ry, rw, row_h);
+      ry += row_h;
+      fMenuAboutConfig.configure(sink, p, m, "Advanced Preferences",
+                                 "about:config", open_about_config{}, rx, ry,
+                                 rw, row_h);
       ry += row_h + 4.0f;
 
       fMenuSep1.setColour(p.popup_separator);
@@ -2778,6 +3487,8 @@ struct browser_window : scene::Node {
       fMenuFind.hide();
       fMenuBookmarks.hide();
       fMenuVerticalTabs.hide();
+      fMenuSettings.hide();
+      fMenuAboutConfig.hide();
       fMenuSep1.apply({.visible = false});
       fMenuZoomLabel.apply({.visible = false});
       fMenuZoomOut.apply({.visible = false});
@@ -2810,11 +3521,12 @@ struct browser_window : scene::Node {
     f(fWinMaxBtn);
     f(fWinCloseBtn);
     f(fUrlbarBox);
-    f(fShieldIcon);
-    f(fLockIcon);
+    f(fShieldBtn);
+    f(fLockBtn);
     f(fIdentitySep);
     f(fUrlDisplay);
     f(fUrlInput);
+    f(fContainerBadge);
     f(fPageActionsBtn);
     f(fStarBtn);
     f(fSearchBox);
@@ -2855,6 +3567,7 @@ struct browser_window : scene::Node {
 
     f(fViewportBg);
     f(fViewport);
+    f(fAboutPage);
     f(fCardBg);
     f(fCardBrand);
     f(fCardTitle);
@@ -2886,6 +3599,17 @@ struct browser_window : scene::Node {
 
     f(fDismissShade);
 
+    f(fIdentityCard);
+    f(fIdentityHost);
+    f(fIdentityStatus);
+    f(fIdentityPopupSep1);
+    f(fIdentityProtTitle);
+    f(fIdentityProtLine1);
+    f(fIdentityProtLine2);
+    f(fIdentityPopupSep2);
+    f(fIdentityProfileLine);
+    f(fIdentitySettingsRow);
+
     f(fMegabarCard);
     f(fMegabarSep);
     for (auto &row : fMegabarRows)
@@ -2902,6 +3626,8 @@ struct browser_window : scene::Node {
     f(fMenuFind);
     f(fMenuBookmarks);
     f(fMenuVerticalTabs);
+    f(fMenuSettings);
+    f(fMenuAboutConfig);
     f(fMenuSep1);
     f(fMenuZoomLabel);
     f(fMenuZoomOut);

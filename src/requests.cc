@@ -13,6 +13,7 @@ struct select_tab {
 };
 struct new_tab {
   std::string url;
+  tab_container container = tab_container::none;
 };
 struct close_tab {
   tab_id id{};
@@ -26,6 +27,9 @@ struct duplicate_tab {
 struct move_tab {
   tab_id id{};
   int delta = 0; // -1 left/up, +1 right/down
+};
+struct cycle_tab_container {
+  tab_id id{};
 };
 struct close_other_tabs {
   tab_id keep_id{};
@@ -56,6 +60,7 @@ struct set_sidebar_panel {
   sidebar_panel panel = sidebar_panel::none;
 };
 struct toggle_app_menu {};
+struct toggle_identity_popup {};
 struct open_urlbar {};
 struct close_urlbar {};
 struct open_tab_context_menu {
@@ -91,10 +96,25 @@ struct close_popups {};
 struct set_era {
   ui_era era = ui_era::proton;
 };
+struct set_density {
+  ui_density density = ui_density::normal;
+};
 struct toggle_scheme {};
 struct zoom_change {
   int delta = 0; // 0 resets to 100%
 };
+struct open_settings {};
+struct open_about_config {};
+struct set_prefs_section {
+  std::string section;
+};
+struct toggle_pref_restore_session {};
+struct toggle_pref_save_history {};
+struct toggle_pref_ephemeral_cache {};
+struct toggle_pref_block_pings {};
+struct toggle_pref_block_3p_cookies {};
+struct save_profile_now {};
+struct clear_history {};
 struct window_minimize {};
 struct window_maximize {};
 struct window_close {};
@@ -106,6 +126,7 @@ using request = spl::variant<
     pin_tab,
     duplicate_tab,
     move_tab,
+    cycle_tab_container,
     close_other_tabs,
     reopen_closed_tab,
     cycle_tab,
@@ -123,6 +144,7 @@ using request = spl::variant<
     toggle_vertical_tabs,
     set_sidebar_panel,
     toggle_app_menu,
+    toggle_identity_popup,
     open_urlbar,
     close_urlbar,
     open_tab_context_menu,
@@ -138,8 +160,19 @@ using request = spl::variant<
     toggle_find_opt,
     close_popups,
     set_era,
+    set_density,
     toggle_scheme,
     zoom_change,
+    open_settings,
+    open_about_config,
+    set_prefs_section,
+    toggle_pref_restore_session,
+    toggle_pref_save_history,
+    toggle_pref_ephemeral_cache,
+    toggle_pref_block_pings,
+    toggle_pref_block_3p_cookies,
+    save_profile_now,
+    clear_history,
     window_minimize,
     window_maximize,
     window_close>;

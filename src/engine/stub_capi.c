@@ -8,12 +8,16 @@ int pb_engine_preinit(int argc, char **argv) {
   return -1;
 }
 
-int pb_engine_init(int argc, char **argv, int software_rendering) {
+int pb_engine_init(int argc, char **argv, int software_rendering,
+                   const char *profile_dir) {
   (void)argc;
   (void)argv;
   (void)software_rendering;
+  (void)profile_dir;
   return 0;
 }
+
+int pb_engine_is_persistent(void) { return 0; }
 
 void pb_engine_shutdown(void) {}
 void pb_engine_pump(void) {}

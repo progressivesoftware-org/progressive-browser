@@ -44,8 +44,15 @@ typedef struct pb_engine_tab_state {
 // finished executing, or -1 to continue launching the browser process.
 int pb_engine_preinit(int argc, char **argv);
 
-// Initializes the browser engine process. Returns 1 on success, 0 on fallback.
-int pb_engine_init(int argc, char **argv, int software_rendering);
+// Initializes the browser engine process. When profile_dir is non-empty,
+// Chromium persists cookies, storage, and cache under <profile_dir>/engine;
+// when NULL or empty, the engine runs with an ephemeral RAM-only cache.
+// Returns 1 on success, 0 on fallback.
+int pb_engine_init(int argc, char **argv, int software_rendering,
+                   const char *profile_dir);
+
+// Returns 1 when the engine is running with persistent on-disk profile storage.
+int pb_engine_is_persistent(void);
 
 // Shuts down the engine cleanly before process exit.
 void pb_engine_shutdown(void);

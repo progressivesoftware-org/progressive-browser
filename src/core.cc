@@ -43,6 +43,15 @@ enum class context_menu_kind {
   page,
 };
 
+// Firefox Multi-Account Container identities.
+enum class tab_container {
+  none,
+  personal,
+  work,
+  banking,
+  shopping,
+};
+
 struct tab_id {
   std::uint64_t value = 0;
   friend constexpr bool operator==(tab_id, tab_id) = default;
@@ -61,6 +70,7 @@ struct tab {
   bool engine_can_go_back = false;
   bool engine_can_go_forward = false;
   int zoom_percent = 100;
+  tab_container container = tab_container::none;
   std::uint64_t last_context_menu_rev = 0;
 
   [[nodiscard]] bool can_go_back() const noexcept {
@@ -106,10 +116,26 @@ struct context_menu_state {
   }
 };
 
+struct browser_prefs {
+  bool restore_session = true;
+  bool save_history = true;
+  bool ephemeral_engine_cache = false;
+  bool block_hyperlink_auditing = true;
+  bool block_third_party_cookies = true;
+};
+
 struct browser_state {
   ui_era era = ui_era::proton;
   color_scheme scheme = color_scheme::dark;
   ui_density density = ui_density::normal;
+  browser_prefs prefs{};
+
+  // Profile persistence metadata.
+  bool ephemeral_mode = false;
+  std::string profile_dir;
+  bool engine_persistent = false;
+  std::string last_saved_status = "Unsaved";
+  std::string prefs_section = "general"; // "general" or "privacy"
 
   std::vector<tab> tabs;
   tab_id active_tab{};
@@ -127,6 +153,7 @@ struct browser_state {
   sidebar_panel active_sidebar_panel = sidebar_panel::none;
 
   bool app_menu_open = false;
+  bool identity_popup_open = false;
   bool urlbar_open = false;
   std::string urlbar_query;
   std::optional<tab_id> forced_preview_tab;
@@ -175,6 +202,20 @@ struct browser_state {
   return "Proton";
 }
 
+[[nodiscard]] constexpr std::string_view era_key(ui_era era) noexcept {
+  switch (era) {
+  case ui_era::proton:
+    return "proton";
+  case ui_era::nova:
+    return "nova";
+  case ui_era::photon:
+    return "photon";
+  case ui_era::australis:
+    return "australis";
+  }
+  return "proton";
+}
+
 [[nodiscard]] constexpr std::string_view scheme_name(color_scheme scheme) noexcept {
   switch (scheme) {
   case color_scheme::dark:
@@ -183,6 +224,10 @@ struct browser_state {
     return "Light";
   }
   return "Dark";
+}
+
+[[nodiscard]] constexpr std::string_view scheme_key(color_scheme scheme) noexcept {
+  return scheme == color_scheme::light ? "light" : "dark";
 }
 
 [[nodiscard]] constexpr std::string_view density_name(ui_density density) noexcept {
@@ -195,6 +240,83 @@ struct browser_state {
     return "Touch";
   }
   return "Normal";
+}
+
+[[nodiscard]] constexpr std::string_view density_key(ui_density density) noexcept {
+  switch (density) {
+  case ui_density::compact:
+    return "compact";
+  case ui_density::normal:
+    return "normal";
+  case ui_density::touch:
+    return "touch";
+  }
+  return "normal";
+}
+
+[[nodiscard]] constexpr std::string_view container_name(tab_container c) noexcept {
+  switch (c) {
+  case tab_container::none:
+    return "Default";
+  case tab_container::personal:
+    return "Personal";
+  case tab_container::work:
+    return "Work";
+  case tab_container::banking:
+    return "Banking";
+  case tab_container::shopping:
+    return "Shopping";
+  }
+  return "Default";
+}
+
+[[nodiscard]] constexpr std::string_view container_key(tab_container c) noexcept {
+  switch (c) {
+  case tab_container::none:
+    return "none";
+  case tab_container::personal:
+    return "personal";
+  case tab_container::work:
+    return "work";
+  case tab_container::banking:
+    return "banking";
+  case tab_container::shopping:
+    return "shopping";
+  }
+  return "none";
+}
+
+// Official Firefox Multi-Account Container indicator colors (ARGB).
+[[nodiscard]] constexpr std::uint32_t container_colour(tab_container c) noexcept {
+  switch (c) {
+  case tab_container::none:
+    return 0x00000000u;
+  case tab_container::personal:
+    return 0xFF37ADFFu; // Blue
+  case tab_container::work:
+    return 0xFFFF9F00u; // Orange
+  case tab_container::banking:
+    return 0xFF51CD00u; // Green
+  case tab_container::shopping:
+    return 0xFFFF4BDAu; // Pink
+  }
+  return 0x00000000u;
+}
+
+[[nodiscard]] constexpr tab_container next_container(tab_container c) noexcept {
+  switch (c) {
+  case tab_container::none:
+    return tab_container::personal;
+  case tab_container::personal:
+    return tab_container::work;
+  case tab_container::work:
+    return tab_container::banking;
+  case tab_container::banking:
+    return tab_container::shopping;
+  case tab_container::shopping:
+    return tab_container::none;
+  }
+  return tab_container::none;
 }
 
 [[nodiscard]] inline std::optional<ui_era> era_of(std::string_view text) noexcept {
@@ -214,6 +336,42 @@ struct browser_state {
   return std::nullopt;
 }
 
+[[nodiscard]] inline std::optional<color_scheme>
+scheme_of(std::string_view text) noexcept {
+  if (text == "dark")
+    return color_scheme::dark;
+  if (text == "light")
+    return color_scheme::light;
+  return std::nullopt;
+}
+
+[[nodiscard]] inline std::optional<ui_density>
+density_of(std::string_view text) noexcept {
+  if (text == "compact")
+    return ui_density::compact;
+  if (text == "normal")
+    return ui_density::normal;
+  if (text == "touch")
+    return ui_density::touch;
+  return std::nullopt;
+}
+
+[[nodiscard]] inline tab_container container_of(std::string_view text) noexcept {
+  if (text == "personal")
+    return tab_container::personal;
+  if (text == "work")
+    return tab_container::work;
+  if (text == "banking")
+    return tab_container::banking;
+  if (text == "shopping")
+    return tab_container::shopping;
+  return tab_container::none;
+}
+
+[[nodiscard]] constexpr bool is_internal_page(std::string_view url) noexcept {
+  return url == "about:preferences" || url == "about:config";
+}
+
 // Splits a URL into (scheme_prefix, host, rest) for Firefox-style domain emphasis.
 struct url_parts {
   std::string_view prefix;
@@ -229,7 +387,8 @@ struct url_parts {
   std::size_t host_end = url.find_first_of("/?#", host_start);
   if (host_end == std::string_view::npos)
     host_end = url.size();
-  return {url.substr(0, host_start), url.substr(host_start, host_end - host_start),
+  return {url.substr(0, host_start),
+          url.substr(host_start, host_end - host_start),
           url.substr(host_end)};
 }
 
@@ -242,14 +401,16 @@ struct url_parts {
           .history = {"https://github.com/progressivesoftware-org/progressive-browser"},
           .history_index = 0,
           .secure = true,
-          .bookmarked = true},
+          .bookmarked = true,
+          .container = tab_container::work},
       tab{.id = {2},
           .title = "GUI Specification — Multi-Era Firefox",
           .url = "https://example.com",
           .history = {"https://example.com"},
           .history_index = 0,
           .secure = true,
-          .bookmarked = false},
+          .bookmarked = false,
+          .container = tab_container::personal},
       tab{.id = {3},
           .title = "j4niwzis/mux — C++26 Skia Stack",
           .url = "https://github.com/j4niwzis/mux",

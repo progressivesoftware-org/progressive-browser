@@ -49,8 +49,15 @@ public:
   live_backend &operator=(const live_backend &) = delete;
   ~live_backend() { shutdown(); }
 
-  bool start(int argc, char **argv, bool software_rendering) {
-    return pb_engine_init(argc, argv, software_rendering ? 1 : 0) != 0;
+  bool start(int argc, char **argv, bool software_rendering,
+             std::string_view profile_dir = {}) {
+    const std::string dir(profile_dir);
+    return pb_engine_init(argc, argv, software_rendering ? 1 : 0,
+                          dir.empty() ? nullptr : dir.c_str()) != 0;
+  }
+
+  [[nodiscard]] bool is_persistent() const noexcept {
+    return pb_engine_is_persistent() != 0;
   }
 
   void shutdown() {

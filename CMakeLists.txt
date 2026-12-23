@@ -151,10 +151,10 @@ set_target_properties(pb_platform_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED
 target_include_directories(pb_platform_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(pb_platform_c PUBLIC SDL3::SDL3)
 
-# Browser model, typed requests, and engine boundary (independent of the UI).
+# Browser model, typed requests, profile persistence, and engine boundary.
 add_library(pb_core)
 target_sources(pb_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src
-  FILES src/core.cc src/requests.cc src/engine.cc)
+  FILES src/core.cc src/requests.cc src/storage.cc src/engine.cc)
 target_compile_features(pb_core PUBLIC cxx_std_26)
 target_compile_options(pb_core PUBLIC ${pb_std_flags})
 target_link_libraries(pb_core PUBLIC splice pb_engine_c)

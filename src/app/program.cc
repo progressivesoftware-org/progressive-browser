@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// pb.app.program: owns browser state, drains typed UI requests, pumps the
-// live Chromium/CEF engine, and drives the skiff window scene between frames.
+// pb.app.program: owns browser state, profile persistence (pb.storage), typed
+// UI request processing, and live Chromium/CEF engine synchronization.
 module;
 #include "platform/window_actions.h"
 
@@ -11,6 +11,7 @@ import splice;
 import skiff.scene;
 import pb.core;
 import pb.requests;
+import pb.storage;
 import pb.engine;
 import pb.ui;
 
@@ -21,22 +22,26 @@ using window_scene = skiff::scene::Scene<ui::browser_window>;
 struct launch_options {
   int argc = 0;
   char **argv = nullptr;
-  ui_era era = ui_era::proton;
-  color_scheme scheme = color_scheme::dark;
-  ui_density density = ui_density::normal;
+  std::optional<ui_era> era;
+  std::optional<color_scheme> scheme;
+  std::optional<ui_density> density;
+  std::optional<bool> vertical_tabs;
+  std::optional<bool> sidebar_expanded;
   int width = 1280;
   int height = 800;
   bool force_software = false;
+  bool ephemeral = false;
+  std::string profile_dir;
   bool open_menu = false;
+  bool open_identity = false;
   bool open_find = false;
   bool open_sidebar = false;
-  bool vertical_tabs = false;
-  bool sidebar_expanded = true;
   bool open_urlbar = false;
   bool open_tab_menu = false;
   bool pin_first = false;
   int preview_tab_index = 0;
   sidebar_panel sidebar_panel_init = sidebar_panel::none;
+  std::string prefs_section;
   std::string initial_url;
 };
 
@@ -48,25 +53,53 @@ struct program {
   skiff::scene::detail::PlainPaint paint;
   float initial_width = 1280.0f;
   float initial_height = 800.0f;
+  bool dirty = false;
+  std::chrono::steady_clock::time_point dirty_since{};
 
   explicit program(const launch_options &opts)
       : state(initial_state()),
         initial_width(static_cast<float>(opts.width)),
         initial_height(static_cast<float>(opts.height)) {
-    state.era = opts.era;
-    state.scheme = opts.scheme;
-    state.density = opts.density;
-    state.app_menu_open = opts.open_menu;
-    state.find.open = opts.open_find;
-    state.vertical_tabs = opts.vertical_tabs;
-    state.sidebar_expanded = opts.sidebar_expanded;
-    state.sidebar_open = opts.open_sidebar || opts.vertical_tabs ||
-                         opts.sidebar_panel_init != sidebar_panel::none;
-    state.active_sidebar_panel = opts.sidebar_panel_init;
-    if (opts.open_sidebar && !opts.vertical_tabs &&
-        state.active_sidebar_panel == sidebar_panel::none) {
-      state.active_sidebar_panel = sidebar_panel::bookmarks;
+    state.ephemeral_mode = opts.ephemeral;
+    if (!state.ephemeral_mode) {
+      state.profile_dir = opts.profile_dir.empty()
+                              ? storage::default_profile_dir()
+                              : opts.profile_dir;
+      const bool loaded = storage::load_profile(state.profile_dir, state);
+      state.last_saved_status = loaded ? "Loaded from profile" : "New profile";
+    } else {
+      state.profile_dir.clear();
+      state.last_saved_status = "Ephemeral (RAM-only)";
     }
+
+    // Explicit CLI overrides take precedence over persisted preferences.
+    if (opts.era)
+      state.era = *opts.era;
+    if (opts.scheme)
+      state.scheme = *opts.scheme;
+    if (opts.density)
+      state.density = *opts.density;
+    if (opts.vertical_tabs) {
+      state.vertical_tabs = *opts.vertical_tabs;
+      if (state.vertical_tabs)
+        state.sidebar_open = true;
+    }
+    if (opts.sidebar_expanded)
+      state.sidebar_expanded = *opts.sidebar_expanded;
+    if (!opts.prefs_section.empty())
+      state.prefs_section = opts.prefs_section;
+
+    state.app_menu_open = opts.open_menu;
+    state.identity_popup_open = opts.open_identity;
+    state.find.open = opts.open_find;
+    if (opts.open_sidebar || opts.sidebar_panel_init != sidebar_panel::none)
+      state.sidebar_open = true;
+    if (opts.sidebar_panel_init != sidebar_panel::none)
+      state.active_sidebar_panel = opts.sidebar_panel_init;
+    else if (opts.open_sidebar && !state.vertical_tabs &&
+             state.active_sidebar_panel == sidebar_panel::none)
+      state.active_sidebar_panel = sidebar_panel::bookmarks;
+
     state.urlbar_open = opts.open_urlbar;
     if (opts.pin_first && !state.tabs.empty())
       state.tabs.front().pinned = true;
@@ -86,18 +119,35 @@ struct program {
     if (!opts.initial_url.empty()) {
       if (tab *active = state.current_tab()) {
         active->url = opts.initial_url;
-        active->title = opts.initial_url;
+        active->title = is_internal_page(opts.initial_url)
+                            ? (opts.initial_url == "about:config"
+                                   ? "Advanced Preferences"
+                                   : "Settings")
+                            : opts.initial_url;
         active->history = {opts.initial_url};
         active->history_index = 0;
         active->secure = opts.initial_url.starts_with("https://") ||
                          opts.initial_url.starts_with("about:");
       }
     }
-    engine.start(opts.argc, opts.argv, opts.force_software);
-    if (const tab *active = state.current_tab()) {
+
+    const std::string engine_profile =
+        (!state.ephemeral_mode && !state.prefs.ephemeral_engine_cache)
+            ? state.profile_dir
+            : std::string{};
+    engine.start(opts.argc, opts.argv, opts.force_software, engine_profile);
+    state.engine_persistent = engine.is_persistent();
+
+    if (const tab *active = state.current_tab();
+        active && !is_internal_page(active->url)) {
       engine.ensure_tab(active->id, active->url, opts.width,
                         std::max(200, opts.height - 113));
     }
+
+    // Persist initial/overridden profile promptly so crashes or SIGTERM still
+    // retain user state on disk.
+    if (!state.ephemeral_mode)
+      flush_profile();
   }
 
   [[nodiscard]] window_scene &window() noexcept { return scene; }
@@ -105,24 +155,51 @@ struct program {
     return paint;
   }
 
-  void closing() { engine.shutdown(); }
+  void mark_dirty() {
+    if (state.ephemeral_mode)
+      return;
+    if (!dirty) {
+      dirty = true;
+      dirty_since = std::chrono::steady_clock::now();
+    }
+  }
+
+  void flush_profile() {
+    if (state.ephemeral_mode || state.profile_dir.empty())
+      return;
+    if (storage::save_profile(state.profile_dir, state)) {
+      dirty = false;
+      state.last_saved_status = "Saved";
+    } else {
+      state.last_saved_status = "Save failed";
+    }
+  }
+
+  void closing() {
+    flush_profile();
+    engine.shutdown();
+  }
 
   void record_history(const std::string &title, const std::string &url) {
-    if (url.empty() || url == "about:blank")
+    if (!state.prefs.save_history || url.empty() || url == "about:blank" ||
+        is_internal_page(url))
       return;
     if (!state.history_log.empty() && state.history_log.front().url == url) {
       if (!title.empty())
         state.history_log.front().title = title;
+      mark_dirty();
       return;
     }
     state.history_log.insert(state.history_log.begin(),
                              history_entry{title.empty() ? url : title, url});
-    if (state.history_log.size() > 64)
-      state.history_log.resize(64);
+    if (state.history_log.size() > 256)
+      state.history_log.resize(256);
+    mark_dirty();
   }
 
   void dismiss_overlays() {
     state.app_menu_open = false;
+    state.identity_popup_open = false;
     state.urlbar_open = false;
     state.context_menu = {};
     state.forced_preview_tab.reset();
@@ -133,10 +210,32 @@ struct program {
                           [](const tab &t) { return t.pinned; });
   }
 
+  void open_or_focus_internal(std::string_view url, std::string_view title) {
+    dismiss_overlays();
+    for (const tab &one : state.tabs) {
+      if (one.url == url) {
+        state.active_tab = one.id;
+        state.status_text = one.url;
+        mark_dirty();
+        return;
+      }
+    }
+    const tab_id id{state.next_tab_id++};
+    const std::string u(url);
+    state.tabs.push_back(tab{.id = id,
+                             .title = std::string(title),
+                             .url = u,
+                             .history = {u},
+                             .history_index = 0,
+                             .secure = true});
+    state.active_tab = id;
+    state.status_text = u;
+    mark_dirty();
+  }
+
   void navigate_active(std::string target) {
     if (target.empty())
       return;
-    // Plain search terms without dot/scheme go to DuckDuckGo like Firefox.
     const bool looks_like_url =
         target.find("://") != std::string::npos ||
         target.starts_with("about:") || target.starts_with("data:") ||
@@ -156,14 +255,19 @@ struct program {
       active->history.push_back(target);
       active->history_index = active->history.size() - 1;
       active->url = target;
-      active->title = target;
+      active->title = is_internal_page(target)
+                          ? (target == "about:config" ? "Advanced Preferences"
+                                                      : "Settings")
+                          : target;
       active->secure =
           target.starts_with("https://") || target.starts_with("about:");
       state.status_text = target;
       dismiss_overlays();
       scene.clearFocus();
       record_history(active->title, target);
-      engine.navigate(active->id, active->url);
+      if (!is_internal_page(active->url))
+        engine.navigate(active->id, active->url);
+      mark_dirty();
     }
   }
 
@@ -175,10 +279,13 @@ struct program {
               dismiss_overlays();
               if (const tab *active = state.current_tab()) {
                 state.status_text = active->url;
-                engine.ensure_tab(
-                    active->id, active->url, static_cast<int>(initial_width),
-                    std::max(200, static_cast<int>(initial_height) - 113));
+                if (!is_internal_page(active->url)) {
+                  engine.ensure_tab(
+                      active->id, active->url, static_cast<int>(initial_width),
+                      std::max(200, static_cast<int>(initial_height) - 113));
+                }
               }
+              mark_dirty();
             },
             [&](const new_tab &r) {
               const tab_id id{state.next_tab_id++};
@@ -189,13 +296,17 @@ struct program {
                                        .history = {target},
                                        .history_index = 0,
                                        .secure = target.starts_with("https://") ||
-                                                 target.starts_with("about:")});
+                                                 target.starts_with("about:"),
+                                       .container = r.container});
               state.active_tab = id;
               state.status_text = target;
               dismiss_overlays();
-              engine.ensure_tab(
-                  id, target, static_cast<int>(initial_width),
-                  std::max(200, static_cast<int>(initial_height) - 113));
+              if (!is_internal_page(target)) {
+                engine.ensure_tab(
+                    id, target, static_cast<int>(initial_width),
+                    std::max(200, static_cast<int>(initial_height) - 113));
+              }
+              mark_dirty();
             },
             [&](const close_tab &r) {
               if (state.tabs.size() <= 1)
@@ -218,11 +329,13 @@ struct program {
               else if (state.active_tab == r.id)
                 state.active_tab = state.tabs.back().id;
               state.context_menu = {};
+              mark_dirty();
             },
             [&](const pin_tab &r) {
               if (tab *t = state.find_tab(r.id)) {
                 t->pinned = !t->pinned;
                 normalize_tab_order();
+                mark_dirty();
               }
               state.context_menu = {};
             },
@@ -237,9 +350,12 @@ struct program {
               state.tabs.push_back(copy);
               state.active_tab = copy.id;
               dismiss_overlays();
-              engine.ensure_tab(
-                  copy.id, copy.url, static_cast<int>(initial_width),
-                  std::max(200, static_cast<int>(initial_height) - 113));
+              if (!is_internal_page(copy.url)) {
+                engine.ensure_tab(
+                    copy.id, copy.url, static_cast<int>(initial_width),
+                    std::max(200, static_cast<int>(initial_height) - 113));
+              }
+              mark_dirty();
             },
             [&](const move_tab &r) {
               if (r.delta == 0)
@@ -263,6 +379,14 @@ struct program {
                 return;
               std::swap(state.tabs[idx], state.tabs[dst]);
               state.context_menu = {};
+              mark_dirty();
+            },
+            [&](const cycle_tab_container &r) {
+              if (tab *t = state.find_tab(r.id)) {
+                t->container = next_container(t->container);
+                mark_dirty();
+              }
+              state.context_menu = {};
             },
             [&](const close_other_tabs &r) {
               for (const tab &t : state.tabs) {
@@ -274,6 +398,7 @@ struct program {
               });
               state.active_tab = r.keep_id;
               state.context_menu = {};
+              mark_dirty();
             },
             [&](const reopen_closed_tab &) {
               if (state.recently_closed.empty())
@@ -285,9 +410,12 @@ struct program {
               state.tabs.push_back(restored);
               normalize_tab_order();
               state.active_tab = restored.id;
-              engine.ensure_tab(
-                  restored.id, restored.url, static_cast<int>(initial_width),
-                  std::max(200, static_cast<int>(initial_height) - 113));
+              if (!is_internal_page(restored.url)) {
+                engine.ensure_tab(
+                    restored.id, restored.url, static_cast<int>(initial_width),
+                    std::max(200, static_cast<int>(initial_height) - 113));
+              }
+              mark_dirty();
             },
             [&](const cycle_tab &r) {
               if (state.tabs.size() <= 1)
@@ -304,17 +432,21 @@ struct program {
               dismiss_overlays();
               const tab &active = state.tabs[next];
               state.status_text = active.url;
-              engine.ensure_tab(
-                  active.id, active.url, static_cast<int>(initial_width),
-                  std::max(200, static_cast<int>(initial_height) - 113));
+              if (!is_internal_page(active.url)) {
+                engine.ensure_tab(
+                    active.id, active.url, static_cast<int>(initial_width),
+                    std::max(200, static_cast<int>(initial_height) - 113));
+              }
+              mark_dirty();
             },
             [&](const scroll_tabs &r) {
-              state.tab_scroll_offset = std::max(0, state.tab_scroll_offset + r.delta);
+              state.tab_scroll_offset =
+                  std::max(0, state.tab_scroll_offset + r.delta);
             },
             [&](const go_back &) {
               state.context_menu = {};
               if (tab *active = state.current_tab()) {
-                if (engine.is_live()) {
+                if (engine.is_live() && !is_internal_page(active->url)) {
                   engine.go_back(active->id);
                 } else if (active->can_go_back()) {
                   --active->history_index;
@@ -327,7 +459,7 @@ struct program {
             [&](const go_forward &) {
               state.context_menu = {};
               if (tab *active = state.current_tab()) {
-                if (engine.is_live()) {
+                if (engine.is_live() && !is_internal_page(active->url)) {
                   engine.go_forward(active->id);
                 } else if (active->can_go_forward()) {
                   ++active->history_index;
@@ -339,7 +471,8 @@ struct program {
             },
             [&](const reload_tab &) {
               state.context_menu = {};
-              if (const tab *active = state.current_tab())
+              if (const tab *active = state.current_tab();
+                  active && !is_internal_page(active->url))
                 engine.reload(active->id);
             },
             [&](const stop_load &) {
@@ -369,11 +502,13 @@ struct program {
                     return bm.url == active->url;
                   });
                 }
+                mark_dirty();
               }
             },
             [&](const toggle_bookmarks_bar &) {
               state.show_bookmarks_bar = !state.show_bookmarks_bar;
               state.app_menu_open = false;
+              mark_dirty();
             },
             [&](const toggle_sidebar &) {
               if (state.vertical_tabs) {
@@ -387,9 +522,11 @@ struct program {
                   state.active_sidebar_panel = sidebar_panel::none;
               }
               state.app_menu_open = false;
+              mark_dirty();
             },
             [&](const toggle_sidebar_expand &) {
               state.sidebar_expanded = !state.sidebar_expanded;
+              mark_dirty();
             },
             [&](const toggle_vertical_tabs &) {
               state.vertical_tabs = !state.vertical_tabs;
@@ -398,6 +535,7 @@ struct program {
                 state.sidebar_expanded = true;
               }
               dismiss_overlays();
+              mark_dirty();
             },
             [&](const set_sidebar_panel &r) {
               if (state.active_sidebar_panel == r.panel) {
@@ -406,8 +544,8 @@ struct program {
                   state.sidebar_open = false;
               } else {
                 state.active_sidebar_panel = r.panel;
-                state.sidebar_open = (r.panel != sidebar_panel::none) ||
-                                     state.vertical_tabs;
+                state.sidebar_open =
+                    (r.panel != sidebar_panel::none) || state.vertical_tabs;
               }
               state.app_menu_open = false;
             },
@@ -415,6 +553,11 @@ struct program {
               const bool next = !state.app_menu_open;
               dismiss_overlays();
               state.app_menu_open = next;
+            },
+            [&](const toggle_identity_popup &) {
+              const bool next = !state.identity_popup_open;
+              dismiss_overlays();
+              state.identity_popup_open = next;
             },
             [&](const open_urlbar &) {
               dismiss_overlays();
@@ -481,7 +624,7 @@ struct program {
             [&](const find_query_submit &r) {
               state.find.query = r.query;
               if (const tab *active = state.current_tab();
-                  active && engine.is_live()) {
+                  active && engine.is_live() && !is_internal_page(active->url)) {
                 if (r.query.empty())
                   engine.stop_find(active->id);
                 else
@@ -494,7 +637,8 @@ struct program {
             },
             [&](const find_step &r) {
               if (const tab *active = state.current_tab();
-                  active && engine.is_live() && !state.find.query.empty()) {
+                  active && engine.is_live() && !state.find.query.empty() &&
+                  !is_internal_page(active->url)) {
                 engine.find(active->id, state.find.query, r.forward,
                             state.find.match_case, true);
                 return;
@@ -532,12 +676,18 @@ struct program {
             [&](const set_era &r) {
               state.era = r.era;
               state.app_menu_open = false;
+              mark_dirty();
+            },
+            [&](const set_density &r) {
+              state.density = r.density;
+              mark_dirty();
             },
             [&](const toggle_scheme &) {
               state.scheme = state.scheme == color_scheme::dark
                                  ? color_scheme::light
                                  : color_scheme::dark;
               state.app_menu_open = false;
+              mark_dirty();
             },
             [&](const zoom_change &r) {
               if (tab *active = state.current_tab()) {
@@ -545,12 +695,58 @@ struct program {
                     r.delta == 0 ? 100
                                  : std::clamp(active->zoom_percent + r.delta,
                                               30, 300);
-                engine.set_zoom(active->id, active->zoom_percent);
+                if (!is_internal_page(active->url))
+                  engine.set_zoom(active->id, active->zoom_percent);
+                mark_dirty();
               }
+            },
+            [&](const open_settings &) {
+              open_or_focus_internal("about:preferences", "Settings");
+            },
+            [&](const open_about_config &) {
+              open_or_focus_internal("about:config", "Advanced Preferences");
+            },
+            [&](const set_prefs_section &r) {
+              state.prefs_section = r.section;
+              if (const tab *active = state.current_tab();
+                  active && active->url != "about:preferences") {
+                open_or_focus_internal("about:preferences", "Settings");
+              }
+            },
+            [&](const toggle_pref_restore_session &) {
+              state.prefs.restore_session = !state.prefs.restore_session;
+              mark_dirty();
+            },
+            [&](const toggle_pref_save_history &) {
+              state.prefs.save_history = !state.prefs.save_history;
+              mark_dirty();
+            },
+            [&](const toggle_pref_ephemeral_cache &) {
+              state.prefs.ephemeral_engine_cache =
+                  !state.prefs.ephemeral_engine_cache;
+              mark_dirty();
+            },
+            [&](const toggle_pref_block_pings &) {
+              state.prefs.block_hyperlink_auditing =
+                  !state.prefs.block_hyperlink_auditing;
+              mark_dirty();
+            },
+            [&](const toggle_pref_block_3p_cookies &) {
+              state.prefs.block_third_party_cookies =
+                  !state.prefs.block_third_party_cookies;
+              mark_dirty();
+            },
+            [&](const save_profile_now &) { flush_profile(); },
+            [&](const clear_history &) {
+              state.history_log.clear();
+              flush_profile();
             },
             [&](const window_minimize &) { pb_window_minimize(); },
             [&](const window_maximize &) { pb_window_toggle_maximize(); },
-            [&](const window_close &) { pb_window_request_close(); },
+            [&](const window_close &) {
+              flush_profile();
+              pb_window_request_close();
+            },
         },
         one);
   }
@@ -559,10 +755,13 @@ struct program {
     if (!engine.is_live())
       return;
     for (tab &one : state.tabs) {
+      if (is_internal_page(one.url))
+        continue;
       const auto snap = engine.poll(one.id);
       if (!snap)
         continue;
       const bool url_changed = !snap->url.empty() && snap->url != one.url;
+      const bool title_changed = !snap->title.empty() && snap->title != one.title;
       if (!snap->title.empty())
         one.title = snap->title;
       if (!snap->url.empty()) {
@@ -572,6 +771,8 @@ struct program {
       }
       if (url_changed)
         record_history(one.title, one.url);
+      if (url_changed || title_changed)
+        mark_dirty();
       one.loading = snap->loading;
       one.engine_can_go_back = snap->can_go_back;
       one.engine_can_go_forward = snap->can_go_forward;
@@ -605,6 +806,11 @@ struct program {
     for (const request &one : queue.drain())
       apply_request(one);
     sync_engine_metadata();
+    if (dirty && !state.ephemeral_mode) {
+      const auto elapsed = std::chrono::steady_clock::now() - dirty_since;
+      if (elapsed >= std::chrono::milliseconds(1500))
+        flush_profile();
+    }
     const auto &bounds = scene.root().fState.fBounds;
     const float w = bounds.width() > 1.0f ? bounds.width() : initial_width;
     const float h = bounds.height() > 1.0f ? bounds.height() : initial_height;

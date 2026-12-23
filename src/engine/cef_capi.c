@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "include/capi/cef_app_capi.h"
@@ -32,6 +33,7 @@
 
 static int g_initialized = 0;
 static int g_software_mode = 0;
+static int g_persistent_profile = 0;
 static char g_root_cache_dir[PATH_MAX] = "";
 
 // ---- helpers ---------------------------------------------------------------
@@ -669,7 +671,8 @@ int pb_engine_preinit(int argc, char **argv) {
   return cef_execute_process(&args, &g_app.app, NULL);
 }
 
-int pb_engine_init(int argc, char **argv, int software_rendering) {
+int pb_engine_init(int argc, char **argv, int software_rendering,
+                   const char *profile_dir) {
   if (g_initialized)
     return 1;
   if (software_rendering)
@@ -696,21 +699,40 @@ int pb_engine_init(int argc, char **argv, int software_rendering) {
     set_cef_string(&settings.locales_dir_path, locales_dir);
   }
 
-  // Ephemeral per-process root_cache_path with empty cache_path (RAM-only cache).
-  snprintf(g_root_cache_dir, sizeof(g_root_cache_dir), "/tmp/pb-cef-XXXXXX");
-  if (mkdtemp(g_root_cache_dir) != NULL)
-    set_cef_string(&settings.root_cache_path, g_root_cache_dir);
+  g_persistent_profile = 0;
+  if (profile_dir && profile_dir[0] != '\0') {
+    char engine_root[PATH_MAX + 16] = "";
+    char engine_cache[PATH_MAX + 32] = "";
+    snprintf(engine_root, sizeof(engine_root), "%s/engine", profile_dir);
+    snprintf(engine_cache, sizeof(engine_cache), "%s/engine/cache", profile_dir);
+    mkdir(profile_dir, 0700);
+    mkdir(engine_root, 0700);
+    mkdir(engine_cache, 0700);
+    set_cef_string(&settings.root_cache_path, engine_root);
+    set_cef_string(&settings.cache_path, engine_cache);
+    g_persistent_profile = 1;
+  } else {
+    // Ephemeral per-process root_cache_path with empty cache_path (RAM-only).
+    snprintf(g_root_cache_dir, sizeof(g_root_cache_dir), "/tmp/pb-cef-XXXXXX");
+    if (mkdtemp(g_root_cache_dir) != NULL)
+      set_cef_string(&settings.root_cache_path, g_root_cache_dir);
+  }
 
   int ok = cef_initialize(&args, &settings, &g_app.app, NULL);
   cef_string_clear(&settings.browser_subprocess_path);
   cef_string_clear(&settings.resources_dir_path);
   cef_string_clear(&settings.locales_dir_path);
   cef_string_clear(&settings.root_cache_path);
+  cef_string_clear(&settings.cache_path);
 
   if (ok)
     g_initialized = 1;
+  else
+    g_persistent_profile = 0;
   return g_initialized;
 }
+
+int pb_engine_is_persistent(void) { return g_persistent_profile; }
 
 void pb_engine_shutdown(void) {
   if (!g_initialized)

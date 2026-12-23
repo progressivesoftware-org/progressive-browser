@@ -40,16 +40,26 @@ namespace {
       opts.density = pb::ui_density::compact;
     } else if (arg == "--touch") {
       opts.density = pb::ui_density::touch;
+    } else if (arg == "--normal-density") {
+      opts.density = pb::ui_density::normal;
     } else if (arg == "--software") {
       opts.force_software = true;
+    } else if (arg == "--ephemeral") {
+      opts.ephemeral = true;
+    } else if (arg.starts_with("--profile=")) {
+      opts.profile_dir = std::string(arg.substr(10));
     } else if (arg == "--menu") {
       opts.open_menu = true;
+    } else if (arg == "--identity") {
+      opts.open_identity = true;
     } else if (arg == "--find") {
       opts.open_find = true;
     } else if (arg == "--sidebar") {
       opts.open_sidebar = true;
     } else if (arg == "--vertical-tabs") {
       opts.vertical_tabs = true;
+    } else if (arg == "--horizontal-tabs") {
+      opts.vertical_tabs = false;
     } else if (arg == "--collapsed-rail") {
       opts.vertical_tabs = true;
       opts.sidebar_expanded = false;
@@ -59,6 +69,8 @@ namespace {
       opts.open_tab_menu = true;
     } else if (arg == "--pin-first") {
       opts.pin_first = true;
+    } else if (arg.starts_with("--prefs-section=")) {
+      opts.prefs_section = std::string(arg.substr(16));
     } else if (arg.starts_with("--sidebar-panel=")) {
       const std::string_view p = arg.substr(16);
       if (p == "bookmarks")
