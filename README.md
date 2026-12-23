@@ -29,9 +29,11 @@ chrome.
   [`knot`](https://github.com/j4niwzis/knot),
   [`alef`](https://github.com/j4niwzis/alef), and
   [`splice`](https://github.com/j4niwzis/splice).
-- **Firefox-like native UI.** No Chromium Views/Aura on desktop and no Java
-  browser chrome on Android — one native C++26 interface drawn with Skia over
-  SDL3.
+- **Multi-era 1:1 Firefox-like native UI.** No Chromium Views/Aura on desktop
+  and no Java browser chrome on Android — one native C++26 interface drawn with
+  Skia over SDL3, supporting selectable Firefox UI eras (Proton, Photon,
+  Australis, and more) over a single browser model. See
+  [`docs/GUI.md`](docs/GUI.md).
 - **Clean `shell <-> engine` boundary (`pb.engine`).** The UI shell talks to
   the Chromium engine across a narrow, explicit C ABI. Shell iteration stays
   fast and independent of Chromium rebuilds, and engine backends can be swapped
@@ -63,6 +65,12 @@ long-term architectural goals:
 4. **Stage 3 — Cross-Platform & Deeper Architecture.** Bring the native
    C++26/Skia shell to Android and additional platforms, further debloat
    Chromium components, and optimize performance and memory usage.
+
+## Documentation
+
+- [`docs/GUI.md`](docs/GUI.md) — Multi-era 1:1 Firefox GUI architecture,
+  reference tokens, compositing, CI visual verification, and Stage 1a
+  milestones.
 
 ## Repository Conventions
 
