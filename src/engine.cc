@@ -155,6 +155,36 @@ public:
     return name ? std::string_view(name) : std::string_view("stub");
   }
 
+  struct engine_caps {
+    bool live_web = false;
+    bool js_engine = false;
+    bool extensions = false;
+    bool tls = false;
+    bool image_filter = false;
+    bool containers = false;
+    bool android_target = false;
+    std::string engine_id;
+    std::string js_engine_name;
+    std::string tls_backend_name;
+  };
+
+  [[nodiscard]] engine_caps caps() const {
+    pb_engine_caps raw{};
+    pb_engine_get_caps(&raw);
+    return engine_caps{
+        .live_web = (raw.flags & PB_CAP_LIVE_WEB) != 0u,
+        .js_engine = (raw.flags & PB_CAP_JS_ENGINE) != 0u,
+        .extensions = (raw.flags & PB_CAP_EXTENSIONS) != 0u,
+        .tls = (raw.flags & PB_CAP_TLS) != 0u,
+        .image_filter = (raw.flags & PB_CAP_IMAGE_FILTER) != 0u,
+        .containers = (raw.flags & PB_CAP_CONTAINERS) != 0u,
+        .android_target = (raw.flags & PB_CAP_ANDROID_TARGET) != 0u,
+        .engine_id = raw.engine_id[0] ? std::string(raw.engine_id) : std::string("stub"),
+        .js_engine_name = raw.js_engine[0] ? std::string(raw.js_engine) : std::string("None"),
+        .tls_backend_name = raw.tls_backend[0] ? std::string(raw.tls_backend) : std::string("None"),
+    };
+  }
+
   void apply_policy(const engine_policy &pol) {
     pb_engine_policy raw{};
     const auto copy_str = [](char *dst, std::size_t cap,

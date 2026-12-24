@@ -14,12 +14,15 @@ static SDL_Window *primary_window(void) {
 }
 
 void pb_window_minimize(void) {
+#if !defined(__ANDROID__)
   SDL_Window *win = primary_window();
   if (win)
     SDL_MinimizeWindow(win);
+#endif
 }
 
 void pb_window_toggle_maximize(void) {
+#if !defined(__ANDROID__)
   SDL_Window *win = primary_window();
   if (!win)
     return;
@@ -27,6 +30,7 @@ void pb_window_toggle_maximize(void) {
     SDL_RestoreWindow(win);
   else
     SDL_MaximizeWindow(win);
+#endif
 }
 
 void pb_window_request_close(void) {
@@ -44,6 +48,7 @@ void pb_window_set_title(const char *utf8) {
     SDL_SetWindowTitle(win, utf8);
 }
 
+#if !defined(__ANDROID__)
 static SDL_Cursor *g_cursors[12] = {NULL};
 static int g_active_cursor = -1;
 
@@ -64,8 +69,12 @@ static SDL_SystemCursor sdl_cursor_for(int kind) {
   default: return SDL_SYSTEM_CURSOR_DEFAULT;
   }
 }
+#endif
 
 void pb_window_set_cursor(int cursor_kind) {
+#if defined(__ANDROID__)
+  (void)cursor_kind;
+#else
   if (cursor_kind < 0 || cursor_kind >= 12)
     cursor_kind = PB_CURSOR_DEFAULT;
   if (cursor_kind == g_active_cursor)
@@ -76,6 +85,7 @@ void pb_window_set_cursor(int cursor_kind) {
     SDL_SetCursor(g_cursors[cursor_kind]);
     g_active_cursor = cursor_kind;
   }
+#endif
 }
 
 void pb_clipboard_set_text(const char *utf8) {

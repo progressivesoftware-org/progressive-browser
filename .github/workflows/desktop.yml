@@ -88,3 +88,68 @@ jobs:
           name: ${{ steps.called.outputs.name }}
           path: build-desktop/progressive-browser-*-linux-${{ matrix.machine }}.tar.gz
           if-no-files-found: error
+
+  linux-nojs:
+    name: linux-nojs (x86_64, Zero-JS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop-setup
+      - uses: actions/cache@v4
+        with:
+          path: build-nojs
+          key: desktop-nojs-x86_64-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml') }}
+          restore-keys: |
+            desktop-nojs-x86_64-
+      - name: Clean stale archives
+        run: rm -f build-nojs/progressive-browser-nojs-*-linux-x86_64.tar.gz
+      - name: Configure (Zero-JS + OpenSSL TLS)
+        run: |
+          cmake -S . -B build-nojs -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_BUILD_RPATH='$ORIGIN' \
+            -DPB_ENGINE=nojs \
+            -DPB_ENABLE_JS=OFF \
+            -DPB_ENABLE_EXTENSIONS=OFF \
+            -DPB_ENABLE_TLS=ON \
+            -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
+      - name: Build
+        run: cmake --build build-nojs --target progressive-browser --parallel 4
+      - name: Name artifact
+        id: called
+        run: |
+          version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build-nojs/CMakeCache.txt)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          echo "name=progressive-browser-nojs-${version}-${commit}-linux-x86_64" >> "$GITHUB_OUTPUT"
+      - name: Package
+        run: |
+          set -euo pipefail
+          staging="build-nojs/${{ steps.called.outputs.name }}"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          install -m 755 build-nojs/progressive-browser "$staging/progressive-browser"
+          ldd build-nojs/progressive-browser \
+            | awk '$1 ~ /^(libc\+\+|libunwind)/ && $2 == "=>" && $3 ~ /^\// {
+                     print $1 "\t" $3 }' \
+            | while IFS=$'\t' read -r asked found; do
+                cp -L "$found" "$staging/$asked"
+              done
+          for built in $(find build-nojs -maxdepth 6 -name '*.so*' -type f); do
+            name="$(basename "$built")"
+            if ldd build-nojs/progressive-browser | grep -q "$name"; then
+              cp -n "$built" "$staging/" || true
+            fi
+          done
+          cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
+          tar -czf "${staging}.tar.gz" -C build-nojs "$(basename "$staging")"
+          ls -lh "${staging}.tar.gz"
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.name }}
+          path: build-nojs/progressive-browser-nojs-*-linux-x86_64.tar.gz
+          if-no-files-found: error

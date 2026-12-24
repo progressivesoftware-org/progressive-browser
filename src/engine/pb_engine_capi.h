@@ -177,6 +177,24 @@ int pb_engine_is_live(void);
 // Human-readable backend identifier.
 const char *pb_engine_backend_name(void);
 
+// Runtime capability bitmask reported by the compiled engine module.
+#define PB_CAP_LIVE_WEB       (1u << 0)
+#define PB_CAP_JS_ENGINE      (1u << 1)
+#define PB_CAP_EXTENSIONS     (1u << 2)
+#define PB_CAP_TLS            (1u << 3)
+#define PB_CAP_IMAGE_FILTER   (1u << 4)
+#define PB_CAP_CONTAINERS     (1u << 5)
+#define PB_CAP_ANDROID_TARGET (1u << 6)
+
+typedef struct pb_engine_caps {
+  uint32_t flags;
+  char engine_id[32];
+  char js_engine[64];
+  char tls_backend[64];
+} pb_engine_caps;
+
+void pb_engine_get_caps(pb_engine_caps *out_caps);
+
 // Copies up to max_count recent downloads into out_items; returns count copied.
 int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count);
 

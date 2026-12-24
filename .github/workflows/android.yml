@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: Android ABI to build (android/abis.json)
+        type: choice
+        options: [arm64-v8a, armeabi-v7a]
+        default: arm64-v8a
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/cpm
+
+jobs:
+  android-nojs:
+    name: android-nojs (${{ matrix.abi }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.abi) || '["arm64-v8a"]') }}
+    env:
+      ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: setup
+        uses: ./.github/actions/android-setup
+        with:
+          abi: ${{ env.ABI }}
+          swap: '24'
+
+      - name: Restore Android build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-android
+            .cache/cpm
+          key: pb-build-android-${{ env.ABI }}-nojs-${{ steps.setup.outputs.digest }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'cmake/patches/*') }}
+          restore-keys: |
+            pb-build-android-${{ env.ABI }}-nojs-${{ steps.setup.outputs.digest }}-
+
+      - name: Configure (Zero-JS + OpenSSL TLS + Pure-FOSS NativeActivity)
+        run: |
+          cmake -S . -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$HOME/.cache/pb-android-$ABI/cmake/target.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPB_ENGINE=nojs \
+            -DPB_ENABLE_JS=OFF \
+            -DPB_ENABLE_EXTENSIONS=OFF \
+            -DPB_ENABLE_TLS=ON \
+            -DPB_REVISION="$(git rev-parse --short=12 HEAD)" \
+            -DCME_BUILD_MACHINE_C_COMPILER=clang-23 \
+            -DCME_BUILD_MACHINE_CXX_COMPILER=clang++-23 \
+            -DCME_BUILD_MACHINE_CXX_FLAGS='-stdlib=libc++ -fno-experimental-new-constant-interpreter'
+
+      - name: Build APK (stripped + debug)
+        run: cmake --build build-android --target pb-apk --parallel 2
+
+      - name: Verify APK integrity and signatures
+        run: |
+          set -euo pipefail
+          dexdump -c build-android/apk/classes.dex
+          aapt2 dump xmltree --file AndroidManifest.xml build-android/apk/debug/progressive-browser-test-signed.apk \
+            | grep -q 'android:debuggable.*=true'
+          ! aapt2 dump xmltree --file AndroidManifest.xml build-android/apk/stripped/progressive-browser-test-signed.apk \
+            | grep -q 'android:debuggable'
+          for variant in stripped debug; do
+            apk="build-android/apk/$variant/progressive-browser-test-signed.apk"
+            zipalign -c 4 "$apk"
+            java -jar "$HOME/.cache/pb-android-$ABI/tools/apksigner.jar" verify --verbose "$apk"
+            ls -lh "$apk"
+          done
+
+      - name: Name artifact
+        id: called
+        run: |
+          version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build-android/CMakeCache.txt)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          echo "prefix=progressive-browser-nojs-${version}-${commit}-android-${ABI}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload stripped test-signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.prefix }}-test-signed
+          path: build-android/apk/progressive-browser-test-signed.apk
+          if-no-files-found: error
+
+      - name: Upload debug test-signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.prefix }}-debug
+          path: build-android/apk/debug/progressive-browser-test-signed.apk
+          if-no-files-found: error
+
+      - name: Upload stripped unsigned APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.prefix }}-unsigned
+          path: build-android/apk/stripped/progressive-browser-unsigned.apk
+          if-no-files-found: error

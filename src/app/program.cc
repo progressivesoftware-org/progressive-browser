@@ -70,12 +70,14 @@ struct program {
         initial_height(static_cast<float>(opts.height)) {
     state.vault_self_test_ok = storage::vault::self_test();
     state.ephemeral_mode = opts.ephemeral;
+    bool loaded_profile = false;
     if (!state.ephemeral_mode) {
       state.profile_dir = opts.profile_dir.empty()
                               ? storage::default_profile_dir()
                               : opts.profile_dir;
-      const bool loaded = storage::load_profile(state.profile_dir, state);
-      state.last_saved_status = loaded ? "Loaded from profile" : "New profile";
+      loaded_profile = storage::load_profile(state.profile_dir, state);
+      state.last_saved_status =
+          loaded_profile ? "Loaded from profile" : "New profile";
       state.vault_present = storage::vault::exists(state.profile_dir);
       state.prefs.primary_password_enabled = state.vault_present;
     } else {
@@ -158,17 +160,37 @@ struct program {
     sync_engine_policy();
     engine.start(opts.argc, opts.argv, opts.force_software, engine_profile);
     state.engine_persistent = engine.is_persistent();
-    sync_engine_policy();
-    for (const auto &ext_path : opts.install_extensions) {
-      std::string uuid, err;
-      if (engine.install_extension(ext_path, uuid, err)) {
-        state.ext_status_msg = "Installed Firefox add-on (" + uuid + ")";
-      } else if (!err.empty()) {
-        state.ext_status_msg = "Install failed: " + err;
-      }
+    const auto ec = engine.caps();
+    state.engine_has_js = ec.js_engine;
+    state.engine_has_extensions = ec.extensions;
+    state.engine_has_tls = ec.tls;
+    state.is_android = ec.android_target;
+    state.engine_id = ec.engine_id;
+    state.js_engine_name = ec.js_engine_name;
+    state.tls_backend_name = ec.tls_backend_name;
+    if (!state.engine_has_js)
+      state.prefs.javascript_enabled = false;
+    if (state.is_android && !loaded_profile) {
+      if (!opts.density)
+        state.density = ui_density::touch;
+      state.show_bookmarks_bar = false;
     }
-    state.extensions = engine.poll_extensions();
-    sync_extension_tabs_json();
+    sync_engine_policy();
+    if (state.engine_has_extensions) {
+      for (const auto &ext_path : opts.install_extensions) {
+        std::string uuid, err;
+        if (engine.install_extension(ext_path, uuid, err)) {
+          state.ext_status_msg = "Installed Firefox add-on (" + uuid + ")";
+        } else if (!err.empty()) {
+          state.ext_status_msg = "Install failed: " + err;
+        }
+      }
+      state.extensions = engine.poll_extensions();
+      sync_extension_tabs_json();
+    } else if (!opts.install_extensions.empty()) {
+      state.ext_status_msg =
+          "Extensions disabled in this modular build (no JS engine).";
+    }
 
     if (const tab *active = state.current_tab();
         active && !is_internal_page(active->url)) {
@@ -2204,10 +2226,12 @@ struct program {
       });
     }
 
-    sync_extension_tabs_json();
-    state.extensions = engine.poll_extensions();
-    state.extension_menus = engine.poll_extension_menus();
-    process_extension_actions();
+    if (state.engine_has_extensions) {
+      sync_extension_tabs_json();
+      state.extensions = engine.poll_extensions();
+      state.extension_menus = engine.poll_extension_menus();
+      process_extension_actions();
+    }
   }
 
   void update_window_title() {

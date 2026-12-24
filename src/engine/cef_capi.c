@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "pb_engine_capi.h"
+#include "pb_features.h"
 #include "pb_image_filter.h"
 
 #include <limits.h>
@@ -339,9 +340,13 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "disable-gpu");
     append_switch(command_line, "disable-gpu-compositing");
   }
+#if !PB_ENABLE_JS
+  append_switch_value(command_line, "js-flags", "--jitless");
+#endif
   command_line->base.release(&command_line->base);
 }
 
+#if PB_ENABLE_EXTENSIONS
 // Forward declarations for PB-GeckoExt Firefox WebExtension runtime (pb_ext_cef.h).
 static cef_render_process_handler_t *pb_ext_get_render_process_handler(void);
 static cef_scheme_handler_factory_t *pb_ext_get_scheme_factory(void);
@@ -367,6 +372,22 @@ static void pb_ext_on_resource_load_complete(pb_engine_tab *tab,
 static void pb_ext_reg_init_root(const char *profile_dir);
 static void pb_ext_start_all_bg_hosts(void);
 static void pb_ext_shutdown_all(void);
+#else
+static cef_render_process_handler_t *pb_ext_get_render_process_handler(void) { return NULL; }
+static cef_scheme_handler_factory_t *pb_ext_get_scheme_factory(void) { return NULL; }
+static void pb_ext_register_live_tab(pb_engine_tab *tab) { (void)tab; }
+static void pb_ext_unregister_live_tab(pb_engine_tab *tab) { (void)tab; }
+static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start) { (void)frame; (void)is_start; }
+static void pb_ext_notify_tab_load(pb_engine_tab *tab, const char *url, int complete) { (void)tab; (void)url; (void)complete; }
+static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame, cef_process_message_t *message) { (void)browser; (void)frame; (void)message; return 0; }
+static cef_return_value_t pb_ext_intercept_resource_load(pb_engine_tab *tab, cef_request_t *request, cef_callback_t *callback, const char *url_buf, cef_resource_type_t rtype) { (void)tab; (void)request; (void)callback; (void)url_buf; (void)rtype; return RV_CONTINUE; }
+static void pb_ext_on_resource_response(pb_engine_tab *tab, cef_request_t *request, cef_response_t *response) { (void)tab; (void)request; (void)response; }
+static cef_response_filter_t *pb_ext_get_stream_filter(cef_request_t *request, cef_response_t *response) { (void)request; (void)response; return NULL; }
+static void pb_ext_on_resource_load_complete(pb_engine_tab *tab, cef_request_t *request, cef_response_t *response, cef_urlrequest_status_t status) { (void)tab; (void)request; (void)response; (void)status; }
+static void pb_ext_reg_init_root(const char *profile_dir) { (void)profile_dir; }
+static void pb_ext_start_all_bg_hosts(void) {}
+static void pb_ext_shutdown_all(void) {}
+#endif
 
 static void CEF_CALLBACK app_on_register_custom_schemes(
     cef_app_t *self, cef_scheme_registrar_t *registrar) {
@@ -2146,8 +2167,12 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   bsettings.size = sizeof(cef_browser_settings_t);
   bsettings.windowless_frame_rate = 60;
   bsettings.background_color = 0xFFFFFFFFu;
+#if PB_ENABLE_JS
   bsettings.javascript =
       pol.javascript_enabled ? STATE_ENABLED : STATE_DISABLED;
+#else
+  bsettings.javascript = STATE_DISABLED;
+#endif
   if (pol.default_font_size >= 10 && pol.default_font_size <= 32)
     bsettings.default_font_size = pol.default_font_size;
   if (pol.font_monospace_size >= 9 && pol.font_monospace_size <= 28)
@@ -2542,4 +2567,59 @@ int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
   return 1;
 }
 
+void pb_engine_get_caps(pb_engine_caps *out_caps) {
+  if (!out_caps)
+    return;
+  memset(out_caps, 0, sizeof(*out_caps));
+  out_caps->flags = PB_CAP_LIVE_WEB | PB_CAP_TLS;
+#if PB_ENABLE_JS
+  out_caps->flags |= PB_CAP_JS_ENGINE;
+#endif
+#if PB_ENABLE_EXTENSIONS
+  out_caps->flags |= PB_CAP_EXTENSIONS;
+#endif
+#if PB_ENABLE_IMAGE_FILTER
+  out_caps->flags |= PB_CAP_IMAGE_FILTER;
+#endif
+#if PB_ENABLE_CONTAINERS
+  out_caps->flags |= PB_CAP_CONTAINERS;
+#endif
+  snprintf(out_caps->engine_id, sizeof(out_caps->engine_id), "cef-chromium-150");
+#if PB_ENABLE_JS
+  snprintf(out_caps->js_engine, sizeof(out_caps->js_engine), "V8 (Chromium 150)");
+#else
+  snprintf(out_caps->js_engine, sizeof(out_caps->js_engine), "Disabled (JS-off build)");
+#endif
+  snprintf(out_caps->tls_backend, sizeof(out_caps->tls_backend), "BoringSSL (Chromium)");
+}
+
+#if PB_ENABLE_EXTENSIONS
 #include "pb_ext_cef.h"
+#else
+void pb_engine_tab_set_app_id(pb_engine_tab *tab, uint64_t app_tab_id) { (void)tab; (void)app_tab_id; }
+int pb_engine_ext_install(const char *s, char *u, size_t uc, char *e, size_t ec) {
+  (void)s; if (u && uc) u[0] = '\0';
+  if (e && ec) snprintf(e, ec, "Extensions disabled in this build");
+  return 0;
+}
+int pb_engine_ext_set_enabled(const char *u, int en) { (void)u; (void)en; return 0; }
+int pb_engine_ext_remove(const char *u) { (void)u; return 0; }
+int pb_engine_ext_list(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
+int pb_engine_ext_copy_icon_rgba(const char *u, uint8_t *d, size_t db, int *w, int *h, uint64_t *r) { (void)u; (void)d; (void)db; (void)w; (void)h; (void)r; return 0; }
+int pb_engine_ext_list_menus(pb_engine_ext_menu_item *o, int m) { (void)o; (void)m; return 0; }
+void pb_engine_ext_click_menu(const char *u, const char *m, uint64_t t, const char *p, const char *l, const char *s) { (void)u; (void)m; (void)t; (void)p; (void)l; (void)s; }
+void pb_engine_ext_sync_tabs(const char *j) { (void)j; }
+void pb_engine_ext_sync_bookmarks(const char *j) { (void)j; }
+void pb_engine_ext_sync_history(const char *j) { (void)j; }
+int pb_engine_ext_poll_action(char *o, size_t c) { if (o && c) o[0] = '\0'; return 0; }
+void pb_engine_ext_trigger_action(const char *u, uint64_t t) { (void)u; (void)t; }
+int pb_engine_ext_popup_open(const char *u, int w, int h) { (void)u; (void)w; (void)h; return 0; }
+void pb_engine_ext_popup_close(void) {}
+int pb_engine_ext_popup_poll(int *w, int *h, uint64_t *r) { (void)w; (void)h; (void)r; return 0; }
+int pb_engine_ext_popup_copy_rgba(uint8_t *d, size_t db, int *w, int *h, uint64_t *r) { (void)d; (void)db; (void)w; (void)h; (void)r; return 0; }
+void pb_engine_ext_popup_mouse_move(int x, int y, int l) { (void)x; (void)y; (void)l; }
+void pb_engine_ext_popup_mouse_button(int x, int y, int b, int u, int c) { (void)x; (void)y; (void)b; (void)u; (void)c; }
+void pb_engine_ext_popup_mouse_wheel(int x, int y, int dx, int dy) { (void)x; (void)y; (void)dx; (void)dy; }
+void pb_engine_ext_popup_key(int vk, uint32_t m, int d) { (void)vk; (void)m; (void)d; }
+void pb_engine_ext_popup_char(uint32_t cp) { (void)cp; }
+#endif

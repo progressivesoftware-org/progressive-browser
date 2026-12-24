@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // stub_capi.c: no-op engine backend used when building without Chromium/CEF.
 #include "pb_engine_capi.h"
+#include <stdio.h>
+#include <string.h>
 
 int pb_engine_preinit(int argc, char **argv) {
   (void)argc;
@@ -23,6 +25,19 @@ void pb_engine_shutdown(void) {}
 void pb_engine_pump(void) {}
 int pb_engine_is_live(void) { return 0; }
 const char *pb_engine_backend_name(void) { return "stub (no CEF)"; }
+
+void pb_engine_get_caps(pb_engine_caps *out_caps) {
+  if (!out_caps)
+    return;
+  memset(out_caps, 0, sizeof(*out_caps));
+#if defined(__ANDROID__)
+  out_caps->flags |= PB_CAP_ANDROID_TARGET;
+#endif
+  snprintf(out_caps->engine_id, sizeof(out_caps->engine_id), "stub");
+  snprintf(out_caps->js_engine, sizeof(out_caps->js_engine),
+           "None (UI-only stub build)");
+  snprintf(out_caps->tls_backend, sizeof(out_caps->tls_backend), "None");
+}
 
 int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count) {
   (void)out_items;

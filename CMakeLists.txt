@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 cmake_minimum_required(VERSION 4.3.4 FATAL_ERROR)
 
-# Progressive Browser: C++26 modules on the j4niwzis/mux UI stack
+# Progressive Browser: modular C++26 UI shell on the j4niwzis/mux stack
 # (skiff, skiff-widgets, skiff-framework, Skia, SDL3) via cmake-everywhere,
-# paired with a pure-C pb.engine ABI (Chromium/CEF OSR in Stage 1a).
+# paired with pluggable pure-C11 engine modules (cef, nojs, stub) for both
+# Desktop Linux and pure-FOSS Android NativeActivity builds.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/import-std.cmake)
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,14 +32,67 @@ if(PB_REVISION)
 else()
   set(PB_VERSION_STRING "${PROJECT_VERSION}")
 endif()
+
 option(PB_GL "Draw on the GPU through OpenGL in addition to software raster" ON)
 if(NOT PB_GL)
   add_compile_definitions(PB_FORCE_SOFTWARE=1)
 endif()
 add_compile_definitions(PB_VERSION_STRING="${PB_VERSION_STRING}")
 
-option(PB_CEF "Enable live Chromium off-screen rendering via CEF pure C API" OFF)
+# Modular engine & feature toggles.
+option(PB_CEF "Enable live Chromium off-screen rendering via CEF pure C API (shorthand for PB_ENGINE=cef)" OFF)
 set(PB_CEF_ROOT "" CACHE PATH "Path to unpacked CEF binary distribution")
+
+set(pb_default_engine "nojs")
+if(PB_CEF AND NOT ANDROID)
+  set(pb_default_engine "cef")
+endif()
+set(PB_ENGINE "${pb_default_engine}" CACHE STRING
+  "Web engine backend module: cef | nojs | stub")
+set_property(CACHE PB_ENGINE PROPERTY STRINGS cef nojs stub)
+if(PB_CEF AND NOT ANDROID AND PB_ENGINE STREQUAL "nojs")
+  # Backwards compatibility for callers passing -DPB_CEF=ON without -DPB_ENGINE.
+  set(PB_ENGINE "cef")
+endif()
+if(NOT PB_ENGINE MATCHES "^(cef|nojs|stub)$")
+  message(FATAL_ERROR "Invalid PB_ENGINE='${PB_ENGINE}'; expected one of: cef, nojs, stub")
+endif()
+if(ANDROID AND PB_ENGINE STREQUAL "cef")
+  message(FATAL_ERROR "PB_ENGINE=cef is not supported on Android; use PB_ENGINE=nojs or PB_ENGINE=stub")
+endif()
+
+set(pb_default_js OFF)
+if(PB_ENGINE STREQUAL "cef")
+  set(pb_default_js ON)
+endif()
+option(PB_ENABLE_JS "Include JavaScript engine support (forced OFF on pb-nojs/stub)" ${pb_default_js})
+if(NOT PB_ENGINE STREQUAL "cef")
+  set(PB_ENABLE_JS OFF)
+endif()
+
+set(pb_default_ext OFF)
+if(PB_ENGINE STREQUAL "cef" AND PB_ENABLE_JS)
+  set(pb_default_ext ON)
+endif()
+option(PB_ENABLE_EXTENSIONS "Include PB-GeckoExt Firefox WebExtension runtime" ${pb_default_ext})
+if(NOT PB_ENGINE STREQUAL "cef" OR NOT PB_ENABLE_JS)
+  set(PB_ENABLE_EXTENSIONS OFF)
+endif()
+
+option(PB_ENABLE_IMAGE_FILTER "Include 3-layer image type & extension blocker" ON)
+option(PB_ENABLE_CONTAINERS "Include Multi-Account Container isolation" ON)
+
+set(pb_default_tls OFF)
+if(PB_ENGINE STREQUAL "nojs")
+  set(pb_default_tls ON)
+endif()
+option(PB_ENABLE_TLS "Include OpenSSL TLS 1.2/1.3 in pb-nojs" ${pb_default_tls})
+
+message(STATUS
+  "Progressive Browser modules: engine=${PB_ENGINE} js=${PB_ENABLE_JS} "
+  "extensions=${PB_ENABLE_EXTENSIONS} tls=${PB_ENABLE_TLS} "
+  "image_filter=${PB_ENABLE_IMAGE_FILTER} containers=${PB_ENABLE_CONTAINERS} "
+  "android=${ANDROID}")
 
 include(CheckCXXSymbolExists)
 check_cxx_symbol_exists(__GLIBCXX__ "version" pb_libstdcxx)
@@ -55,9 +109,16 @@ if(NOT COMMAND cme_provider)
     "directory so CMAKE_PROJECT_TOP_LEVEL_INCLUDES is processed.")
 endif()
 
+if(ANDROID)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  include(cmake/android.cmake)
+endif()
+
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
-set(CMAKE_BUILD_RPATH "$ORIGIN")
+if(NOT ANDROID)
+  set(CMAKE_BUILD_RPATH "$ORIGIN")
+endif()
 
 # Full BMIs in every build: avoids clang 23 crashes when importing non-inline
 # deduced local-class definitions across modules.
@@ -71,7 +132,7 @@ set(pb_std_flags
   $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fconstexpr-steps=${PB_CONSTEXPR_STEPS}>
   $<$<AND:$<COMPILE_LANG_AND_ID:CXX,Clang>,$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,23>>:-fno-experimental-new-constant-interpreter>)
 
-# Pinned j4niwzis/mux family libraries.
+# Pinned j4niwzis/mux family libraries (all support Desktop Linux + Android).
 cme_declare_port(NAME splice PROVIDES splice
   GITHUB_REPOSITORY j4niwzis/splice
   GIT_TAG 3197b7cc3a4656916d09b4a49454a43b9bff5556
@@ -113,11 +174,23 @@ cme_find_package(SDL3 REQUIRED)
 cme_find_package(skiff-widgets 0.1.0 REQUIRED)
 cme_find_package(skiff-framework 0.1.0 REQUIRED)
 
-# Pure-C engine ABI backend (no C++ ABI coupling with CEF/Chromium).
-if(PB_CEF)
+if(PB_ENGINE STREQUAL "nojs" AND PB_ENABLE_TLS)
+  cme_find_package(OpenSSL REQUIRED)
+endif()
+
+if(ANDROID)
+  add_library(pb_android_runtime STATIC src/android_runtime.cc)
+  set_target_properties(pb_android_runtime PROPERTIES
+    CXX_STANDARD 26 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_include_directories(pb_android_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(pb_android_runtime PUBLIC SDL3::SDL3)
+endif()
+
+# Pure-C11 pluggable engine module implementing pb_engine_capi.h.
+if(PB_ENGINE STREQUAL "cef")
   if(NOT PB_CEF_ROOT OR NOT EXISTS "${PB_CEF_ROOT}/Release/libcef.so")
     message(FATAL_ERROR
-      "PB_CEF=ON requires PB_CEF_ROOT pointing to an unpacked CEF distribution "
+      "PB_ENGINE=cef requires PB_CEF_ROOT pointing to an unpacked CEF distribution "
       "containing Release/libcef.so (got '${PB_CEF_ROOT}')")
   endif()
   add_library(pb_engine_c STATIC src/engine/cef_capi.c)
@@ -126,9 +199,6 @@ if(PB_CEF)
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
     PRIVATE "${PB_CEF_ROOT}")
   target_link_libraries(pb_engine_c PUBLIC "${PB_CEF_ROOT}/Release/libcef.so" m pthread)
-  # Symlink CEF runtime binaries and resources beside progressive-browser so
-  # $ORIGIN RPATH and /proc/self/exe resource lookup work without bloating
-  # the CI build directory cache.
   file(GLOB pb_cef_release_items "${PB_CEF_ROOT}/Release/*")
   foreach(item IN LISTS pb_cef_release_items)
     get_filename_component(name "${item}" NAME)
@@ -139,11 +209,31 @@ if(PB_CEF)
     get_filename_component(name "${item}" NAME)
     file(CREATE_LINK "${item}" "${CMAKE_CURRENT_BINARY_DIR}/${name}" SYMBOLIC)
   endforeach()
+elseif(PB_ENGINE STREQUAL "nojs")
+  add_library(pb_engine_c STATIC src/engine/nojs_capi.c)
+  set_target_properties(pb_engine_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  target_include_directories(pb_engine_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(pb_engine_c PUBLIC m)
+  if(NOT ANDROID)
+    target_link_libraries(pb_engine_c PUBLIC pthread)
+  else()
+    target_link_libraries(pb_engine_c PUBLIC pb_android_runtime)
+  endif()
+  if(PB_ENABLE_TLS)
+    target_link_libraries(pb_engine_c PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+  endif()
 else()
   add_library(pb_engine_c STATIC src/engine/stub_capi.c)
   set_target_properties(pb_engine_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
   target_include_directories(pb_engine_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
+
+target_compile_definitions(pb_engine_c PUBLIC
+  PB_ENABLE_JS=$<BOOL:${PB_ENABLE_JS}>
+  PB_ENABLE_EXTENSIONS=$<BOOL:${PB_ENABLE_EXTENSIONS}>
+  PB_ENABLE_IMAGE_FILTER=$<BOOL:${PB_ENABLE_IMAGE_FILTER}>
+  PB_ENABLE_CONTAINERS=$<BOOL:${PB_ENABLE_CONTAINERS}>
+  PB_ENABLE_TLS=$<BOOL:${PB_ENABLE_TLS}>)
 
 # Pure-C SDL3 window/clipboard helpers (avoids C++26 module header pollution).
 add_library(pb_platform_c STATIC src/platform/window_actions.c)
@@ -168,12 +258,31 @@ target_compile_features(pb_ui PUBLIC cxx_std_26)
 target_compile_options(pb_ui PUBLIC ${pb_std_flags})
 target_link_libraries(pb_ui PUBLIC pb_core SDL3::SDL3 skiff::skiff skiff::widgets skiff::window)
 
-add_executable(progressive-browser
-  src/main.cc src/main_desktop.cc src/window_host.cc)
-target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
-  FILES src/app/program.cc)
-target_compile_features(progressive-browser PRIVATE cxx_std_26)
-target_link_libraries(progressive-browser PRIVATE pb_ui pb_core pb_platform_c)
+if(ANDROID)
+  add_library(progressive_browser SHARED
+    src/main.cc src/main_android.cc src/window_host.cc)
+  # NativeActivity runs on a modest pthread stack; guard against large locals.
+  set_property(SOURCE src/main.cc APPEND PROPERTY COMPILE_OPTIONS
+    -Wframe-larger-than=65536 -Werror=frame-larger-than)
+  target_sources(progressive_browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
+    FILES src/app/program.cc)
+  target_compile_features(progressive_browser PRIVATE cxx_std_26)
+  target_link_libraries(progressive_browser PRIVATE
+    pb_ui pb_core pb_platform_c pb_android_runtime log)
+  if(MANDK_ROOT)
+    target_link_libraries(progressive_browser PRIVATE c++ c++abi unwind)
+  endif()
+  target_link_options(progressive_browser PRIVATE ${PB_ANDROID_LINK_OPTIONS})
+  include(cmake/android-apk.cmake)
+  pb_add_android_apk(progressive_browser)
+else()
+  add_executable(progressive-browser
+    src/main.cc src/main_desktop.cc src/window_host.cc)
+  target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
+    FILES src/app/program.cc)
+  target_compile_features(progressive-browser PRIVATE cxx_std_26)
+  target_link_libraries(progressive-browser PRIVATE pb_ui pb_core pb_platform_c)
+endif()
 
 # Normalize C++26 module flags across all C++ targets in the build tree so
 # CMake synthesizes a single compatible `std` BMI for Clang 23.
@@ -188,7 +297,8 @@ function(pb_targets_under dir out)
 endfunction()
 pb_targets_under(${CMAKE_CURRENT_SOURCE_DIR} pb_all_targets)
 foreach(target IN LISTS pb_all_targets)
-  if(target STREQUAL "pb_engine_c" OR target STREQUAL "pb_platform_c")
+  if(target STREQUAL "pb_engine_c" OR target STREQUAL "pb_platform_c"
+     OR target STREQUAL "pb_android_runtime")
     continue()
   endif()
   get_target_property(module_sets ${target} CXX_MODULE_SETS)
@@ -200,12 +310,12 @@ foreach(target IN LISTS pb_all_targets)
       INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
   endif()
   if(NOT imported AND (module_sets OR
-      (target MATCHES "^(pb_|progressive-browser)" AND
+      (target MATCHES "^(pb_|progressive-browser|progressive_browser)" AND
        kind MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")))
     set_target_properties(${target} PROPERTIES
       CXX_STANDARD 26 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
   endif()
-  if(module_sets AND NOT imported AND NOT target MATCHES "^(pb_|progressive-browser)")
+  if(module_sets AND NOT imported AND NOT target MATCHES "^(pb_|progressive-browser|progressive_browser)")
     target_compile_options(${target} PUBLIC ${pb_std_flags})
   endif()
 endforeach()

@@ -2,10 +2,10 @@
 # cmake-everywhere: pinned dependency provider, loaded via
 # CMAKE_PROJECT_TOP_LEVEL_INCLUDES before project().
 
-set(CME_PINNED "v0.2.53")
-set(CME_PINNED_SHA256 "bbbbeb647136ecf338d146e45f7c34d366ca602e40d6eb7656ae5b4fbe43a633")
+set(CME_PINNED "v0.2.77")
+set(CME_PINNED_SHA256 "5f1a7dec38903ab7f7698c6e5a5e73b37da8cb94b1ee3640fb74c07bedae5bb6")
 set(CME_PINNED_URL
-  "https://github.com/j4niwzis/cmake-everywhere/releases/download/v0.2.53/cmake-everywhere-0.2.53.tar.gz")
+  "https://github.com/j4niwzis/cmake-everywhere/releases/download/v0.2.77/cmake-everywhere-0.2.77.tar.gz")
 
 if(NOT "${CME_PIN_APPLIED}" STREQUAL "${CME_PINNED}")
   set(CME_VERSION "${CME_PINNED}" CACHE STRING

@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// pb_nojs_html.h: pure-C11 Zero-JS HTML5 tokenizer & block document builder.
+// Strips <script>/<style>/<svg> (counting stripped scripts), unwraps
+// <noscript>, decodes HTML entities to UTF-8, and extracts clickable links,
+// headings, paragraphs, lists, quotes, code blocks, and images.
+#ifndef PB_NOJS_HTML_H
+#define PB_NOJS_HTML_H
+
+#include "pb_nojs_net.h"
+
+#include <ctype.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+typedef enum pb_nojs_block_kind {
+  PB_BLK_P = 0,
+  PB_BLK_H1,
+  PB_BLK_H2,
+  PB_BLK_H3,
+  PB_BLK_LI,
+  PB_BLK_QUOTE,
+  PB_BLK_PRE,
+  PB_BLK_HR,
+  PB_BLK_IMG,
+} pb_nojs_block_kind;
+
+typedef struct pb_nojs_span {
+  char *text;
+  char *href; // NULL if not a link
+  int bold;
+  int code;
+} pb_nojs_span;
+
+typedef struct pb_nojs_block {
+  pb_nojs_block_kind kind;
+  pb_nojs_span *spans;
+  int span_count;
+  int span_cap;
+  // Optional decoded image for PB_BLK_IMG
+  char img_url[1024];
+  char img_alt[256];
+  uint8_t *img_rgba;
+  int img_w;
+  int img_h;
+  int img_blocked;
+} pb_nojs_block;
+
+typedef struct pb_nojs_doc {
+  char title[256];
+  char base_url[2048];
+  pb_nojs_block *blocks;
+  int block_count;
+  int block_cap;
+  int scripts_stripped;
+} pb_nojs_doc;
+
+static inline void pb_nojs_doc_free(pb_nojs_doc *doc) {
+  if (!doc)
+    return;
+  for (int i = 0; i < doc->block_count; ++i) {
+    pb_nojs_block *b = &doc->blocks[i];
+    for (int s = 0; s < b->span_count; ++s) {
+      free(b->spans[s].text);
+      free(b->spans[s].href);
+    }
+    free(b->spans);
+    free(b->img_rgba);
+  }
+  free(doc->blocks);
+  memset(doc, 0, sizeof(*doc));
+}
+
+static inline pb_nojs_block *pb_nojs_doc_add_block(pb_nojs_doc *doc,
+                                                   pb_nojs_block_kind kind) {
+  if (doc->block_count >= 512)
+    return NULL;
+  if (doc->block_count == doc->block_cap) {
+    int nc = doc->block_cap ? doc->block_cap * 2 : 32;
+    pb_nojs_block *nb =
+        (pb_nojs_block *)realloc(doc->blocks, (size_t)nc * sizeof(pb_nojs_block));
+    if (!nb)
+      return NULL;
+    doc->blocks = nb;
+    doc->block_cap = nc;
+  }
+  pb_nojs_block *b = &doc->blocks[doc->block_count++];
+  memset(b, 0, sizeof(*b));
+  b->kind = kind;
+  return b;
+}
+
+static inline void pb_nojs_block_add_span(pb_nojs_block *b, const char *text,
+                                          size_t len, const char *href,
+                                          int bold, int code) {
+  if (!b || !text || len == 0 || b->span_count >= 256)
+    return;
+  if (b->span_count == b->span_cap) {
+    int nc = b->span_cap ? b->span_cap * 2 : 8;
+    pb_nojs_span *ns =
+        (pb_nojs_span *)realloc(b->spans, (size_t)nc * sizeof(pb_nojs_span));
+    if (!ns)
+      return;
+    b->spans = ns;
+    b->span_cap = nc;
+  }
+  char *tc = (char *)malloc(len + 1u);
+  if (!tc)
+    return;
+  memcpy(tc, text, len);
+  tc[len] = '\0';
+  char *hc = NULL;
+  if (href && href[0]) {
+    size_t hl = strlen(href);
+    hc = (char *)malloc(hl + 1u);
+    if (hc)
+      memcpy(hc, href, hl + 1u);
+  }
+  pb_nojs_span *sp = &b->spans[b->span_count++];
+  sp->text = tc;
+  sp->href = hc;
+  sp->bold = bold;
+  sp->code = code;
+}
+
+static inline size_t pb_nojs_encode_utf8(uint32_t cp, char out[4]) {
+  if (cp < 0x80u) {
+    out[0] = (char)cp;
+    return 1u;
+  } else if (cp < 0x800u) {
+    out[0] = (char)(0xC0u | (cp >> 6));
+    out[1] = (char)(0x80u | (cp & 0x3Fu));
+    return 2u;
+  } else if (cp < 0x10000u) {
+    out[0] = (char)(0xE0u | (cp >> 12));
+    out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[2] = (char)(0x80u | (cp & 0x3Fu));
+    return 3u;
+  }
+  out[0] = (char)(0xF0u | (cp >> 18));
+  out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+  out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+  out[3] = (char)(0x80u | (cp & 0x3Fu));
+  return 4u;
+}
+
+// Decodes HTML entities from s[0..len) into dst (capacity cap), collapsing
+// whitespace when collapse_ws != 0. Returns written byte length.
+static inline size_t pb_nojs_decode_text(const char *s, size_t len, char *dst,
+                                         size_t cap, int collapse_ws) {
+  size_t o = 0;
+  int prev_ws = 0;
+  for (size_t i = 0; i < len && o + 5u < cap;) {
+    char c = s[i];
+    if (collapse_ws && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) {
+      if (!prev_ws) {
+        dst[o++] = ' ';
+        prev_ws = 1;
+      }
+      ++i;
+      continue;
+    }
+    prev_ws = 0;
+    if (c == '&') {
+      size_t end = i + 1u;
+      while (end < len && end - i < 12u && s[end] != ';' && s[end] != ' ' &&
+             s[end] != '<')
+        ++end;
+      if (end < len && s[end] == ';') {
+        size_t elen = end - (i + 1u);
+        const char *ent = s + i + 1u;
+        uint32_t cp = 0;
+        if (elen >= 2u && ent[0] == '#') {
+          if (ent[1] == 'x' || ent[1] == 'X')
+            cp = (uint32_t)strtoul(ent + 2u, NULL, 16);
+          else
+            cp = (uint32_t)strtoul(ent + 1u, NULL, 10);
+        } else if (elen == 3 && strncasecmp(ent, "amp", 3) == 0) cp = '&';
+        else if (elen == 2 && strncasecmp(ent, "lt", 2) == 0) cp = '<';
+        else if (elen == 2 && strncasecmp(ent, "gt", 2) == 0) cp = '>';
+        else if (elen == 4 && strncasecmp(ent, "quot", 4) == 0) cp = '"';
+        else if (elen == 4 && strncasecmp(ent, "apos", 4) == 0) cp = '\'';
+        else if (elen == 4 && strncasecmp(ent, "nbsp", 4) == 0) cp = ' ';
+        else if (elen == 5 && strncasecmp(ent, "mdash", 5) == 0) cp = 0x2014u;
+        else if (elen == 5 && strncasecmp(ent, "ndash", 5) == 0) cp = 0x2013u;
+        else if (elen == 5 && strncasecmp(ent, "laquo", 5) == 0) cp = 0x00ABu;
+        else if (elen == 5 && strncasecmp(ent, "raquo", 5) == 0) cp = 0x00BBu;
+        else if (elen == 4 && strncasecmp(ent, "copy", 4) == 0) cp = 'c';
+        else if (elen == 4 && strncasecmp(ent, "bull", 4) == 0) cp = 0x2022u;
+        else if (elen == 6 && strncasecmp(ent, "hellip", 6) == 0) cp = 0x2026u;
+        if (cp > 0 && cp <= 0x10FFFFu) {
+          char u8[4];
+          size_t ul = pb_nojs_encode_utf8(cp, u8);
+          memcpy(dst + o, u8, ul);
+          o += ul;
+          i = end + 1u;
+          continue;
+        }
+      }
+    }
+    dst[o++] = c;
+    ++i;
+  }
+  dst[o] = '\0';
+  return o;
+}
+
+static inline void pb_nojs_extract_attr(const char *tag_attrs, size_t len,
+                                        const char *attr_name, char *out,
+                                        size_t cap) {
+  out[0] = '\0';
+  size_t an = strlen(attr_name);
+  size_t i = 0;
+  while (i < len) {
+    while (i < len && (tag_attrs[i] == ' ' || tag_attrs[i] == '\t' ||
+                       tag_attrs[i] == '\r' || tag_attrs[i] == '\n' ||
+                       tag_attrs[i] == '/'))
+      ++i;
+    size_t ks = i;
+    while (i < len && tag_attrs[i] != '=' && tag_attrs[i] != ' ' &&
+           tag_attrs[i] != '\t' && tag_attrs[i] != '\r' &&
+           tag_attrs[i] != '\n' && tag_attrs[i] != '>')
+      ++i;
+    size_t kl = i - ks;
+    while (i < len && (tag_attrs[i] == ' ' || tag_attrs[i] == '\t')) ++i;
+    if (i < len && tag_attrs[i] == '=') {
+      ++i;
+      while (i < len && (tag_attrs[i] == ' ' || tag_attrs[i] == '\t')) ++i;
+      size_t vs = i, vl = 0;
+      if (i < len && (tag_attrs[i] == '"' || tag_attrs[i] == '\'')) {
+        char q = tag_attrs[i++];
+        vs = i;
+        while (i < len && tag_attrs[i] != q) ++i;
+        vl = i - vs;
+        if (i < len) ++i;
+      } else {
+        vs = i;
+        while (i < len && tag_attrs[i] != ' ' && tag_attrs[i] != '\t' &&
+               tag_attrs[i] != '\r' && tag_attrs[i] != '\n' &&
+               tag_attrs[i] != '>')
+          ++i;
+        vl = i - vs;
+      }
+      if (kl == an && strncasecmp(tag_attrs + ks, attr_name, an) == 0) {
+        pb_nojs_decode_text(tag_attrs + vs, vl, out, cap, 0);
+        return;
+      }
+    }
+  }
+}
+
+static inline void pb_nojs_parse_plain(const char *text, size_t len,
+                                       const char *url, pb_nojs_doc *doc) {
+  memset(doc, 0, sizeof(*doc));
+  snprintf(doc->base_url, sizeof(doc->base_url), "%s", url ? url : "");
+  snprintf(doc->title, sizeof(doc->title), "%s", url ? url : "Plain Text");
+  pb_nojs_block *b = pb_nojs_doc_add_block(doc, PB_BLK_PRE);
+  if (b && text && len > 0) {
+    size_t take = len > 65536u ? 65536u : len;
+    pb_nojs_block_add_span(b, text, take, NULL, 0, 1);
+  }
+}
+
+static inline void pb_nojs_parse_html(const char *html, size_t len,
+                                      const char *url, pb_nojs_doc *doc) {
+  memset(doc, 0, sizeof(*doc));
+  snprintf(doc->base_url, sizeof(doc->base_url), "%s", url ? url : "");
+
+  int in_head = 0, in_title = 0, in_pre = 0, in_bold = 0, in_code = 0;
+  int skip_mode = 0; // 1=script, 2=style, 3=svg
+  char cur_href[1536] = "";
+  pb_nojs_block *cur_blk = NULL;
+  char decoded[8192];
+
+  size_t i = 0;
+  while (i < len) {
+    if (html[i] == '<') {
+      // HTML comment <!-- ... -->
+      if (i + 3u < len && html[i + 1] == '!' && html[i + 2] == '-' &&
+          html[i + 3] == '-') {
+        const char *ce = strstr(html + i + 4u, "-->");
+        i = ce ? (size_t)((ce - html) + 3) : len;
+        continue;
+      }
+      size_t te = i + 1u;
+      int qch = 0;
+      while (te < len) {
+        if (qch) {
+          if (html[te] == qch) qch = 0;
+        } else {
+          if (html[te] == '"' || html[te] == '\'') qch = html[te];
+          else if (html[te] == '>') break;
+        }
+        ++te;
+      }
+      size_t p = i + 1u;
+      int closing = 0;
+      if (p < te && html[p] == '/') { closing = 1; ++p; }
+      size_t ns = p;
+      while (p < te && (isalnum((unsigned char)html[p]) || html[p] == '-' ||
+                        html[p] == '!'))
+        ++p;
+      char tname[32] = "";
+      size_t nl = p - ns;
+      if (nl >= sizeof(tname)) nl = sizeof(tname) - 1;
+      for (size_t k = 0; k < nl; ++k)
+        tname[k] = (char)tolower((unsigned char)html[ns + k]);
+      tname[nl] = '\0';
+
+      const char *attrs = html + p;
+      size_t attrs_len = (te > p) ? (te - p) : 0u;
+      i = (te < len) ? (te + 1u) : len;
+
+      if (skip_mode) {
+        if (closing &&
+            ((skip_mode == 1 && strcmp(tname, "script") == 0) ||
+             (skip_mode == 2 && strcmp(tname, "style") == 0) ||
+             (skip_mode == 3 && strcmp(tname, "svg") == 0))) {
+          skip_mode = 0;
+        }
+        continue;
+      }
+
+      if (!closing && strcmp(tname, "script") == 0) {
+        doc->scripts_stripped++;
+        skip_mode = 1;
+        continue;
+      }
+      if (!closing && strcmp(tname, "style") == 0) { skip_mode = 2; continue; }
+      if (!closing && strcmp(tname, "svg") == 0) { skip_mode = 3; continue; }
+
+      if (strcmp(tname, "head") == 0) { in_head = !closing; continue; }
+      if (strcmp(tname, "title") == 0) { in_title = !closing; continue; }
+      if (strcmp(tname, "body") == 0) { in_head = 0; continue; }
+      if (in_head)
+        continue;
+
+      if (strcmp(tname, "a") == 0) {
+        if (closing) {
+          cur_href[0] = '\0';
+        } else {
+          char raw_href[1536];
+          pb_nojs_extract_attr(attrs, attrs_len, "href", raw_href, sizeof(raw_href));
+          pb_nojs_resolve_url(doc->base_url, raw_href, cur_href, sizeof(cur_href));
+        }
+      } else if (strcmp(tname, "b") == 0 || strcmp(tname, "strong") == 0) {
+        in_bold = !closing;
+      } else if (strcmp(tname, "code") == 0 || strcmp(tname, "kbd") == 0 ||
+                 strcmp(tname, "tt") == 0) {
+        in_code = !closing;
+      } else if (strcmp(tname, "pre") == 0) {
+        in_pre = !closing;
+        cur_blk = closing ? NULL : pb_nojs_doc_add_block(doc, PB_BLK_PRE);
+      } else if (strcmp(tname, "h1") == 0) {
+        cur_blk = closing ? NULL : pb_nojs_doc_add_block(doc, PB_BLK_H1);
+      } else if (strcmp(tname, "h2") == 0) {
+        cur_blk = closing ? NULL : pb_nojs_doc_add_block(doc, PB_BLK_H2);
+      } else if (strcmp(tname, "h3") == 0 || strcmp(tname, "h4") == 0 ||
+                 strcmp(tname, "h5") == 0 || strcmp(tname, "h6") == 0) {
+        cur_blk = closing ? NULL : pb_nojs_doc_add_block(doc, PB_BLK_H3);
+      } else if (strcmp(tname, "li") == 0) {
+        cur_blk = closing ? NULL : pb_nojs_doc_add_block(doc, PB_BLK_LI);
+      } else if (strcmp(tname, "blockquote") == 0) {
+        cur_blk = closing ? NULL : pb_nojs_doc_add_block(doc, PB_BLK_QUOTE);
+      } else if (strcmp(tname, "p") == 0 || strcmp(tname, "div") == 0 ||
+                 strcmp(tname, "article") == 0 || strcmp(tname, "section") == 0 ||
+                 strcmp(tname, "tr") == 0 || strcmp(tname, "header") == 0 ||
+                 strcmp(tname, "footer") == 0 || strcmp(tname, "main") == 0 ||
+                 strcmp(tname, "nav") == 0) {
+        cur_blk = NULL;
+      } else if (strcmp(tname, "br") == 0) {
+        if (cur_blk)
+          pb_nojs_block_add_span(cur_blk, "\n", 1, NULL, 0, 0);
+      } else if (strcmp(tname, "hr") == 0 && !closing) {
+        pb_nojs_doc_add_block(doc, PB_BLK_HR);
+        cur_blk = NULL;
+      } else if (strcmp(tname, "img") == 0 && !closing) {
+        char raw_src[1024], alt[256];
+        pb_nojs_extract_attr(attrs, attrs_len, "src", raw_src, sizeof(raw_src));
+        pb_nojs_extract_attr(attrs, attrs_len, "alt", alt, sizeof(alt));
+        if (raw_src[0] || alt[0]) {
+          pb_nojs_block *ib = pb_nojs_doc_add_block(doc, PB_BLK_IMG);
+          if (ib) {
+            pb_nojs_resolve_url(doc->base_url, raw_src, ib->img_url,
+                                sizeof(ib->img_url));
+            snprintf(ib->img_alt, sizeof(ib->img_alt), "%s",
+                     alt[0] ? alt : "image");
+          }
+          cur_blk = NULL;
+        }
+      }
+      continue;
+    }
+
+    // Text node
+    size_t ts = i;
+    while (i < len && html[i] != '<')
+      ++i;
+    if (skip_mode)
+      continue;
+    size_t tlen = i - ts;
+    if (tlen == 0)
+      continue;
+
+    if (in_title) {
+      size_t dl = pb_nojs_decode_text(html + ts, tlen, decoded, sizeof(decoded), 1);
+      size_t cur = strlen(doc->title);
+      if (dl > 0 && cur + 1 < sizeof(doc->title)) {
+        size_t avail = sizeof(doc->title) - cur - 1;
+        size_t take = dl < avail ? dl : avail;
+        memcpy(doc->title + cur, decoded, take);
+        doc->title[cur + take] = '\0';
+      }
+      continue;
+    }
+    if (in_head)
+      continue;
+
+    size_t dl = pb_nojs_decode_text(html + ts, tlen, decoded, sizeof(decoded),
+                                    in_pre ? 0 : 1);
+    // Trim pure-space text when no block is open yet.
+    const char *sp = decoded;
+    size_t sl = dl;
+    if (!in_pre && !cur_blk) {
+      while (sl > 0 && *sp == ' ') { ++sp; --sl; }
+      if (sl == 0)
+        continue;
+      cur_blk = pb_nojs_doc_add_block(doc, PB_BLK_P);
+    }
+    if (cur_blk && sl > 0) {
+      pb_nojs_block_add_span(cur_blk, sp, sl, cur_href[0] ? cur_href : NULL,
+                             in_bold, in_code || in_pre);
+    }
+  }
+
+  // Trim title whitespace
+  size_t tl = strlen(doc->title);
+  while (tl > 0 && (doc->title[tl - 1] == ' ' || doc->title[tl - 1] == '\t'))
+    doc->title[--tl] = '\0';
+  if (doc->title[0] == '\0')
+    snprintf(doc->title, sizeof(doc->title), "%s", url ? url : "Untitled");
+}
+
+#endif // PB_NOJS_HTML_H

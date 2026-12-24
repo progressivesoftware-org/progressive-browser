@@ -27,6 +27,11 @@ namespace {
   pb::app::launch_options opts{};
   opts.argc = argc;
   opts.argv = argv;
+#if defined(__ANDROID__)
+  opts.width = 412;
+  opts.height = 915;
+  opts.density = pb::ui_density::touch;
+#endif
 #ifdef PB_FORCE_SOFTWARE
   opts.force_software = true;
 #endif

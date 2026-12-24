@@ -5053,10 +5053,18 @@ struct about_scroll_body : scene::Node {
                                 body_w);
       cy += 30.0f;
       fOptJavascript.configure(
-          sink, p, dark, "Enable JavaScript (live Chromium content setting)", "",
-          state.prefs.javascript_enabled, toggle_pref_javascript{}, body_x,
-          cy + sy, body_w);
-      cy += 38.0f;
+          sink, p, dark,
+          state.engine_has_js
+              ? "Enable JavaScript (live Chromium content setting)"
+              : ("JavaScript engine excluded at compile time (" +
+                 state.engine_id + ")"),
+          state.engine_has_js
+              ? ""
+              : ("Engine: " + state.engine_id + " | JS: " +
+                 state.js_engine_name + " | TLS: " + state.tls_backend_name),
+          state.engine_has_js && state.prefs.javascript_enabled,
+          toggle_pref_javascript{}, body_x, cy + sy, body_w);
+      cy += state.engine_has_js ? 38.0f : 52.0f;
       place_divider();
 
       // Fingerprinting Protection (Cromite / RFP)
@@ -5429,7 +5437,10 @@ struct about_scroll_body : scene::Node {
     // ---- 9. about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
     if (is_addons) {
       fSubheading.setText(
-          "Load real Firefox .xpi WebExtensions (Manifest V2 & V3) via the native PB-GeckoExt browser.* translation layer.");
+          state.engine_has_extensions
+              ? "Load real Firefox .xpi WebExtensions (Manifest V2 & V3) via the native PB-GeckoExt browser.* translation layer."
+              : ("Modular Zero-JS build (" + state.engine_id +
+                 ") — WebExtensions require a JS runtime and are excluded at compile time."));
       fSubheading.setColour(p.text_muted);
       fSubheading.apply({.anchor = scene::anchor::kTopLeft,
                          .x = body_x,
@@ -5529,11 +5540,21 @@ struct about_scroll_body : scene::Node {
              .border = scene::Border{.colour = p.viewport_card_border,
                                      .width = 1.0f},
              .visible = true});
+        fAddonEmptyTitle.setText(
+            state.engine_has_extensions
+                ? "No Firefox extensions installed yet"
+                : "Zero-JS Modular Build — Extensions Disabled");
         fAddonEmptyTitle.setColour(p.text);
         fAddonEmptyTitle.apply({.anchor = scene::anchor::kTopLeft,
                                 .x = body_x + 16.0f,
                                 .y = cy + 16.0f + sy,
                                 .visible = true});
+        fAddonEmptyHint.setText(
+            state.engine_has_extensions
+                ? "Install any Firefox .xpi package or unpacked folder above, or launch with --install-extension=/path/to/addon.xpi."
+                : ("Active engine: " + state.engine_id + " | JS: " +
+                   state.js_engine_name + " | TLS: " + state.tls_backend_name +
+                   ". Rebuild with -DPB_ENGINE=cef -DPB_ENABLE_EXTENSIONS=ON to enable WebExtensions."));
         fAddonEmptyHint.setColour(p.text_muted);
         fAddonEmptyHint.apply({.anchor = scene::anchor::kTopLeft,
                                .x = body_x + 16.0f,
@@ -5570,18 +5591,33 @@ struct about_scroll_body : scene::Node {
            .border = scene::Border{.colour = p.viewport_card_border,
                                    .width = 1.0f},
            .visible = true});
+      fAddonCompatTitle.setText(
+          state.engine_has_extensions
+              ? "PB-GeckoExt — Firefox WebExtension Translation Layer (MV2 + MV3)"
+              : ("Modular Engine Capabilities — " + state.engine_id));
       fAddonCompatTitle.setColour(p.accent);
       fAddonCompatTitle.apply({.anchor = scene::anchor::kTopLeft,
                                .x = body_x + 16.0f,
                                .y = cy + 14.0f + sy,
                                .maxWidth = body_w - 32.0f,
                                .visible = true});
+      fAddonCompatBody1.setText(
+          state.engine_has_extensions
+              ? "Active: moz-extension://, V8 BG hosts (MV2/MV3/importScripts), static+dynamic CS, blocking webRequest + Gecko filterResponseData, DNR, PNG icons."
+              : ("Engine: " + state.engine_id + " | JS Runtime: " +
+                 state.js_engine_name + " | TLS: " + state.tls_backend_name +
+                 (state.is_android ? " | Target: Android NativeActivity"
+                                   : " | Target: Desktop")));
       fAddonCompatBody1.setColour(p.text_dim);
       fAddonCompatBody1.apply({.anchor = scene::anchor::kTopLeft,
                                .x = body_x + 16.0f,
                                .y = cy + 40.0f + sy,
                                .maxWidth = body_w - 32.0f,
                                .visible = true});
+      fAddonCompatBody2.setText(
+          state.engine_has_extensions
+              ? "Translated browser.* / chrome.* APIs: runtime+Port, storage, tabs, scripting, contentScripts, cookies (per-container), native menus, bookmarks, history, privacy."
+              : "Zero-JS attack surface: HTML5 <script> tags stripped, <noscript> rendered, shared ETP & 3-layer image filter active, per-container cookie jars.");
       fAddonCompatBody2.setColour(p.text_muted);
       fAddonCompatBody2.apply({.anchor = scene::anchor::kTopLeft,
                                .x = body_x + 16.0f,
@@ -7961,11 +7997,14 @@ struct scrollable_identity_popup : scene::Node {
                  .height = 1.0f,
                  .relativeSize = scene::axes::kNone,
                  .visible = true});
+    const std::string engine_tag =
+        state.engine_has_js ? "" : (" | Zero-JS (" + state.engine_id + ")");
     fProfileLine.setText(
-        state.ephemeral_mode
-            ? "Profile: Ephemeral RAM-only (--ephemeral)"
-            : (state.engine_persistent ? "Profile: Persistent on disk"
-                                       : "Profile: Prefs on disk, RAM cache"));
+        (state.ephemeral_mode
+             ? "Profile: Ephemeral RAM-only"
+             : (state.engine_persistent ? "Profile: Persistent on disk"
+                                        : "Profile: Prefs on disk, RAM cache")) +
+        engine_tag);
     fProfileLine.setColour(p.text_muted);
     fProfileLine.apply({.anchor = scene::anchor::kTopLeft,
                         .x = 16.0f,
@@ -9409,8 +9448,10 @@ struct browser_window : scene::Node {
                         .relativeSize = scene::axes::kNone,
                         .visible = has_strip_sep});
 
+    const bool show_win_controls = !state.is_android;
     const float win_btn_w = 38.0f;
-    const float win_controls_w = win_btn_w * 3.0f + 8.0f;
+    const float win_controls_w =
+        show_win_controls ? (win_btn_w * 3.0f + 8.0f) : 0.0f;
     const float win_x0 = std::max(0.0f, width - win_btn_w * 3.0f - 4.0f);
 
     if (show_horiz_tabs) {
@@ -9420,13 +9461,16 @@ struct browser_window : scene::Node {
       const float win_radius = m.floating_tabs ? m.button_radius : 0.0f;
       fWinMinBtn.configure(sink, window_minimize{}, win_x0, win_btn_y,
                            win_btn_w, win_btn_h, win_radius, 12.0f, 0u,
-                           p.button_hover_bg, p.icon_dim, true, true);
+                           p.button_hover_bg, p.icon_dim, show_win_controls,
+                           show_win_controls);
       fWinMaxBtn.configure(sink, window_maximize{}, win_x0 + win_btn_w,
                            win_btn_y, win_btn_w, win_btn_h, win_radius, 12.0f,
-                           0u, p.button_hover_bg, p.icon_dim, true, true);
+                           0u, p.button_hover_bg, p.icon_dim, show_win_controls,
+                           show_win_controls);
       fWinCloseBtn.configure(sink, window_close{}, win_x0 + win_btn_w * 2.0f,
                              win_btn_y, win_btn_w, win_btn_h, win_radius, 12.0f,
-                             0u, p.close_hover_bg, p.icon_dim, true, true);
+                             0u, p.close_hover_bg, p.icon_dim,
+                             show_win_controls, show_win_controls);
     }
 
     const std::size_t tab_count = state.tabs.size();
@@ -9603,6 +9647,9 @@ struct browser_window : scene::Node {
 
     const bool can_back = active && active->can_go_back();
     const bool can_forward = active && active->can_go_forward();
+    const bool narrow_nav = width < 560.0f;
+    const bool show_fwd = !narrow_nav || can_forward;
+    const bool show_home = !narrow_nav;
     const request reload_action =
         loading_now ? request{stop_load{}} : request{reload_tab{}};
     if (m.keyhole_back) {
@@ -9618,8 +9665,9 @@ struct browser_window : scene::Node {
                             m.button_size, m.button_radius, 14.0f, 0u,
                             p.button_hover_bg,
                             can_forward ? p.icon : p.icon_disabled,
-                            can_forward, true);
-      left_x += m.button_size + 6.0f;
+                            can_forward && show_fwd, show_fwd);
+      if (show_fwd)
+        left_x += m.button_size + 6.0f;
       fReloadBtn.configure(sink, reload_action, left_x, btn_y, m.button_size,
                            m.button_size, m.button_radius,
                            loading_now ? 11.0f : 14.0f, 0u, p.button_hover_bg,
@@ -9627,8 +9675,11 @@ struct browser_window : scene::Node {
       left_x += m.button_size + 4.0f;
       fHomeBtn.configure(sink, go_home{}, left_x, btn_y, m.button_size,
                          m.button_size, m.button_radius, 14.0f, 0u,
-                         p.button_hover_bg, p.icon, true, true);
-      left_x += m.button_size + 8.0f;
+                         p.button_hover_bg, p.icon, show_home, show_home);
+      if (show_home)
+        left_x += m.button_size + 8.0f;
+      else
+        left_x += 4.0f;
     } else {
       fBackBtn.configure(sink, go_back{}, left_x, btn_y, m.button_size,
                          m.button_size, m.button_radius, 15.0f, 0u,
@@ -9639,8 +9690,9 @@ struct browser_window : scene::Node {
                             m.button_size, m.button_radius, 15.0f, 0u,
                             p.button_hover_bg,
                             can_forward ? p.icon : p.icon_disabled,
-                            can_forward, true);
-      left_x += m.button_size + btn_gap;
+                            can_forward && show_fwd, show_fwd);
+      if (show_fwd)
+        left_x += m.button_size + btn_gap;
       fReloadBtn.configure(sink, reload_action, left_x, btn_y, m.button_size,
                            m.button_size, m.button_radius,
                            loading_now ? 11.5f : 15.0f, 0u, p.button_hover_bg,
@@ -9648,8 +9700,11 @@ struct browser_window : scene::Node {
       left_x += m.button_size + btn_gap;
       fHomeBtn.configure(sink, go_home{}, left_x, btn_y, m.button_size,
                          m.button_size, m.button_radius, 14.5f, 0u,
-                         p.button_hover_bg, p.icon, true, true);
-      left_x += m.button_size + 10.0f;
+                         p.button_hover_bg, p.icon, show_home, show_home);
+      if (show_home)
+        left_x += m.button_size + 10.0f;
+      else
+        left_x += 6.0f;
     }
 
     float right_x = width - 8.0f;
@@ -9658,15 +9713,18 @@ struct browser_window : scene::Node {
       const float nav_win_y = nav_y + (m.navbar_height - nav_win_h) * 0.5f;
       fWinMinBtn.configure(sink, window_minimize{}, win_x0, nav_win_y,
                            win_btn_w, nav_win_h, m.button_radius, 12.0f, 0u,
-                           p.button_hover_bg, p.icon_dim, true, true);
+                           p.button_hover_bg, p.icon_dim, show_win_controls,
+                           show_win_controls);
       fWinMaxBtn.configure(sink, window_maximize{}, win_x0 + win_btn_w,
                            nav_win_y, win_btn_w, nav_win_h, m.button_radius,
-                           12.0f, 0u, p.button_hover_bg, p.icon_dim, true, true);
+                           12.0f, 0u, p.button_hover_bg, p.icon_dim,
+                           show_win_controls, show_win_controls);
       fWinCloseBtn.configure(sink, window_close{}, win_x0 + win_btn_w * 2.0f,
                              nav_win_y, win_btn_w, nav_win_h, m.button_radius,
-                             12.0f, 0u, p.close_hover_bg, p.icon_dim, true,
-                             true);
-      right_x = win_x0 - 8.0f;
+                             12.0f, 0u, p.close_hover_bg, p.icon_dim,
+                             show_win_controls, show_win_controls);
+      if (show_win_controls)
+        right_x = win_x0 - 8.0f;
     }
 
     right_x -= m.button_size;
@@ -9675,14 +9733,19 @@ struct browser_window : scene::Node {
                        state.app_menu_open ? p.button_hover_bg : 0u,
                        p.button_hover_bg, p.icon, true, true);
     if (!state.vertical_tabs) {
-      right_x -= m.button_size + btn_gap;
+      const bool show_sidebar_btn = !narrow_nav;
+      if (show_sidebar_btn)
+        right_x -= m.button_size + btn_gap;
       fSidebarBtn.set_shape(icons::sidebar(state.sidebar_open));
       fSidebarBtn.configure(sink, toggle_sidebar{}, right_x, btn_y,
                             m.button_size, m.button_size, m.button_radius,
                             15.0f, state.sidebar_open ? p.button_hover_bg : 0u,
-                            p.button_hover_bg, p.icon, true, true);
+                            p.button_hover_bg, p.icon, show_sidebar_btn,
+                            show_sidebar_btn);
     }
-    right_x -= m.button_size + btn_gap;
+    const bool show_dl_btn = !narrow_nav;
+    if (show_dl_btn)
+      right_x -= m.button_size + btn_gap;
     const float downloads_btn_x = right_x;
     bool any_dl_active = false;
     for (const auto &d : state.downloads)
@@ -9693,9 +9756,11 @@ struct browser_window : scene::Node {
         m.button_size, m.button_radius, 15.0f,
         state.downloads_popup_open ? p.button_hover_bg : 0u, p.button_hover_bg,
         (state.downloads_popup_open || any_dl_active) ? p.accent : p.icon_dim,
-        true, true);
+        show_dl_btn, show_dl_btn);
 
-    right_x -= m.button_size + btn_gap;
+    const bool show_ext_btn = state.engine_has_extensions;
+    if (show_ext_btn)
+      right_x -= m.button_size + btn_gap;
     const float ext_puzzle_x = right_x;
     const bool ext_active =
         state.ext_menu_open || !state.active_ext_popup_uuid.empty();
@@ -9703,8 +9768,8 @@ struct browser_window : scene::Node {
         sink, toggle_ext_menu{}, right_x, btn_y, m.button_size, m.button_size,
         m.button_radius, 15.0f, ext_active ? p.button_hover_bg : 0u,
         p.button_hover_bg,
-        (ext_active || !state.extensions.empty()) ? p.accent : p.icon_dim, true,
-        true);
+        (ext_active || !state.extensions.empty()) ? p.accent : p.icon_dim,
+        show_ext_btn, show_ext_btn);
 
     // Pinned enabled Firefox extension toolbar action buttons (up to 6).
     std::vector<const extension_entry *> visible_exts;

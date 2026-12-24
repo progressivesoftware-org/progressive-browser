@@ -34,7 +34,7 @@ runs:
           libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
           libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libudev-dev \
           libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libpulse-dev \
-          fonts-dejavu-core fonts-liberation
+          libssl-dev pkg-config fonts-dejavu-core fonts-liberation
 
     - name: Restore cached CMake and gn
       uses: actions/cache@v4

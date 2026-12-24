@@ -314,6 +314,13 @@ struct browser_state {
   bool ephemeral_mode = false;
   std::string profile_dir;
   bool engine_persistent = false;
+  bool engine_has_js = true;
+  bool engine_has_extensions = true;
+  bool engine_has_tls = true;
+  bool is_android = false;
+  std::string engine_id = "stub";
+  std::string js_engine_name = "None";
+  std::string tls_backend_name = "None";
   std::string last_saved_status = "Unsaved";
   bool vault_present = false;
   bool vault_unlocked = false;

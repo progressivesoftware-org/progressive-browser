@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// android_runtime.cc: Android platform bridge for Progressive Browser.
+// Adapted from the j4niwzis/mux Android runtime design:
+// - maps SDL internal/cache paths to HOME and XDG_*_HOME so pb.storage works
+//   transparently on Android;
+// - delegates OpenSSL TLS server certificate verification to Android's system
+//   X509TrustManagerExtensions via JNI on a standard pthread stack.
+#include "android_runtime.h"
+
+#include <SDL3/SDL.h>
+#include <jni.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <future>
+#include <mutex>
+#include <vector>
+
+namespace {
+
+struct jni_frame {
+  JNIEnv *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+  bool ready = env && env->PushLocalFrame(64) == JNI_OK;
+  ~jni_frame() {
+    if (env && env->ExceptionCheck()) {
+      env->ExceptionDescribe();
+      env->ExceptionClear();
+    }
+    if (ready)
+      env->PopLocalFrame(nullptr);
+  }
+};
+
+bool verify_android_chain(const unsigned char *const *certificates,
+                          const size_t *sizes, size_t count, const char *host,
+                          char *why, size_t capacity) {
+  const auto fail = [&](const char *text) {
+    if (why && capacity) {
+      std::strncpy(why, text ? text : "not trusted", capacity - 1);
+      why[capacity - 1] = '\0';
+    }
+    return false;
+  };
+
+  jni_frame jni;
+  if (!jni.ready || count == 0 || !certificates || !sizes || !host)
+    return fail("Android JNI unavailable for TLS verification");
+  JNIEnv *env = jni.env;
+
+  static jobject extensions = nullptr;
+  static std::mutex init_mu;
+  {
+    const std::lock_guard<std::mutex> lock(init_mu);
+    if (!extensions) {
+      auto factory_cls = env->FindClass("javax/net/ssl/TrustManagerFactory");
+      if (!factory_cls || env->ExceptionCheck())
+        return fail("TrustManagerFactory class not found");
+      auto alg = env->CallStaticObjectMethod(
+          factory_cls,
+          env->GetStaticMethodID(factory_cls, "getDefaultAlgorithm",
+                                 "()Ljava/lang/String;"));
+      auto factory = env->CallStaticObjectMethod(
+          factory_cls,
+          env->GetStaticMethodID(
+              factory_cls, "getInstance",
+              "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;"),
+          alg);
+      if (!factory || env->ExceptionCheck())
+        return fail("no trust manager factory");
+      env->CallVoidMethod(
+          factory,
+          env->GetMethodID(factory_cls, "init", "(Ljava/security/KeyStore;)V"),
+          nullptr);
+      if (env->ExceptionCheck())
+        return fail("trust manager factory init failed");
+      auto managers = static_cast<jobjectArray>(env->CallObjectMethod(
+          factory,
+          env->GetMethodID(factory_cls, "getTrustManagers",
+                           "()[Ljavax/net/ssl/TrustManager;")));
+      if (!managers || env->ExceptionCheck())
+        return fail("no trust managers");
+      auto trust_cls = env->FindClass("javax/net/ssl/X509TrustManager");
+      jobject manager = nullptr;
+      const jsize len = env->GetArrayLength(managers);
+      for (jsize i = 0; !manager && i < len; ++i) {
+        jobject one = env->GetObjectArrayElement(managers, i);
+        if (one && env->IsInstanceOf(one, trust_cls))
+          manager = one;
+      }
+      if (!manager)
+        return fail("no X.509 trust manager");
+      auto ext_cls = env->FindClass("android/net/http/X509TrustManagerExtensions");
+      auto made = env->NewObject(
+          ext_cls,
+          env->GetMethodID(ext_cls, "<init>",
+                           "(Ljavax/net/ssl/X509TrustManager;)V"),
+          manager);
+      if (!made || env->ExceptionCheck())
+        return fail("no X509TrustManagerExtensions");
+      extensions = env->NewGlobalRef(made);
+    }
+  }
+
+  auto cf_cls = env->FindClass("java/security/cert/CertificateFactory");
+  auto cf = env->CallStaticObjectMethod(
+      cf_cls,
+      env->GetStaticMethodID(
+          cf_cls, "getInstance",
+          "(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;"),
+      env->NewStringUTF("X.509"));
+  if (!cf || env->ExceptionCheck())
+    return fail("no X.509 certificate factory");
+
+  auto stream_cls = env->FindClass("java/io/ByteArrayInputStream");
+  auto x509_cls = env->FindClass("java/security/cert/X509Certificate");
+  auto stream_ctor = env->GetMethodID(stream_cls, "<init>", "([B)V");
+  auto gen_cert = env->GetMethodID(
+      cf_cls, "generateCertificate",
+      "(Ljava/io/InputStream;)Ljava/security/cert/Certificate;");
+  auto chain = env->NewObjectArray(static_cast<jsize>(count), x509_cls, nullptr);
+  if (!chain || env->ExceptionCheck())
+    return fail("certificate array allocation failed");
+
+  for (size_t i = 0; i < count; ++i) {
+    std::vector<jbyte> bytes(sizes[i]);
+    for (size_t b = 0; b < sizes[i]; ++b)
+      bytes[b] = static_cast<jbyte>(certificates[i][b]);
+    auto arr = env->NewByteArray(static_cast<jsize>(bytes.size()));
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(bytes.size()),
+                            bytes.data());
+    auto stream = env->NewObject(stream_cls, stream_ctor, arr);
+    auto cert = env->CallObjectMethod(cf, gen_cert, stream);
+    if (!cert || env->ExceptionCheck())
+      return fail("certificate could not be parsed by Android");
+    env->SetObjectArrayElement(chain, static_cast<jsize>(i), cert);
+    env->DeleteLocalRef(cert);
+    env->DeleteLocalRef(stream);
+    env->DeleteLocalRef(arr);
+  }
+
+  auto ext_cls = env->GetObjectClass(extensions);
+  env->CallObjectMethod(
+      extensions,
+      env->GetMethodID(
+          ext_cls, "checkServerTrusted",
+          "([Ljava/security/cert/X509Certificate;Ljava/lang/String;"
+          "Ljava/lang/String;)Ljava/util/List;"),
+      chain, env->NewStringUTF("GENERIC"), env->NewStringUTF(host));
+  if (env->ExceptionCheck()) {
+    jthrowable thrown = env->ExceptionOccurred();
+    env->ExceptionClear();
+    auto msg = static_cast<jstring>(env->CallObjectMethod(
+        thrown, env->GetMethodID(env->FindClass("java/lang/Throwable"),
+                                 "getMessage", "()Ljava/lang/String;")));
+    if (env->ExceptionCheck())
+      env->ExceptionClear();
+    if (msg) {
+      const char *text = env->GetStringUTFChars(msg, nullptr);
+      const bool res = fail(text ? text : "not trusted");
+      if (text)
+        env->ReleaseStringUTFChars(msg, text);
+      return res;
+    }
+    return fail("not trusted");
+  }
+  return true;
+}
+
+} // namespace
+
+extern "C" int pb_android_initialize(void) {
+  jni_frame jni;
+  if (!jni.ready)
+    return 0;
+  const char *files = SDL_GetAndroidInternalStoragePath();
+  const char *cache = SDL_GetAndroidCachePath();
+  if (!files || !cache)
+    return 0;
+  std::error_code ec;
+  const std::filesystem::path root(files);
+  const auto config = root / "config";
+  const auto state = root / "state";
+  std::filesystem::create_directories(config, ec);
+  std::filesystem::create_directories(state, ec);
+  std::filesystem::create_directories(cache, ec);
+  if (setenv("HOME", files, 1) != 0 ||
+      setenv("XDG_CONFIG_HOME", config.c_str(), 1) != 0 ||
+      setenv("XDG_STATE_HOME", state.c_str(), 1) != 0 ||
+      setenv("XDG_CACHE_HOME", cache, 1) != 0)
+    return 0;
+  return 1;
+}
+
+extern "C" int pb_android_trusts(const unsigned char *const *certificates,
+                                 const size_t *sizes, size_t count,
+                                 const char *host, char *why,
+                                 size_t capacity) {
+  return std::async(std::launch::async, [=] {
+           return verify_android_chain(certificates, sizes, count, host, why,
+                                       capacity);
+         }).get()
+             ? 1
+             : 0;
+}
