@@ -26,6 +26,7 @@ use_errorprone_java_compiler = false
 disable_android_lint = true
 enable_android_secondary_abi = false
 tiered_dex_assembly = false
+pb_android_native_only = true
 enable_chrome_android_internal = false
 enable_arcore = false
 enable_cardboard = false

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Support native-only Android //content/ builds (pb_android_native_only = true)
+# under `gn gen --root-target="//pb_content" --root-pattern="//pb_content:*"`.
+#
+# Chromium's write_build_config() template appends dependency `.params.json`
+# paths to `inputs` without adding those targets to `deps`, relying on every
+# Java/test BUILD.gn in the repo being parsed so `write_file()` emits them.
+# When GN prunes unreachable Java/JUnit/Chrome targets via `--root-pattern`,
+# unreachable `*__build_config_crbug_908819` targets in loaded BUILD.gn files
+# fail GN's generated-input check for those unparsed `.params.json` files.
+# When `pb_android_native_only = true`, keep `_params_file` + `outputs` intact
+# while dropping cross-target `.params.json` inputs from write_build_config().
+
+--- a/build/config/android/internal_rules.gni
++++ b/build/config/android/internal_rules.gni
+@@ -21,6 +21,12 @@ if (current_toolchain == default_toolchain) {
+ }
+ assert(is_android)
+ 
++declare_args() {
++  # Set true for native-only Android C++ embeds (e.g. libpb_content.so) built
++  # with `gn gen --root-pattern` where unreachable Java/JUnit BUILD.gn files are pruned.
++  pb_android_native_only = false
++}
++
+ default_android_sdk_dep = "//third_party/android_sdk:android_sdk_java"
+ _kotlin_stdlib_dep = "//third_party/android_deps:kotlin_stdlib_java"
+ _jacoco_dep = "//third_party/jacoco:jacocoagent_java"
+@@ -629,7 +635,12 @@ template("write_build_config") {
+       forward_variables_from(invoker, [ "testonly" ])
+       script = "//build/android/gyp/write_build_config.py"
+       depfile = "$target_gen_dir/$target_name.d"
+-      inputs = _inputs
++      if (pb_android_native_only) {
++        inputs = [ _params_file ]
++        not_needed([ "_inputs" ])
++      } else {
++        inputs = _inputs
++      }
+       outputs = _outputs
+ 
+       args = [
