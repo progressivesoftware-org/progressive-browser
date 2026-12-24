@@ -121,9 +121,16 @@ jobs:
         if: ${{ inputs.target == 'android-content' && steps.android-ndk-cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends cmake libc++-23-dev libc++abi-23-dev
+          sudo apt-get install -y --no-install-recommends libc++-23-dev libc++abi-23-dev
           sudo mkdir -p /lib/share/libc++
           sudo ln -sfn /usr/lib/llvm-23/share/libc++/v1 /lib/share/libc++/v1
+          cmake_ver=4.4.4
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors \
+            "https://github.com/Kitware/CMake/releases/download/v${cmake_ver}/cmake-${cmake_ver}-linux-x86_64.tar.gz" \
+            -o /tmp/cmake.tar.gz
+          sudo tar xzf /tmp/cmake.tar.gz -C /opt
+          rm -f /tmp/cmake.tar.gz
+          export PATH="/opt/cmake-${cmake_ver}-linux-x86_64/bin:/usr/lib/llvm-23/bin:${PATH}"
           python3 tools/android_manifest.py --abi arm64-v8a --api 28 --chromium-ndk --out android-toolchain.json
           cmake -S ndk-tool -B ndk-tool/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=clang++-23 \
