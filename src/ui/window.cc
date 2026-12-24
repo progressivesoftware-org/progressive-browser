@@ -794,6 +794,12 @@ struct dialog_surface : scene::Node {
   void forEachChild(auto &&) {}
 };
 
+// Scene box that renders both scene::Node::background and scene::Node::border
+// (nodes::Box<> draws only its fill colour and skips Node::border).
+struct bordered_box : scene::Node {
+  void forEachChild(auto &&) {}
+};
+
 // Authentic Firefox in-content control contrast helpers (dark & light themes).
 [[nodiscard]] constexpr colour ff_ctrl_border(bool dark) noexcept {
   return dark ? 0xFF8F8F9Du : 0xFF73737Fu;
@@ -1537,7 +1543,7 @@ struct ff_category_item : scene::Node {
 };
 
 struct ff_checkbox_row : scene::Node {
-  nodes::Box<> fBox{0u};
+  bordered_box fBox{};
   nodes::Icon fCheck{icons::checkmark(), 0u};
   nodes::Text fLabel{"", 13.5f, 0u, false};
   nodes::Text fDesc{"", 12.0f, 0u, false};
@@ -1574,7 +1580,6 @@ struct ff_checkbox_row : scene::Node {
                  .background = 0u,
                  .hoverBackground = p.button_hover_bg,
                  .visible = true});
-    fBox.setColour(checked ? p.accent : ff_input_bg(dark_scheme));
     fBox.apply({.anchor = scene::anchor::kTopLeft,
                 .x = 4.0f,
                 .y = 6.0f,
@@ -1582,6 +1587,7 @@ struct ff_checkbox_row : scene::Node {
                 .height = 16.0f,
                 .relativeSize = scene::axes::kNone,
                 .cornerRadius = 3.0f,
+                .background = checked ? p.accent : ff_input_bg(dark_scheme),
                 .border = checked
                               ? std::optional<scene::Border>{}
                               : std::optional<scene::Border>{
@@ -1629,7 +1635,7 @@ struct ff_checkbox_row : scene::Node {
 };
 
 struct ff_radio_row : scene::Node {
-  nodes::Box<> fOuter{0u};
+  bordered_box fOuter{};
   nodes::Box<> fInner{0u};
   nodes::Text fLabel{"", 13.5f, 0u, false};
   nodes::Text fDesc{"", 12.0f, 0u, false};
@@ -1666,7 +1672,6 @@ struct ff_radio_row : scene::Node {
                  .background = 0u,
                  .hoverBackground = p.button_hover_bg,
                  .visible = true});
-    fOuter.setColour(selected ? p.accent : ff_input_bg(dark_scheme));
     fOuter.apply({.anchor = scene::anchor::kTopLeft,
                   .x = 4.0f,
                   .y = 6.0f,
@@ -1674,6 +1679,7 @@ struct ff_radio_row : scene::Node {
                   .height = 16.0f,
                   .relativeSize = scene::axes::kNone,
                   .cornerRadius = 8.0f,
+                  .background = selected ? p.accent : ff_input_bg(dark_scheme),
                   .border = selected
                                 ? std::optional<scene::Border>{}
                                 : std::optional<scene::Border>{
@@ -1783,7 +1789,7 @@ struct ff_dropdown_btn : scene::Node {
 
 // Authentic Firefox Enhanced Tracking Protection stacked radio card.
 struct ff_etp_card : scene::Node {
-  nodes::Box<> fOuter{0u};
+  bordered_box fOuter{};
   nodes::Box<> fInner{0u};
   nodes::Text fTitle{"", 14.0f, 0u, true};
   nodes::Text fDesc{"", 12.5f, 0u, false};
@@ -1824,7 +1830,6 @@ struct ff_etp_card : scene::Node {
              .colour = selected ? p.accent : p.viewport_card_border,
              .width = selected ? 2.0f : 1.0f},
          .visible = true});
-    fOuter.setColour(selected ? p.accent : ff_input_bg(dark_scheme));
     fOuter.apply({.anchor = scene::anchor::kTopLeft,
                   .x = 14.0f,
                   .y = 14.0f,
@@ -1832,6 +1837,7 @@ struct ff_etp_card : scene::Node {
                   .height = 16.0f,
                   .relativeSize = scene::axes::kNone,
                   .cornerRadius = 8.0f,
+                  .background = selected ? p.accent : ff_input_bg(dark_scheme),
                   .border = selected
                                 ? std::optional<scene::Border>{}
                                 : std::optional<scene::Border>{
@@ -2632,7 +2638,7 @@ struct about_scroll_body : scene::Node {
   // ---- about:newtab (Firefox Home) ----
   nodes::Text fNewtabTitle{"Progressive Browser", 30.0f, 0u, true};
   nodes::Text fNewtabSub{"", 13.0f, 0u, false};
-  nodes::Box<> fNewtabSearchBox{0u};
+  bordered_box fNewtabSearchBox{};
   nodes::Icon fNewtabSearchIcon{icons::search_glass(), 0u};
   std::shared_ptr<text_sink> fNewtabSink = std::make_shared<text_sink>();
   widgets::TextArea<url_submit> fNewtabSearchInput{
@@ -2700,7 +2706,7 @@ struct about_scroll_body : scene::Node {
   nodes::Text fGenFilesTitle{"Files and Applications", 16.0f, 0u, true};
   nodes::Text fDownloadsSub{"Downloads", 13.5f, 0u, true};
   ff_radio_row fRadDlSaveTo{};
-  nodes::Box<> fDownloadsInputBox{0u};
+  bordered_box fDownloadsInputBox{};
   std::shared_ptr<text_sink> fDownloadsSink = std::make_shared<text_sink>();
   widgets::TextArea<downloads_dir_submit> fDownloadsDirInput{
       widgets::Theme{}, "~/Downloads (press Enter)",
@@ -2732,7 +2738,7 @@ struct about_scroll_body : scene::Node {
   // ---- HOME section ----
   nodes::Text fHomeWindowsTitle{"New Windows and Tabs", 16.0f, 0u, true};
   nodes::Text fHomepageLbl{"Homepage and new windows", 13.0f, 0u, false};
-  nodes::Box<> fHomepageInputBox{0u};
+  bordered_box fHomepageInputBox{};
   std::shared_ptr<text_sink> fHomepageSink = std::make_shared<text_sink>();
   widgets::TextArea<homepage_submit> fHomepageInput{
       widgets::Theme{}, "about:newtab or custom URL (press Enter)",
@@ -2817,7 +2823,7 @@ struct about_scroll_body : scene::Node {
 
   nodes::Text fPrivDohTitle{"DNS over HTTPS", 16.0f, 0u, true};
   nodes::Text fPrivDohSub{"Domain Name System (DNS) over HTTPS sends your request for a domain name through an encrypted connection.", 12.5f, 0u, false};
-  nodes::Box<> fDohStatusCard{0u};
+  bordered_box fDohStatusCard{};
   nodes::Text fDohStatusText{"", 12.5f, 0u, true};
   ff_radio_row fRadDohDefault{};
   ff_radio_row fRadDohIncreased{};
@@ -2832,7 +2838,7 @@ struct about_scroll_body : scene::Node {
   std::array<container_manage_card, 4> fContainerCards{};
 
   // ---- about:config section (48 live preferences) ----
-  nodes::Box<> fConfigSearchBox{0u};
+  bordered_box fConfigSearchBox{};
   nodes::Icon fConfigSearchIcon{icons::search_glass(), 0u};
   widgets::TextArea<noop_submit> fConfigSearchInput{
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
@@ -3189,7 +3195,6 @@ struct about_scroll_body : scene::Node {
         const float sb_x = (width - sb_w) * 0.5f;
         const float sb_y = cy + sy;
         const float sb_cy = sb_y + sb_h * 0.5f;
-        fNewtabSearchBox.setColour(p.urlbar_bg);
         fNewtabSearchBox.apply(
             {.anchor = scene::anchor::kTopLeft,
              .x = sb_x,
@@ -3198,7 +3203,9 @@ struct about_scroll_body : scene::Node {
              .height = sb_h,
              .relativeSize = scene::axes::kNone,
              .cornerRadius = std::max(m.urlbar_radius, 8.0f),
-             .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
+             .background = ff_input_bg(dark),
+             .border = scene::Border{.colour = ff_input_border(dark),
+                                     .width = 1.0f},
              .shadow = scene::Shadow{.colour = 0x26000000u, .offsetY = 3.0f},
              .visible = true});
         fNewtabSearchIcon.setColour(p.icon_dim);
@@ -3775,7 +3782,6 @@ struct about_scroll_body : scene::Node {
       }
       const float dl_x = body_x + 136.0f;
       const float dl_w = std::max(140.0f, body_w - 136.0f);
-      fDownloadsInputBox.setColour(ff_input_bg(dark));
       fDownloadsInputBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = dl_x,
@@ -3784,6 +3790,7 @@ struct about_scroll_body : scene::Node {
            .height = 30.0f,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
+           .background = ff_input_bg(dark),
            .border = scene::Border{.colour = ff_input_border(dark),
                                    .width = 1.0f},
            .visible = true});
@@ -3899,7 +3906,6 @@ struct about_scroll_body : scene::Node {
       }
       const float hp_x = body_x + 210.0f;
       const float hp_w = std::max(180.0f, body_w - 210.0f);
-      fHomepageInputBox.setColour(ff_input_bg(dark));
       fHomepageInputBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = hp_x,
@@ -3908,6 +3914,7 @@ struct about_scroll_body : scene::Node {
            .height = 30.0f,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
+           .background = ff_input_bg(dark),
            .border = scene::Border{.colour = ff_input_border(dark),
                                    .width = 1.0f},
            .visible = true});
@@ -4345,7 +4352,6 @@ struct about_scroll_body : scene::Node {
                         "  (" +
                         std::string(doh_provider_name(state.prefs.doh_provider)) +
                         ")"));
-      fDohStatusCard.setColour(p.viewport_card_bg);
       fDohStatusCard.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = body_x,
@@ -4354,6 +4360,7 @@ struct about_scroll_body : scene::Node {
            .height = 36.0f,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 6.0f,
+           .background = p.viewport_card_bg,
            .border = scene::Border{.colour = p.viewport_card_border,
                                    .width = 1.0f},
            .visible = true});
@@ -4440,7 +4447,7 @@ struct about_scroll_body : scene::Node {
     // ---- 8. about:config (Searchable 48 real preferences) ----
     if (is_config) {
       fSubheading.setText(
-          "All 48 typed Progressive Browser preferences — live-applied to UI & Chromium and saved atomically to prefs.json.");
+          "48 typed Progressive Browser preferences — live-applied to UI & Chromium and saved to prefs.json.");
       fSubheading.setColour(p.text_muted);
       fSubheading.apply({.anchor = scene::anchor::kTopLeft,
                          .x = body_x,
@@ -4452,7 +4459,6 @@ struct about_scroll_body : scene::Node {
       const float sb_h = 34.0f;
       const float sb_y = cy + sy;
       const float sb_cy = sb_y + sb_h * 0.5f;
-      fConfigSearchBox.setColour(ff_input_bg(dark));
       fConfigSearchBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = body_x,
@@ -4461,6 +4467,7 @@ struct about_scroll_body : scene::Node {
            .height = sb_h,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
+           .background = ff_input_bg(dark),
            .border = scene::Border{.colour = ff_input_border(dark),
                                    .width = 1.0f},
            .visible = true});
@@ -4789,40 +4796,40 @@ struct ff_subdialog_body : scene::Node {
   ff_radio_row fConnManual{};
 
   nodes::Text fHttpLbl{"HTTP Proxy", 12.5f, 0u, false};
-  nodes::Box<> fHttpHostBox{0u};
+  bordered_box fHttpHostBox{};
   widgets::TextArea<noop_submit> fHttpHostInput{widgets::Theme{}, "127.0.0.1", noop_submit{}};
   nodes::Text fHttpPortLbl{"Port", 12.5f, 0u, false};
-  nodes::Box<> fHttpPortBox{0u};
+  bordered_box fHttpPortBox{};
   widgets::TextArea<noop_submit> fHttpPortInput{widgets::Theme{}, "8080", noop_submit{}};
 
   ff_checkbox_row fHttpsShareOpt{};
 
   nodes::Text fHttpsLbl{"HTTPS Proxy", 12.5f, 0u, false};
-  nodes::Box<> fHttpsHostBox{0u};
+  bordered_box fHttpsHostBox{};
   widgets::TextArea<noop_submit> fHttpsHostInput{widgets::Theme{}, "127.0.0.1", noop_submit{}};
   nodes::Text fHttpsPortLbl{"Port", 12.5f, 0u, false};
-  nodes::Box<> fHttpsPortBox{0u};
+  bordered_box fHttpsPortBox{};
   widgets::TextArea<noop_submit> fHttpsPortInput{widgets::Theme{}, "8080", noop_submit{}};
 
   nodes::Text fSocksLbl{"SOCKS Host", 12.5f, 0u, false};
-  nodes::Box<> fSocksHostBox{0u};
+  bordered_box fSocksHostBox{};
   widgets::TextArea<noop_submit> fSocksHostInput{widgets::Theme{}, "127.0.0.1", noop_submit{}};
   nodes::Text fSocksPortLbl{"Port", 12.5f, 0u, false};
-  nodes::Box<> fSocksPortBox{0u};
+  bordered_box fSocksPortBox{};
   widgets::TextArea<noop_submit> fSocksPortInput{widgets::Theme{}, "9050", noop_submit{}};
 
   ff_radio_row fSocksV4Rad{};
   ff_radio_row fSocksV5Rad{};
 
   ff_radio_row fConnPac{};
-  nodes::Box<> fPacBox{0u};
+  bordered_box fPacBox{};
   widgets::TextArea<noop_submit> fPacInput{
       widgets::Theme{}, "https://example.org/proxy.pac", noop_submit{}};
   callback_pill_button fPacReloadBtn{};
 
   nodes::Box<> fConnDiv{0u};
   nodes::Text fNoProxyLbl{"No proxy for", 13.0f, 0u, true};
-  nodes::Box<> fNoProxyBox{0u};
+  bordered_box fNoProxyBox{};
   widgets::TextArea<noop_submit> fNoProxyInput{
       widgets::Theme{}, ".mozilla.org, .net.nz, 192.168.1.0/24", noop_submit{}};
   nodes::Text fNoProxyEx1{"Example: .mozilla.org, .net.nz, 192.168.1.0/24", 11.5f, 0u, false};
@@ -4852,12 +4859,12 @@ struct ff_subdialog_body : scene::Node {
   nodes::Text fLangDesc{"Choose languages for displaying web pages, in order of preference.", 12.5f, 0u, false};
   std::array<ff_radio_row, 6> fLangPresetRads{};
   nodes::Text fLangCustomLbl{"Custom Accept-Language header:", 12.5f, 0u, true};
-  nodes::Box<> fLangCustomBox{0u};
+  bordered_box fLangCustomBox{};
   widgets::TextArea<noop_submit> fLangCustomInput{
       widgets::Theme{}, "en-US,en", noop_submit{}};
 
   // ---- Clear Data SubDialog ----
-  nodes::Text fClearDesc{"Clearing cookies and site data may sign you out of websites and remove offline web content.", 12.5f, 0u, false};
+  nodes::Text fClearDesc{"Clearing cookies and site data may sign you out of websites.", 12.5f, 0u, false};
   ff_checkbox_row fClearCookiesOpt{};
   ff_checkbox_row fClearCacheOpt{};
   ff_checkbox_row fClearHistoryOpt{};
@@ -5091,20 +5098,21 @@ struct ff_subdialog_body : scene::Node {
     const float bw = std::max(200.0f, width - pad * 2.0f - 8.0f);
     float cy = 14.0f;
 
-    const auto place_input = [&](nodes::Box<> &box,
+    const auto place_input = [&](bordered_box &box,
                                  widgets::TextArea<noop_submit> &inp, float ix,
                                  float iy, float iw, bool enabled = true) {
       const colour bg = enabled ? ff_input_bg(dark)
                                 : (dark ? 0xFF23222Bu : 0xFFF2F2F5u);
-      const colour bd = enabled ? ff_input_border(dark) : p.chrome_separator;
-      box.setColour(bg);
+      const colour bd = enabled ? ff_input_border(dark)
+                                : (dark ? 0xFF42414Du : 0xFFCFCFD8u);
       box.apply({.anchor = scene::anchor::kTopLeft,
                  .x = ix,
                  .y = iy + sy,
                  .width = iw,
-                 .height = 28.0f,
+                 .height = 26.0f,
                  .relativeSize = scene::axes::kNone,
                  .cornerRadius = 4.0f,
+                 .background = bg,
                  .border = scene::Border{.colour = bd, .width = 1.0f},
                  .visible = true});
       widgets::Theme th{};
@@ -5120,7 +5128,7 @@ struct ff_subdialog_body : scene::Node {
       inp.setFontSize(12.5f);
       inp.apply({.anchor = scene::anchor::kTopLeft,
                  .x = ix + 4.0f,
-                 .y = textarea_top_for_center(iy + 14.0f + sy, 12.5f),
+                 .y = textarea_top_for_center(iy + 13.0f + sy, 12.5f),
                  .width = std::max(20.0f, iw - 8.0f),
                  .relativeSize = scene::axes::kNone,
                  .background = 0u,
@@ -5131,30 +5139,31 @@ struct ff_subdialog_body : scene::Node {
 
     // ---- 1. Connection Settings (1:1 Firefox connection.xhtml) ----
     if (dlg == prefs_dialog::connection) {
+      cy = 10.0f;
       fConnHeading.setColour(p.text);
       fConnHeading.apply({.anchor = scene::anchor::kTopLeft,
                           .x = pad,
                           .y = cy + sy,
                           .visible = true});
-      cy += 24.0f;
+      cy += 22.0f;
 
       fConnNoProxy.configure(sink, p, dark, "No proxy", "",
                              state.draft_proxy_mode == 0,
                              set_draft_proxy_mode{0}, pad, cy + sy, bw);
-      cy += 28.0f;
+      cy += 26.0f;
       fConnAutoDetect.configure(
           sink, p, dark, "Auto-detect proxy settings for this network", "",
           state.draft_proxy_mode == 1, set_draft_proxy_mode{1}, pad, cy + sy,
           bw);
-      cy += 28.0f;
+      cy += 26.0f;
       fConnSystem.configure(sink, p, dark, "Use system proxy settings", "",
                             state.draft_proxy_mode == 2,
                             set_draft_proxy_mode{2}, pad, cy + sy, bw);
-      cy += 28.0f;
+      cy += 26.0f;
       fConnManual.configure(sink, p, dark, "Manual proxy configuration", "",
                             state.draft_proxy_mode == 3,
                             set_draft_proxy_mode{3}, pad, cy + sy, bw);
-      cy += 32.0f;
+      cy += 30.0f;
 
       const bool man_on = (state.draft_proxy_mode == 3);
       const bool https_on = man_on && !state.draft_proxy_https_sharing;
@@ -5172,53 +5181,53 @@ struct ff_subdialog_body : scene::Node {
       fHttpLbl.setColour(man_on ? p.text : p.text_muted);
       fHttpLbl.apply({.anchor = scene::anchor::kTopLeft,
                       .x = ix,
-                      .y = cy + 6.0f + sy,
+                      .y = cy + 5.0f + sy,
                       .visible = true});
       place_input(fHttpHostBox, fHttpHostInput, host_x, cy, host_w, man_on);
       fHttpPortLbl.setColour(man_on ? p.text : p.text_muted);
       fHttpPortLbl.apply({.anchor = scene::anchor::kTopLeft,
                           .x = plbl_x,
-                          .y = cy + 6.0f + sy,
+                          .y = cy + 5.0f + sy,
                           .visible = true});
       place_input(fHttpPortBox, fHttpPortInput, port_x, cy, port_w, man_on);
-      cy += 34.0f;
+      cy += 31.0f;
 
       // Also use this proxy for HTTPS
       fHttpsShareOpt.configure(
           sink, p, dark, "Also use this proxy for HTTPS", "",
           state.draft_proxy_https_sharing, toggle_draft_proxy_https_sharing{},
           host_x - 4.0f, cy + sy, bw - (host_x - pad) + 4.0f);
-      cy += 30.0f;
+      cy += 28.0f;
 
       // HTTPS Proxy + Port
       fHttpsLbl.setColour(https_on ? p.text : p.text_muted);
       fHttpsLbl.apply({.anchor = scene::anchor::kTopLeft,
                        .x = ix,
-                       .y = cy + 6.0f + sy,
+                       .y = cy + 5.0f + sy,
                        .visible = true});
       place_input(fHttpsHostBox, fHttpsHostInput, host_x, cy, host_w, https_on);
       fHttpsPortLbl.setColour(https_on ? p.text : p.text_muted);
       fHttpsPortLbl.apply({.anchor = scene::anchor::kTopLeft,
                            .x = plbl_x,
-                           .y = cy + 6.0f + sy,
+                           .y = cy + 5.0f + sy,
                            .visible = true});
       place_input(fHttpsPortBox, fHttpsPortInput, port_x, cy, port_w, https_on);
-      cy += 36.0f;
+      cy += 32.0f;
 
       // SOCKS Host + Port
       fSocksLbl.setColour(man_on ? p.text : p.text_muted);
       fSocksLbl.apply({.anchor = scene::anchor::kTopLeft,
                        .x = ix,
-                       .y = cy + 6.0f + sy,
+                       .y = cy + 5.0f + sy,
                        .visible = true});
       place_input(fSocksHostBox, fSocksHostInput, host_x, cy, host_w, man_on);
       fSocksPortLbl.setColour(man_on ? p.text : p.text_muted);
       fSocksPortLbl.apply({.anchor = scene::anchor::kTopLeft,
                            .x = plbl_x,
-                           .y = cy + 6.0f + sy,
+                           .y = cy + 5.0f + sy,
                            .visible = true});
       place_input(fSocksPortBox, fSocksPortInput, port_x, cy, port_w, man_on);
-      cy += 32.0f;
+      cy += 30.0f;
 
       // SOCKS v4 / SOCKS v5
       fSocksV4Rad.configure(sink, p, dark, "SOCKS v4", "",
@@ -5229,13 +5238,13 @@ struct ff_subdialog_body : scene::Node {
                             state.draft_proxy_socks_version != 4,
                             set_draft_proxy_socks_version{5}, host_x + 116.0f,
                             cy + sy, 112.0f);
-      cy += 34.0f;
+      cy += 30.0f;
 
       // Automatic proxy configuration URL + Reload
       fConnPac.configure(sink, p, dark, "Automatic proxy configuration URL", "",
                          state.draft_proxy_mode == 4, set_draft_proxy_mode{4},
                          pad, cy + sy, bw);
-      cy += 30.0f;
+      cy += 28.0f;
       const bool pac_on = (state.draft_proxy_mode == 4);
       const float reload_w = 78.0f;
       const float pac_w = std::max(120.0f, bw - 26.0f - reload_w - 8.0f);
@@ -5251,10 +5260,10 @@ struct ff_subdialog_body : scene::Node {
               sink->ask(build_connection_commit(d_mode, d_share, d_sver, d_auto,
                                                 d_rdns, false));
           },
-          "Reload", 12.0f, ix + pac_w + 8.0f, cy + sy, reload_w, 28.0f, 4.0f,
+          "Reload", 12.0f, ix + pac_w + 8.0f, cy + sy, reload_w, 26.0f, 4.0f,
           ff_btn_bg(dark), ff_btn_hover(dark), pac_on ? p.text : p.text_muted,
           scene::Border{.colour = ff_input_border(dark), .width = 1.0f}, true);
-      cy += 40.0f;
+      cy += 34.0f;
 
       fConnDiv.setColour(p.chrome_separator);
       fConnDiv.apply({.anchor = scene::anchor::kTopLeft,
@@ -5264,7 +5273,7 @@ struct ff_subdialog_body : scene::Node {
                       .height = 1.0f,
                       .relativeSize = scene::axes::kNone,
                       .visible = true});
-      cy += 12.0f;
+      cy += 9.0f;
 
       // No proxy for
       fNoProxyLbl.setColour(p.text);
@@ -5272,34 +5281,34 @@ struct ff_subdialog_body : scene::Node {
                          .x = pad,
                          .y = cy + sy,
                          .visible = true});
-      cy += 20.0f;
+      cy += 19.0f;
       place_input(fNoProxyBox, fNoProxyInput, pad, cy, bw, true);
-      cy += 34.0f;
+      cy += 30.0f;
       fNoProxyEx1.setColour(p.text_muted);
       fNoProxyEx1.apply({.anchor = scene::anchor::kTopLeft,
                          .x = pad,
                          .y = cy + sy,
                          .maxWidth = bw,
                          .visible = true});
-      cy += 17.0f;
+      cy += 16.0f;
       fNoProxyEx2.setColour(p.text_muted);
       fNoProxyEx2.apply({.anchor = scene::anchor::kTopLeft,
                          .x = pad,
                          .y = cy + sy,
                          .maxWidth = bw,
                          .visible = true});
-      cy += 24.0f;
+      cy += 21.0f;
 
       fAutologinOpt.configure(
           sink, p, dark, "Do not prompt for authentication if password is saved",
           "", state.draft_proxy_autologin, toggle_draft_proxy_autologin{}, pad,
           cy + sy, bw);
-      cy += 30.0f;
+      cy += 28.0f;
       fSocksDnsOpt.configure(
           sink, p, dark, "Proxy DNS when using SOCKS v5", "",
           state.draft_proxy_socks_remote_dns,
           toggle_draft_proxy_socks_remote_dns{}, pad, cy + sy, bw);
-      cy += 38.0f;
+      cy += 34.0f;
     }
 
     // ---- 2. Fonts SubDialog (1:1 Firefox fonts.xhtml) ----
@@ -5467,8 +5476,8 @@ struct ff_subdialog_body : scene::Node {
       const bool is_autoplay = (dlg == prefs_dialog::perm_autoplay);
       fPermDesc.setText(
           is_autoplay
-              ? "Default setting for all websites with automatic media playback (live Chromium policy):"
-              : "Default policy for websites requesting access to this device or API (live Chromium policy):");
+              ? "Default policy for automatic media playback (live Chromium setting):"
+              : "Choose default policy for websites requesting access (live Chromium setting):");
       fPermDesc.setColour(p.text_dim);
       fPermDesc.apply({.anchor = scene::anchor::kTopLeft,
                        .x = pad,
@@ -5631,61 +5640,61 @@ struct ff_prefs_subdialog : scene::Node {
     case prefs_dialog::connection:
       title = "Connection Settings";
       primary_lbl = "OK";
-      desired_w = 600.0f;
-      desired_h = 668.0f;
+      desired_w = 608.0f;
+      desired_h = 640.0f;
       break;
     case prefs_dialog::fonts:
       title = "Fonts";
       primary_lbl = "OK";
-      desired_w = 520.0f;
-      desired_h = 372.0f;
+      desired_w = 572.0f;
+      desired_h = 374.0f;
       break;
     case prefs_dialog::languages:
       title = "Webpage Language Settings";
       primary_lbl = "OK";
-      desired_w = 500.0f;
+      desired_w = 520.0f;
       desired_h = 418.0f;
       break;
     case prefs_dialog::clear_data:
       title = "Clear Data";
       primary_lbl = "Clear";
-      desired_w = 480.0f;
+      desired_w = 528.0f;
       desired_h = 324.0f;
       break;
     case prefs_dialog::perm_location:
       title = "Settings — Location Permissions";
       primary_lbl = "Save Changes";
-      desired_w = 480.0f;
+      desired_w = 520.0f;
       desired_h = 316.0f;
       break;
     case prefs_dialog::perm_camera:
       title = "Settings — Camera Permissions";
       primary_lbl = "Save Changes";
-      desired_w = 480.0f;
+      desired_w = 520.0f;
       desired_h = 316.0f;
       break;
     case prefs_dialog::perm_microphone:
       title = "Settings — Microphone Permissions";
       primary_lbl = "Save Changes";
-      desired_w = 480.0f;
+      desired_w = 520.0f;
       desired_h = 316.0f;
       break;
     case prefs_dialog::perm_notifications:
       title = "Settings — Notification Permissions";
       primary_lbl = "Save Changes";
-      desired_w = 480.0f;
+      desired_w = 520.0f;
       desired_h = 316.0f;
       break;
     case prefs_dialog::perm_autoplay:
       title = "Settings — Autoplay";
       primary_lbl = "Save Changes";
-      desired_w = 480.0f;
+      desired_w = 520.0f;
       desired_h = 316.0f;
       break;
     case prefs_dialog::perm_clipboard:
       title = "Settings — Clipboard Permissions";
       primary_lbl = "Save Changes";
-      desired_w = 480.0f;
+      desired_w = 520.0f;
       desired_h = 316.0f;
       break;
     default:
@@ -5818,7 +5827,7 @@ struct about_page_node : scene::Node {
   about_nav_rail fNavRail{};
   nodes::Box<> fNavSep{0u};
   nodes::Box<> fStickyBar{0u};
-  nodes::Box<> fFindBox{0u};
+  bordered_box fFindBox{};
   nodes::Icon fFindIcon{icons::search_glass(), 0u};
   widgets::TextArea<noop_submit> fFindInput{
       widgets::Theme{}, "Find in Settings", noop_submit{}};
@@ -5892,7 +5901,6 @@ struct about_page_node : scene::Node {
       const float fb_x = nav_w + 32.0f + col_w - fb_w;
       const float fb_y = 16.0f;
       const float fb_h = 32.0f;
-      fFindBox.setColour(ff_input_bg(dark));
       fFindBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = fb_x,
@@ -5901,6 +5909,7 @@ struct about_page_node : scene::Node {
            .height = fb_h,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
+           .background = ff_input_bg(dark),
            .border = scene::Border{.colour = ff_input_border(dark),
                                    .width = 1.0f},
            .visible = true});
