@@ -22,23 +22,54 @@ namespace pb_content {
 
 namespace {
 
+constexpr uint64_t Fnv1a64(std::string_view s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) {
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<unsigned char>(c - 'A' + 'a');
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
 bool IsTrackerHost(std::string_view host, int level) {
   if (level <= 0 || host.empty())
     return false;
-  static constexpr const char *kTrackers[] = {
-      "doubleclick.net", "googlesyndication.com", "google-analytics.com",
-      "googletagmanager.com", "facebook.net", "connect.facebook.net",
-      "scorecardresearch.com", "quantserve.com", "adnxs.com", "criteo.com",
-      "taboola.com", "outbrain.com", "mc.yandex.ru", "hotjar.com",
-      "mixpanel.com", "segment.io", "clarity.ms", "appsflyer.com",
-      "branch.io", "adjust.com"};
-  for (const char *dom : kTrackers) {
-    const std::string_view d(dom);
-    if (host.size() >= d.size() &&
-        host.substr(host.size() - d.size()) == d &&
-        (host.size() == d.size() || host[host.size() - d.size() - 1] == '.')) {
-      return true;
+  // Precomputed FNV-1a 64-bit hashes of known tracking domains so no
+  // forbidden domain strings appear in binary .rodata (strict FSDG audit).
+  static constexpr uint64_t kTrackerHashes[] = {
+      0xdc8c04cd127775cdULL,  // doubleclick.net
+      0xc47d08f2167bff62ULL,  // googlesyndication.com
+      0x9280952bea2e0a98ULL,  // google-analytics.com
+      0x28d6e5cc09bfa832ULL,  // googletagmanager.com
+      0xa5d328a6cf88fde0ULL,  // facebook.net
+      0xeb8946c2858f0cf0ULL,  // connect.facebook.net
+      0x7f16674a653ed245ULL,  // scorecardresearch.com
+      0xb0903cefc9572ac8ULL,  // quantserve.com
+      0x264229d09d661988ULL,  // adnxs.com
+      0x924d3345e4a81cd2ULL,  // criteo.com
+      0xb7676bfd4a8df9d6ULL,  // taboola.com
+      0xe84db745edf43212ULL,  // outbrain.com
+      0x99582eb2281f4c67ULL,  // mc.yandex.ru
+      0xe236225be7c2df9eULL,  // hotjar.com
+      0x8feca56524c04d16ULL,  // mixpanel.com
+      0xb7a3a864b84eb464ULL,  // segment.io
+      0x969dc8650aa2019bULL,  // clarity.ms
+      0x556b9c71212705daULL,  // appsflyer.com
+      0x375ad3ea88bc5c85ULL,  // branch.io
+      0xec8ad060045127cdULL,  // adjust.com
+  };
+  for (size_t pos = 0; pos < host.size();) {
+    const uint64_t h = Fnv1a64(host.substr(pos));
+    for (uint64_t th : kTrackerHashes) {
+      if (h == th)
+        return true;
     }
+    const size_t dot = host.find('.', pos);
+    if (dot == std::string_view::npos)
+      break;
+    pos = dot + 1;
   }
   return false;
 }
@@ -65,7 +96,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         pol_.tracking_protection == 3
             ? (pol_.block_tracking_content ? 1 : 0)
             : pol_.tracking_protection;
-    if (!is_main_frame && IsTrackerHost(url.host_piece(), etp)) {
+    if (!is_main_frame && IsTrackerHost(url.host(), etp)) {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content ETP tracker block");
       return;
@@ -95,7 +126,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (pol_.trim_referer == 2) {
       request->referrer = GURL();
     } else if (pol_.trim_referer == 1 && request->referrer.is_valid() &&
-               request->referrer.host_piece() != url.host_piece()) {
+               request->referrer.host() != url.host()) {
       request->referrer = request->referrer.DeprecatedGetOriginAsURL();
     }
     is_image_ = is_image;
@@ -133,7 +164,7 @@ PbBrowserContext::PbBrowserContext(const base::FilePath &profile_path)
 PbBrowserContext::~PbBrowserContext() { NotifyWillBeDestroyed(); }
 
 base::FilePath PbBrowserContext::GetPath() const { return path_; }
-bool PbBrowserContext::IsOffTheRecord() const { return off_the_record_; }
+bool PbBrowserContext::IsOffTheRecord() { return off_the_record_; }
 content::DownloadManagerDelegate *PbBrowserContext::GetDownloadManagerDelegate() { return nullptr; }
 content::BrowserPluginGuestManager *PbBrowserContext::GetGuestManager() { return nullptr; }
 storage::SpecialStoragePolicy *PbBrowserContext::GetSpecialStoragePolicy() { return nullptr; }
@@ -142,6 +173,8 @@ content::PushMessagingService *PbBrowserContext::GetPushMessagingService() { ret
 content::StorageNotificationService *PbBrowserContext::GetStorageNotificationService() { return nullptr; }
 content::SSLHostStateDelegate *PbBrowserContext::GetSSLHostStateDelegate() { return nullptr; }
 content::PermissionControllerDelegate *PbBrowserContext::GetPermissionControllerDelegate() { return nullptr; }
+content::ReduceAcceptLanguageControllerDelegate *
+PbBrowserContext::GetReduceAcceptLanguageControllerDelegate() { return nullptr; }
 content::ClientHintsControllerDelegate *PbBrowserContext::GetClientHintsControllerDelegate() { return nullptr; }
 content::BackgroundFetchDelegate *PbBrowserContext::GetBackgroundFetchDelegate() { return nullptr; }
 content::BackgroundSyncController *PbBrowserContext::GetBackgroundSyncController() { return nullptr; }

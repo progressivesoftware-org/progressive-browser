@@ -41,7 +41,7 @@ class PbBrowserContext final : public content::BrowserContext {
   ~PbBrowserContext() override;
 
   base::FilePath GetPath() const override;
-  bool IsOffTheRecord() const override;
+  bool IsOffTheRecord() override;
   content::DownloadManagerDelegate *GetDownloadManagerDelegate() override;
   content::BrowserPluginGuestManager *GetGuestManager() override;
   storage::SpecialStoragePolicy *GetSpecialStoragePolicy() override;
@@ -50,6 +50,8 @@ class PbBrowserContext final : public content::BrowserContext {
   content::StorageNotificationService *GetStorageNotificationService() override;
   content::SSLHostStateDelegate *GetSSLHostStateDelegate() override;
   content::PermissionControllerDelegate *GetPermissionControllerDelegate() override;
+  content::ReduceAcceptLanguageControllerDelegate *
+  GetReduceAcceptLanguageControllerDelegate() override;
   content::ClientHintsControllerDelegate *GetClientHintsControllerDelegate() override;
   content::BackgroundFetchDelegate *GetBackgroundFetchDelegate() override;
   content::BackgroundSyncController *GetBackgroundSyncController() override;
@@ -126,6 +128,7 @@ class PbContentTab final : public content::WebContentsObserver {
 
  private:
   void OnFrameCaptured(const SkBitmap &bitmap);
+  void OnFrameCaptureFailed();
 
   std::unique_ptr<content::WebContents> web_contents_;
   std::string container_key_;

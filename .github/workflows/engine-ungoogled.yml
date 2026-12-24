@@ -175,9 +175,21 @@ jobs:
             exit 1
           fi
           tail -n 25 "${RUNNER_TEMP}/ninja-dryrun.log"
-          echo "=== Compiler smoke-test (1 C++23 object) ==="
-          ninja -C "${OUT_DIR}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
+          echo "=== Compiler & tool smoke-test ==="
+          ninja -C "${OUT_DIR}" -j4 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
           file "${OUT_DIR}/obj/third_party/abseil-cpp/absl/base/base/cycleclock.o" || true
+          if [ "${target}" = "android-content" ]; then
+            echo "=== Android FOSS aidl + jni_zero(javap/android.jar) smoke-test ==="
+            ninja -C "${OUT_DIR}" -j4 gen/base/build_info_aidl.srcjar base:base_jni
+          fi
+          if [ "${target}" != "linux-cef" ]; then
+            echo "=== Compiling pb_content embedder objects (${target}, ${profile}) ==="
+            ninja -C "${OUT_DIR}" -j4 \
+              obj/pb_content/pb_content/pb_content_main_delegate.o \
+              obj/pb_content/pb_content/pb_content_browser_client.o \
+              obj/pb_content/pb_content/pb_content_capi.o
+            file "${OUT_DIR}/obj/pb_content/pb_content/pb_content_capi.o" || true
+          fi
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
         if: ${{ inputs.mode == 'full-build' }}
@@ -228,9 +240,24 @@ jobs:
           restore-keys: |
             pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
+      - name: Checkout minimal-android-ndk.cpp (android-content only)
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/checkout@v4
+        with:
+          repository: j4niwzis/minimal-android-ndk.cpp
+          ref: 517d2f85f613dc07c71b98bad79e424a46e1a4c3
+          path: ndk-tool
+      - id: android-ndk-cache
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pb-android-arm64-v8a
+          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -241,6 +268,8 @@ jobs:
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 01
         id: chunk
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -295,9 +324,24 @@ jobs:
           restore-keys: |
             pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
+      - name: Checkout minimal-android-ndk.cpp (android-content only)
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/checkout@v4
+        with:
+          repository: j4niwzis/minimal-android-ndk.cpp
+          ref: 517d2f85f613dc07c71b98bad79e424a46e1a4c3
+          path: ndk-tool
+      - id: android-ndk-cache
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pb-android-arm64-v8a
+          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -308,6 +352,8 @@ jobs:
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 02
         id: chunk
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -362,9 +408,24 @@ jobs:
           restore-keys: |
             pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
+      - name: Checkout minimal-android-ndk.cpp (android-content only)
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/checkout@v4
+        with:
+          repository: j4niwzis/minimal-android-ndk.cpp
+          ref: 517d2f85f613dc07c71b98bad79e424a46e1a4c3
+          path: ndk-tool
+      - id: android-ndk-cache
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pb-android-arm64-v8a
+          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -375,6 +436,8 @@ jobs:
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 03
         id: chunk
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -429,9 +492,24 @@ jobs:
           restore-keys: |
             pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
+      - name: Checkout minimal-android-ndk.cpp (android-content only)
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/checkout@v4
+        with:
+          repository: j4niwzis/minimal-android-ndk.cpp
+          ref: 517d2f85f613dc07c71b98bad79e424a46e1a4c3
+          path: ndk-tool
+      - id: android-ndk-cache
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pb-android-arm64-v8a
+          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -442,6 +520,8 @@ jobs:
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 04
         id: chunk
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -487,6 +567,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.target == 'linux-cef' }}
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
@@ -507,8 +588,8 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/work/src/out"
           if [ "${target}" = "linux-cef" ]; then
             cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src" cef/include
+            rm -rf "${RUNNER_TEMP}/src-parts"
           fi
-          rm -rf "${RUNNER_TEMP}/src-parts"
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           out_dir="${RUNNER_TEMP}/work/src/out/Release_${cpu}"
@@ -524,8 +605,19 @@ jobs:
               --check-elf-unbundle="${stage}/Release/libcef.so" \
               "${stage}"
           else
-            cp -a "${out_dir}/libpb_content.so" "${out_dir}/v8_context_snapshot.bin" "${out_dir}/"*.pak "${out_dir}/icudtl.dat" "${stage}/Release/" 2>/dev/null || true
+            cp -a "${out_dir}/libpb_content.so" "${stage}/Release/"
+            for extra in v8_context_snapshot.bin snapshot_blob.bin icudtl.dat; do
+              [ -f "${out_dir}/${extra}" ] && cp -a "${out_dir}/${extra}" "${stage}/Release/"
+            done
+            cp -a "${out_dir}/"*.pak "${stage}/Release/" 2>/dev/null || true
             cp -a src/engine/pb_engine_capi.h "${stage}/include/"
+            ls -lh "${stage}/Release/"
+            if [ "${target}" = "android-content" ]; then
+              file "${stage}/Release/libpb_content.so"
+              readelf -h "${stage}/Release/libpb_content.so" | grep -E "Class:|Machine:"
+              readelf -l "${stage}/Release/libpb_content.so" | grep LOAD | head -n 6
+              nm -D "${stage}/Release/libpb_content.so" | grep -E " pb_engine_(init|get_caps|backend_name|tab_create)$"
+            fi
             chmod +x engine/ungoogled/scripts/audit_domains.sh
             if [ "${target}" = "linux-content" ]; then
               PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh \

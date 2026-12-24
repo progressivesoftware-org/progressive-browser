@@ -11,12 +11,14 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/app/content_main.h"
 #include "content/public/app/content_main_runner.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
@@ -163,10 +165,20 @@ void PbContentTab::RequestFrameReadback() {
     return;
   }
   rwhv->CopyFromSurface(
-      gfx::Rect(), gfx::Size(width_, height_),
-      base::BindOnce([](PbContentTab *self, const SkBitmap &bmp) {
-        self->OnFrameCaptured(bmp);
-      }, base::Unretained(this)));
+      gfx::Rect(), gfx::Size(width_, height_), base::TimeDelta(),
+      base::BindOnce(
+          [](PbContentTab *self, const content::CopyFromSurfaceResult &res) {
+            if (res.has_value()) {
+              self->OnFrameCaptured(res->bitmap);
+            } else {
+              self->OnFrameCaptureFailed();
+            }
+          },
+          base::Unretained(this)));
+}
+
+void PbContentTab::OnFrameCaptureFailed() {
+  capture_in_flight_.store(false);
 }
 
 void PbContentTab::OnFrameCaptured(const SkBitmap &bitmap) {

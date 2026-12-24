@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Make `enable_devtools_frontend` a GN declare_args() switch so Progressive
+# Browser's `trimmed` and `hardened-no-jit` profiles can strip DevTools
+# frontend TypeScript/Node.js build steps and resource payloads cleanly.
+
+--- a/content/browser/devtools/features.gni
++++ b/content/browser/devtools/features.gni
+@@ -5,4 +5,6 @@
+ import("//build/config/chrome_build.gni")
+ 
+ # iOS and Fuchsia don't support DevTools front-end.
+-enable_devtools_frontend = !is_ios && !is_fuchsia
++declare_args() {
++  enable_devtools_frontend = !is_ios && !is_fuchsia
++}

@@ -26,6 +26,10 @@ on:
         description: Optional HTTPS URL to prebuilt pb-engine-android-content-*.tar.xz (bundles libpb_content.so inside APK)
         type: string
         default: ''
+      content_run_id:
+        description: Optional engine-ungoogled.yml workflow run ID to download pb-engine-android-content-* artifact from directly
+        type: string
+        default: ''
 
 concurrency:
   group: android-${{ github.ref }}
@@ -33,6 +37,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/cpm
@@ -51,6 +56,7 @@ jobs:
       PB_ANDROID_ENGINE: ${{ github.event_name == 'workflow_dispatch' && inputs.engine || 'nojs' }}
       PB_ANDROID_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.chromium_profile || 'trimmed' }}
       PB_ANDROID_CONTENT_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.content_tarball_url || '' }}
+      PB_ANDROID_CONTENT_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.content_run_id || '' }}
     steps:
       - uses: actions/checkout@v4
       - id: setup
@@ -69,13 +75,29 @@ jobs:
           restore-keys: |
             pb-build-android-${{ env.ABI }}-${{ env.PB_ANDROID_ENGINE }}-${{ steps.setup.outputs.digest }}-
 
+      - name: Download prebuilt //content/ engine artifact from engine-ungoogled run (optional)
+        if: env.PB_ANDROID_ENGINE == 'content' && env.PB_ANDROID_CONTENT_RUN_ID != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: pb-engine-android-content-${{ env.PB_ANDROID_PROFILE }}-fsdg-arm64
+          run-id: ${{ env.PB_ANDROID_CONTENT_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/pb-content-artifact
+
       - name: Stage prebuilt //content/ engine bundle (optional)
-        if: env.PB_ANDROID_ENGINE == 'content' && env.PB_ANDROID_CONTENT_URL != ''
+        if: env.PB_ANDROID_ENGINE == 'content' && (env.PB_ANDROID_CONTENT_URL != '' || env.PB_ANDROID_CONTENT_RUN_ID != '')
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/pb-content-dist"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pb-content.tar.xz" "$PB_ANDROID_CONTENT_URL"
-          tar -xJf "$RUNNER_TEMP/pb-content.tar.xz" -C "$RUNNER_TEMP/pb-content-dist" --strip-components=1
+          if [ -n "${PB_ANDROID_CONTENT_RUN_ID}" ]; then
+            tarball="$(find "$RUNNER_TEMP/pb-content-artifact" -name '*.tar.xz' | head -n 1)"
+            test -f "${tarball}"
+            tar -xJf "${tarball}" -C "$RUNNER_TEMP/pb-content-dist" --strip-components=1
+          else
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/pb-content.tar.xz" "$PB_ANDROID_CONTENT_URL"
+            tar -xJf "$RUNNER_TEMP/pb-content.tar.xz" -C "$RUNNER_TEMP/pb-content-dist" --strip-components=1
+          fi
+          ls -lh "$RUNNER_TEMP/pb-content-dist/Release"
           echo "PB_CONTENT_ROOT=$RUNNER_TEMP/pb-content-dist/Release" >> "$GITHUB_ENV"
 
       - name: Configure (${{ env.PB_ANDROID_ENGINE }} + Pure-FOSS NativeActivity)

@@ -65,6 +65,8 @@ shared_library("pb_content") {
   ]
 
   if (is_android) {
+    # Export pb_engine_* C-ABI symbols instead of hiding everything except JNI_OnLoad.
+    configs -= [ "//build/config/android:hide_all_but_jni_onload" ]
     libs = [ "log" ]
     ldflags = [ "-Wl,-z,max-page-size=16384" ]
   }

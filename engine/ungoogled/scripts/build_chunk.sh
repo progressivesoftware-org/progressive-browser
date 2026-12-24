@@ -33,6 +33,16 @@ export BUILD_CXX="${CXX}"
 export BUILD_AR="${AR}"
 export BUILD_NM="${NM}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "${OUT_DIR}/../.." && pwd)"
+if [ "${PB_TARGET:-}" = "android-content" ]; then
+  CLANG_REAL="$(readlink -f "${CC}")"
+  CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
+  MANDK_ROOT="${PB_ANDROID_NDK_ROOT:-${HOME}/.cache/pb-android-arm64-v8a}"
+  chmod +x "${SCRIPT_DIR}/setup_foss_android_ndk.sh"
+  "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${MANDK_ROOT}" "${CLANG_PREFIX}" 29
+fi
+
 echo "=== Progressive Browser Stage 1b Build Chunk ==="
 echo "Compiler:   ${CXX}"
 echo "Output dir: ${OUT_DIR}"

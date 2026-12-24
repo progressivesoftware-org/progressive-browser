@@ -3,6 +3,7 @@
 # Trimmed Chromium + hardened zero-JIT / zero-WASM V8 (Ignition interpreter
 # only, zero RWX JIT pages — Vanadium/GrapheneOS hardened threat model).
 enable_pdf = false
+enable_devtools_frontend = false
 enable_printing = false
 enable_print_preview = false
 use_cups = false
