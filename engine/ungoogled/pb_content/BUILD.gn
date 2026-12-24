@@ -47,8 +47,11 @@ shared_library("pb_content") {
     "//components/viz/common",
     "//content/public/app",
     "//content/public/browser",
+    "//content/public/child",
     "//content/public/common",
+    "//content/public/gpu",
     "//content/public/renderer",
+    "//content/public/utility",
     "//net",
     "//services/network/public/cpp",
     "//services/network/public/mojom",
@@ -57,6 +60,7 @@ shared_library("pb_content") {
     "//ui/base",
     "//ui/events",
     "//ui/gfx",
+    "//ui/gfx/geometry",
     "//url",
   ]
 

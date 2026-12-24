@@ -458,15 +458,6 @@ else
         "${REPO_ROOT}/src/engine/pb_features.h" \
         "${REPO_ROOT}/src/engine/pb_image_filter.h" \
         "${SRC_DIR}/pb_content/include/"
-  if ! grep -q '"//pb_content:pb_content"' "${SRC_DIR}/BUILD.gn"; then
-    cat >> "${SRC_DIR}/BUILD.gn" <<'EOF'
-
-# Progressive Browser direct //content/ C-ABI embedder target.
-group("pb_content") {
-  deps = [ "//pb_content:pb_content" ]
-}
-EOF
-  fi
 fi
 
 # Apply Progressive Browser's own patch series (skipping CEF-only compat patches
@@ -648,7 +639,13 @@ export BUILD_AR="${AR}"
 export BUILD_NM="${NM}"
 export RUSTC_BOOTSTRAP=1
 
-(cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" "${OUT_DIR}")
+if [ "${TARGET}" = "linux-cef" ]; then
+  (cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" "${OUT_DIR}")
+else
+  # Evaluate ONLY //pb_content and its transitive //content closure — skips
+  # //chrome and //chrome/test completely for faster gen and smaller build graph.
+  (cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" --root-target="//pb_content" "${OUT_DIR}")
+fi
 
 # Reclaim temporary prep caches before archiving for chunked CI build jobs.
 rm -rf "${WORK_DIR}/hunk-check" "${WORK_DIR}/domsubcache.tar.gz" \

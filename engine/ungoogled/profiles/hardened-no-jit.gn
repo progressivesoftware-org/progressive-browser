@@ -12,7 +12,6 @@ enable_webui_history = false
 enable_webui_ntp = false
 enable_plugins = false
 enable_spellcheck = false
-enable_supervised_users = false
 enable_compose = false
 use_dawn = false
 skia_use_dawn = false
