@@ -585,7 +585,10 @@ PY
     echo "Detected extra Rust stdlib rlibs: [${EXTRA_RLIBS}]"
   fi
 fi
-if command -v bindgen >/dev/null 2>&1; then
+if [ -x /usr/local/pb-bindgen/bin/bindgen ] && [ -x /usr/local/pb-bindgen/bin/rustfmt ]; then
+  echo "Using unified FOSS bindgen root: /usr/local/pb-bindgen"
+  echo "rust_bindgen_root = \"/usr/local/pb-bindgen\"" >> "${OUT_DIR}/args.gn"
+elif command -v bindgen >/dev/null 2>&1; then
   BINDGEN_REAL="$(readlink -f "$(command -v bindgen)")"
   BINDGEN_ROOT="$(cd "$(dirname "${BINDGEN_REAL}")/.." && pwd)"
   echo "Using system bindgen: ${BINDGEN_REAL} (root=${BINDGEN_ROOT})"

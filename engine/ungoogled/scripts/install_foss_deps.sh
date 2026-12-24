@@ -64,13 +64,13 @@ if ! command -v clang-21 >/dev/null 2>&1; then
   if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg; then
     echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-21 main" \
       | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
-    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21 libclang-rt-21-dev; then
-      echo "Installed upstream LLVM/Clang 21 + compiler-rt."
+    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21 libclang-21-dev libclang-rt-21-dev; then
+      echo "Installed upstream LLVM/Clang 21 + libclang + compiler-rt."
     else
       echo "LLVM 21 repo unavailable; falling back to distro clang/lld."
       sudo rm -f /etc/apt/sources.list.d/llvm-21.list
       sudo apt-get update
-      sudo apt-get install -y --no-install-recommends clang lld llvm clang-format libclang-rt-dev || \
+      sudo apt-get install -y --no-install-recommends clang lld llvm clang-format libclang-dev libclang-rt-dev || \
         sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
     fi
   else
@@ -104,11 +104,20 @@ fi
 if command -v rustup >/dev/null 2>&1 && [ -n "${PB_RUST_TOOLCHAIN:-}" ]; then
   echo "=== Provisioning official Rust Foundation toolchain ${PB_RUST_TOOLCHAIN} ==="
   rustup toolchain install "${PB_RUST_TOOLCHAIN}" --profile minimal \
-    --component rustc-dev --component llvm-tools
+    --component rustc-dev --component llvm-tools --component rustfmt
   rustup default "${PB_RUST_TOOLCHAIN}"
 elif ! command -v rustc >/dev/null 2>&1; then
-  sudo apt-get install -y --no-install-recommends rustc cargo
+  sudo apt-get install -y --no-install-recommends rustc cargo rustfmt
 fi
+
+# Assemble a unified /usr/local/pb-bindgen root containing bin/bindgen,
+# bin/rustfmt, and lib/ (-> system LLVM libclang.so) as required by
+# Chromium 158's //build/rust/rust_bindgen_generator.gni.
+sudo mkdir -p /usr/local/pb-bindgen/bin
+sudo ln -sf "$(command -v bindgen)" /usr/local/pb-bindgen/bin/bindgen
+RUSTFMT_BIN="$(rustup which rustfmt 2>/dev/null || command -v rustfmt)"
+sudo ln -sf "${RUSTFMT_BIN}" /usr/local/pb-bindgen/bin/rustfmt
+sudo ln -sfn "${CLANG_PREFIX}/lib" /usr/local/pb-bindgen/lib
 
 # Build cryptographically pinned FOSS `gn` matching Chromium 158's DEPS
 # (`PB_GN_COMMIT`, BSD-3-Clause) because Ubuntu 24.04's generate-ninja is too
