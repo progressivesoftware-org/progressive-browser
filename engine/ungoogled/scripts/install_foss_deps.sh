@@ -98,6 +98,15 @@ CLANG_BIN="$(command -v clang-23 || command -v clang-22 || command -v clang-21 |
 CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
 CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
 CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
+# Ensure unversioned `ld.lld` / `lld` resolve to our system LLVM lld so
+# `-fuse-ld=lld` works both from /usr/bin/clang++-23 and clang_base_path.
+if [ -x "${CLANG_PREFIX}/bin/ld.lld" ]; then
+  sudo ln -sf "${CLANG_PREFIX}/bin/ld.lld" /usr/local/bin/ld.lld
+  sudo ln -sf "${CLANG_PREFIX}/bin/lld" /usr/local/bin/lld
+  if [ ! -e /usr/bin/ld.lld ]; then
+    sudo ln -sf "${CLANG_PREFIX}/bin/ld.lld" /usr/bin/ld.lld
+  fi
+fi
 UNAME_ARCH="$(uname -m)"
 RT_TRIPLE="${UNAME_ARCH}-unknown-linux-gnu"
 RT_LIB_ROOT="${CLANG_PREFIX}/lib/clang/${CLANG_MAJOR}/lib"

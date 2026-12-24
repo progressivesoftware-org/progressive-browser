@@ -22,7 +22,6 @@ from pathlib import Path
 UNIVERSAL_FSDG_INVARIANTS: dict[str, str] = {
     "use_sysroot": "false",
     "use_custom_libcxx": "true",
-    "host_toolchain": '"//build/toolchain/linux/unbundle:default"',
     "clang_use_chrome_plugins": "false",
     "use_official_google_api_keys": "false",
     "google_api_key": '""',
@@ -136,6 +135,16 @@ def compose(
         merged["target_cpu"] = f'"{target_cpu}"'
 
     # Validate FSDG invariants on the final composed dictionary.
+    expected_host_tc = (
+        '"//build/toolchain/linux:clang_x64"'
+        if target.startswith("android-")
+        else '"//build/toolchain/linux/unbundle:default"'
+    )
+    if merged.get("host_toolchain") != expected_host_tc:
+        raise ValueError(
+            f"FSDG violation in composed ({target}, {profile}): "
+            f"`host_toolchain` expected {expected_host_tc}, got {merged.get('host_toolchain')}"
+        )
     for key, expected in UNIVERSAL_FSDG_INVARIANTS.items():
         actual = merged.get(key)
         if actual != expected:

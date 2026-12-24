@@ -3,6 +3,7 @@
 # Uses pure-FOSS host toolchain + minimal-android-ndk sysroot shim; strips all
 # desktop/AR/VR/Google-internal Android components and Java static analysis.
 target_os = "android"
+host_toolchain = "//build/toolchain/linux:clang_x64"
 enable_cef = false
 enable_extensions = false
 enable_webui_bookmarks = false

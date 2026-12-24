@@ -66,6 +66,13 @@ for triple_dir in "${MANDK_ROOT}/sysroot/usr/lib/"*; do
     done
     echo "  Linked ${triple} API aliases -> ${src_api_dir}"
   fi
+  # Chromium //base links `-latomic` unconditionally on Android; on AArch64
+  # atomics are emitted inline/via compiler-rt, so provide an empty libatomic.a
+  # if minimal-android-ndk does not ship one.
+  if [ ! -e "${SYSROOT_DST}/usr/lib/${triple}/libatomic.a" ] && [ -x "${CLANG_PREFIX}/bin/llvm-ar" ]; then
+    "${CLANG_PREFIX}/bin/llvm-ar" rcs "${SYSROOT_DST}/usr/lib/${triple}/libatomic.a"
+    echo "  Created stub ${triple}/libatomic.a (AArch64 inline/compiler-rt atomics)"
+  fi
 done
 
 # Link source-built compiler-rt Android builtins (if present in minimal-android-ndk)
