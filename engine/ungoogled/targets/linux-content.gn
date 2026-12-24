@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Target overlay: Desktop Linux with direct //content/ embedder (libpb_content.so).
+# Drops CEF and //chrome completely; skiff/SDL3 owns the native window.
+target_os = "linux"
+enable_cef = false
+use_ozone = true
+ozone_platform_headless = true
+ozone_platform_x11 = false
+ozone_platform_wayland = false
+enable_extensions = false

@@ -5,15 +5,34 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'patch-audit (fast ~2 min FSDG + patch verification) or full-build (chained multi-part engine compile)'
+        description: 'patch-audit (~2 min), gn-check (~15 min full prep + gn gen + ninja -n), or full-build (chunked compile)'
         required: true
         default: 'patch-audit'
         type: choice
         options:
           - patch-audit
+          - gn-check
           - full-build
+      target:
+        description: 'Target platform & embedder (linux-cef, linux-content, android-content)'
+        required: true
+        default: 'linux-cef'
+        type: choice
+        options:
+          - linux-cef
+          - linux-content
+          - android-content
+      profile:
+        description: 'Chromium supply profile (full, trimmed, hardened-no-jit)'
+        required: true
+        default: 'trimmed'
+        type: choice
+        options:
+          - full
+          - trimmed
+          - hardened-no-jit
       arch:
-        description: 'Target Linux architecture'
+        description: 'Target CPU architecture (x86_64 or arm64; android-content defaults to arm64)'
         required: true
         default: 'x86_64'
         type: choice
@@ -26,8 +45,8 @@ permissions:
 
 jobs:
   patch_audit:
-    name: FSDG & patch audit (${{ inputs.arch }})
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    name: FSDG, profile & patch audit (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -38,27 +57,36 @@ jobs:
           bash -n engine/ungoogled/scripts/audit_domains.sh
           bash -n engine/ungoogled/scripts/install_foss_deps.sh
           python3 -m py_compile \
+            engine/ungoogled/scripts/compose_args.py \
             engine/ungoogled/scripts/prune_fsdg.py \
             engine/ungoogled/scripts/audit_fsdg_sources.py
-      - name: Run FSDG parity, cryptographic pin, unbundle, and live hunk patch audit
+      - name: Run FSDG parity, cryptographic pin, 9-profile matrix, unbundle, and live hunk patch audit
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
-          ./engine/ungoogled/scripts/prep.sh --mode=patch-audit --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/pb-audit"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
+          ./engine/ungoogled/scripts/prep.sh \
+            --mode=patch-audit \
+            --target="${{ inputs.target }}" \
+            --profile="${{ inputs.profile }}" \
+            --cpu="${cpu}" \
+            --work-dir="${RUNNER_TEMP}/pb-audit"
       - name: Upload FSDG & patch overlap reports
         uses: actions/upload-artifact@v4
         with:
-          name: stage1b-fsdg-patch-audit-${{ inputs.arch }}
+          name: stage1b-fsdg-patch-audit-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: |
             ${{ runner.temp }}/pb-audit/fsdg-audit-report.md
             ${{ runner.temp }}/pb-audit/patch-overlap-report.md
           retention-days: 14
 
   prep_full:
-    name: Stage 1b FSDG Prep (${{ inputs.arch }})
-    if: ${{ inputs.mode == 'full-build' }}
+    name: Stage 1b FSDG Prep (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
+    if: ${{ inputs.mode == 'gn-check' || inputs.mode == 'full-build' }}
     needs: patch_audit
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
@@ -66,28 +94,50 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pb-foss-tools
-          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
+          key: pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
           restore-keys: |
-            pb-foss-tools-v1-${{ inputs.arch }}-
+            pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
-      - name: Prepare FSDG-audited ungoogled Chromium + CEF tree & run gn gen
+      - name: Prepare FSDG-audited ungoogled Chromium tree & run gn gen
         run: |
           set -euo pipefail
           export PATH="${HOME}/.cargo/bin:${PATH}"
+          target="${{ inputs.target }}"
+          profile="${{ inputs.profile }}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
-          ./engine/ungoogled/scripts/prep.sh --mode=full --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/work"
-          echo "=== Ninja build graph dry-run check ==="
+          if [ "${target}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
+          ninja_target="libcef"
+          if [ "${target}" != "linux-cef" ]; then
+            ninja_target="pb_content"
+          fi
+          ./engine/ungoogled/scripts/prep.sh \
+            --mode=full \
+            --target="${target}" \
+            --profile="${profile}" \
+            --cpu="${cpu}" \
+            --work-dir="${RUNNER_TEMP}/work"
+          echo "=== Composed args.gn (${target}, ${profile}, ${cpu}) ==="
+          cat "${RUNNER_TEMP}/work/src/out/Release_${cpu}/args.gn"
+          echo "=== Ninja build graph dry-run check (${ninja_target}) ==="
           ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" build.ninja
-          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n -k 0 libcef | tail -n 20
-          echo "=== Compiler smoke-test (1 C++23 object) ==="
-          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
+          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n -k 0 "${ninja_target}" | tail -n 25
+          if [ "${target}" != "android-content" ]; then
+            echo "=== Compiler smoke-test (1 C++23 object) ==="
+            ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
+          fi
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
+        if: ${{ inputs.mode == 'full-build' }}
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
           mkdir -p "${RUNNER_TEMP}/src-parts" "${RUNNER_TEMP}/out-parts"
           tar --exclude="./out" -cf - -C "${RUNNER_TEMP}/work/src" . \
             | zstd -T0 -5 \
@@ -98,23 +148,25 @@ jobs:
           ls -lh "${RUNNER_TEMP}/src-parts" "${RUNNER_TEMP}/out-parts"
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.mode == 'full-build' }}
         with:
-          name: stage1b-src-${{ inputs.arch }}
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts/*
           retention-days: 1
           overwrite: true
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.mode == 'full-build' }}
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
           retention-days: 1
           overwrite: true
 
   build_01:
-    name: Build chunk 01 (${{ inputs.arch }})
+    name: Build chunk 01 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' }}
     needs: prep_full
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
     outputs:
       status: ${{ steps.chunk.outputs.status }}
@@ -124,36 +176,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pb-foss-tools
-          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
+          key: pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
           restore-keys: |
-            pb-foss-tools-v1-${{ inputs.arch }}-
+            pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-src-${{ inputs.arch }}
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 01
         id: chunk
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
+          ninja_target="libcef"
+          if [ "${{ inputs.target }}" != "linux-cef" ]; then
+            ninja_target="pb_content"
+          fi
           mkdir -p "${RUNNER_TEMP}/work/src/out"
           cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src"
           rm -rf "${RUNNER_TEMP}/src-parts"
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
           mkdir -p "${RUNNER_TEMP}/out-parts"
           tar -cf - -C "${RUNNER_TEMP}/work/src/out" "Release_${cpu}" \
             | zstd -T0 -5 \
@@ -162,16 +224,16 @@ jobs:
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
           retention-days: 1
           overwrite: true
 
   build_02:
-    name: Build chunk 02 (${{ inputs.arch }})
+    name: Build chunk 02 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' && needs.build_01.outputs.status == 'running' }}
     needs: build_01
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
     outputs:
       status: ${{ steps.chunk.outputs.status }}
@@ -181,36 +243,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pb-foss-tools
-          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
+          key: pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
           restore-keys: |
-            pb-foss-tools-v1-${{ inputs.arch }}-
+            pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-src-${{ inputs.arch }}
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 02
         id: chunk
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
+          ninja_target="libcef"
+          if [ "${{ inputs.target }}" != "linux-cef" ]; then
+            ninja_target="pb_content"
+          fi
           mkdir -p "${RUNNER_TEMP}/work/src/out"
           cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src"
           rm -rf "${RUNNER_TEMP}/src-parts"
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
           mkdir -p "${RUNNER_TEMP}/out-parts"
           tar -cf - -C "${RUNNER_TEMP}/work/src/out" "Release_${cpu}" \
             | zstd -T0 -5 \
@@ -219,16 +291,16 @@ jobs:
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
           retention-days: 1
           overwrite: true
 
   build_03:
-    name: Build chunk 03 (${{ inputs.arch }})
+    name: Build chunk 03 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' && needs.build_02.outputs.status == 'running' }}
     needs: build_02
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
     outputs:
       status: ${{ steps.chunk.outputs.status }}
@@ -238,36 +310,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pb-foss-tools
-          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
+          key: pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
           restore-keys: |
-            pb-foss-tools-v1-${{ inputs.arch }}-
+            pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-src-${{ inputs.arch }}
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 03
         id: chunk
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
+          ninja_target="libcef"
+          if [ "${{ inputs.target }}" != "linux-cef" ]; then
+            ninja_target="pb_content"
+          fi
           mkdir -p "${RUNNER_TEMP}/work/src/out"
           cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src"
           rm -rf "${RUNNER_TEMP}/src-parts"
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
           mkdir -p "${RUNNER_TEMP}/out-parts"
           tar -cf - -C "${RUNNER_TEMP}/work/src/out" "Release_${cpu}" \
             | zstd -T0 -5 \
@@ -276,16 +358,16 @@ jobs:
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
           retention-days: 1
           overwrite: true
 
   build_04:
-    name: Build chunk 04 (${{ inputs.arch }})
+    name: Build chunk 04 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' && needs.build_03.outputs.status == 'running' }}
     needs: build_03
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
     outputs:
       status: ${{ steps.chunk.outputs.status }}
@@ -295,36 +377,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pb-foss-tools
-          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
+          key: pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env') }}
           restore-keys: |
-            pb-foss-tools-v1-${{ inputs.arch }}-
+            pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-src-${{ inputs.arch }}
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 04
         id: chunk
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
+          ninja_target="libcef"
+          if [ "${{ inputs.target }}" != "linux-cef" ]; then
+            ninja_target="pb_content"
+          fi
           mkdir -p "${RUNNER_TEMP}/work/src/out"
           cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src"
           rm -rf "${RUNNER_TEMP}/src-parts"
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" libcef 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
           mkdir -p "${RUNNER_TEMP}/out-parts"
           tar -cf - -C "${RUNNER_TEMP}/work/src/out" "Release_${cpu}" \
             | zstd -T0 -5 \
@@ -333,55 +425,75 @@ jobs:
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
           retention-days: 1
           overwrite: true
 
   audit_and_package:
-    name: FSDG binary audit & package (${{ inputs.arch }})
+    name: FSDG binary audit & package (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' && !cancelled() && !failure() && contains(fromJSON('["success", "skipped"]'), needs.build_04.result) }}
     needs: [build_01, build_02, build_03, build_04]
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-src-${{ inputs.arch }}
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
-          name: stage1b-out-${{ inputs.arch }}
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts
       - name: Audit binary (domains + ELF unbundle) & package drop-in engine tarball
         run: |
           set -euo pipefail
           source engine/ungoogled/versions.env
+          target="${{ inputs.target }}"
+          profile="${{ inputs.profile }}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
+          if [ "${target}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
+            cpu="arm64"
+          fi
           mkdir -p "${RUNNER_TEMP}/work/src/out"
-          cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src" cef/include
+          if [ "${target}" = "linux-cef" ]; then
+            cat "${RUNNER_TEMP}/src-parts"/src.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src" cef/include
+          fi
           rm -rf "${RUNNER_TEMP}/src-parts"
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           out_dir="${RUNNER_TEMP}/work/src/out/Release_${cpu}"
-          pkg="pb-engine-ungoogled-fsdg-${PB_CHROMIUM_VERSION}-linux-${{ inputs.arch }}"
+          pkg="pb-engine-${target}-${profile}-fsdg-${PB_CHROMIUM_VERSION}-${cpu}"
           stage="${RUNNER_TEMP}/${pkg}"
           mkdir -p "${stage}/Release" "${stage}/Resources" "${stage}/include"
-          cp -a "${out_dir}/libcef.so" "${out_dir}/v8_context_snapshot.bin" "${out_dir}/"*.so* "${stage}/Release/" 2>/dev/null || true
-          cp -a "${out_dir}/"*.pak "${out_dir}/icudtl.dat" "${out_dir}/locales" "${stage}/Resources/" 2>/dev/null || true
-          cp -a "${RUNNER_TEMP}/work/src/cef/include/." "${stage}/include/"
-          chmod +x engine/ungoogled/scripts/audit_domains.sh
-          PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh \
-            --check-elf-unbundle="${stage}/Release/libcef.so" \
-            "${stage}"
+          if [ "${target}" = "linux-cef" ]; then
+            cp -a "${out_dir}/libcef.so" "${out_dir}/v8_context_snapshot.bin" "${out_dir}/"*.so* "${stage}/Release/" 2>/dev/null || true
+            cp -a "${out_dir}/"*.pak "${out_dir}/icudtl.dat" "${out_dir}/locales" "${stage}/Resources/" 2>/dev/null || true
+            cp -a "${RUNNER_TEMP}/work/src/cef/include/." "${stage}/include/"
+            chmod +x engine/ungoogled/scripts/audit_domains.sh
+            PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh \
+              --check-elf-unbundle="${stage}/Release/libcef.so" \
+              "${stage}"
+          else
+            cp -a "${out_dir}/libpb_content.so" "${out_dir}/v8_context_snapshot.bin" "${out_dir}/"*.pak "${out_dir}/icudtl.dat" "${stage}/Release/" 2>/dev/null || true
+            cp -a src/engine/pb_engine_capi.h "${stage}/include/"
+            chmod +x engine/ungoogled/scripts/audit_domains.sh
+            if [ "${target}" = "linux-content" ]; then
+              PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh \
+                --check-elf-unbundle="${stage}/Release/libpb_content.so" \
+                "${stage}"
+            else
+              PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh "${stage}"
+            fi
+          fi
           tar -cJf "${RUNNER_TEMP}/${pkg}.tar.xz" -C "${RUNNER_TEMP}" "${pkg}"
           (cd "${RUNNER_TEMP}" && sha256sum "${pkg}.tar.xz" > "${pkg}.tar.xz.sha256")
           ls -lh "${RUNNER_TEMP}/${pkg}.tar.xz"
       - uses: actions/upload-artifact@v4
         with:
-          name: pb-engine-ungoogled-fsdg-linux-${{ inputs.arch }}
+          name: pb-engine-${{ inputs.target }}-${{ inputs.profile }}-fsdg-${{ inputs.arch }}
           path: |
-            ${{ runner.temp }}/pb-engine-ungoogled-fsdg-*.tar.xz
-            ${{ runner.temp }}/pb-engine-ungoogled-fsdg-*.tar.xz.sha256
+            ${{ runner.temp }}/pb-engine-*.tar.xz
+            ${{ runner.temp }}/pb-engine-*.tar.xz.sha256
           retention-days: 30

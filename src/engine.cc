@@ -158,6 +158,7 @@ public:
   struct engine_caps {
     bool live_web = false;
     bool js_engine = false;
+    bool jitless = false;
     bool extensions = false;
     bool tls = false;
     bool image_filter = false;
@@ -174,6 +175,7 @@ public:
     return engine_caps{
         .live_web = (raw.flags & PB_CAP_LIVE_WEB) != 0u,
         .js_engine = (raw.flags & PB_CAP_JS_ENGINE) != 0u,
+        .jitless = (raw.flags & PB_CAP_JITLESS) != 0u,
         .extensions = (raw.flags & PB_CAP_EXTENSIONS) != 0u,
         .tls = (raw.flags & PB_CAP_TLS) != 0u,
         .image_filter = (raw.flags & PB_CAP_IMAGE_FILTER) != 0u,

@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// pb_content_capi.cc: exports Progressive Browser's pure-C11 pb_engine_capi.h
+// ABI directly over Chromium //content/ (full, trimmed, or hardened-no-jit)
+// for both Desktop Linux and Android.
+#include "pb_content_embedder.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/strings/utf_string_conversions.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/app/content_main.h"
+#include "content/public/app/content_main_runner.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/site_instance.h"
+#include "content/public/browser/storage_partition_config.h"
+#include "content/public/common/referrer.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/geometry/size.h"
+#include "url/gurl.h"
+
+#ifndef PB_CONTENT_PROFILE_NAME
+#define PB_CONTENT_PROFILE_NAME "full"
+#endif
+
+namespace pb_content {
+
+namespace {
+
+std::mutex g_policy_mu;
+pb_engine_policy g_policy = {
+    .tracking_protection = 1,
+    .block_tracking_content = 1,
+    .https_only = 0,
+    .send_dnt = 1,
+    .send_gpc = 1,
+    .trim_referer = 1,
+    .block_third_party_cookies = 1,
+    .block_hyperlink_auditing = 1,
+    .javascript_enabled = 1,
+    .webrtc_disable_non_proxied_udp = 1,
+    .block_popups = 1,
+    .image_filter_strip_accept = 1,
+};
+
+std::unique_ptr<PbContentMainDelegate> g_delegate;
+std::unique_ptr<content::ContentMainRunner> g_runner;
+std::unique_ptr<PbBrowserContext> g_context;
+bool g_initialized = false;
+bool g_persistent = false;
+
+void CopyStr(char *dst, size_t cap, const std::string &src) {
+  if (!dst || cap == 0)
+    return;
+  const size_t n = std::min(src.size(), cap - 1);
+  if (n > 0)
+    std::memcpy(dst, src.data(), n);
+  dst[n] = '\0';
+}
+
+} // namespace
+
+pb_engine_policy SnapshotPolicy() {
+  std::lock_guard<std::mutex> lock(g_policy_mu);
+  return g_policy;
+}
+
+void StorePolicy(const pb_engine_policy &policy) {
+  std::lock_guard<std::mutex> lock(g_policy_mu);
+  g_policy = policy;
+}
+
+// ---- PbContentTab ----------------------------------------------------------
+
+PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
+                           int width, int height,
+                           const std::string &container_key)
+    : container_key_(container_key),
+      width_(std::max(1, width)),
+      height_(std::max(1, height)) {
+  content::WebContents::CreateParams params(ctx);
+  params.initial_size = gfx::Size(width_, height_);
+  if (!container_key.empty() && container_key != "none") {
+    const auto sp_cfg = content::StoragePartitionConfig::Create(
+        ctx, "pb-container", container_key, ctx->IsOffTheRecord());
+    params.site_instance =
+        content::SiteInstance::CreateForFixedStoragePartition(
+            ctx, GURL(url), sp_cfg);
+  }
+  web_contents_ = content::WebContents::Create(params);
+  Observe(web_contents_.get());
+  state_.width = width_;
+  state_.height = height_;
+  LoadUrl(url);
+}
+
+PbContentTab::~PbContentTab() {
+  Observe(nullptr);
+  web_contents_.reset();
+}
+
+void PbContentTab::Resize(int width, int height) {
+  width = std::max(1, width);
+  height = std::max(1, height);
+  if (width == width_ && height == height_)
+    return;
+  width_ = width;
+  height_ = height;
+  if (web_contents_) {
+    if (auto *rwhv = web_contents_->GetRenderWidgetHostView()) {
+      rwhv->SetSize(gfx::Size(width_, height_));
+    }
+  }
+  RequestFrameReadback();
+}
+
+void PbContentTab::LoadUrl(const std::string &url) {
+  if (!web_contents_ || url.empty())
+    return;
+  content::NavigationController::LoadURLParams params{GURL(url)};
+  params.transition_type = ui::PAGE_TRANSITION_TYPED;
+  web_contents_->GetController().LoadURLWithParams(params);
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    CopyStr(state_.url, sizeof(state_.url), url);
+    state_.loading = 1;
+  }
+}
+
+void PbContentTab::GoBack() {
+  if (web_contents_ && web_contents_->GetController().CanGoBack())
+    web_contents_->GetController().GoBack();
+}
+
+void PbContentTab::GoForward() {
+  if (web_contents_ && web_contents_->GetController().CanGoForward())
+    web_contents_->GetController().GoForward();
+}
+
+void PbContentTab::Reload() {
+  if (web_contents_)
+    web_contents_->GetController().Reload(content::ReloadType::NORMAL, false);
+}
+
+void PbContentTab::Stop() {
+  if (web_contents_)
+    web_contents_->Stop();
+}
+
+void PbContentTab::RequestFrameReadback() {
+  if (!web_contents_ || capture_in_flight_.exchange(true))
+    return;
+  auto *rwhv = web_contents_->GetRenderWidgetHostView();
+  if (!rwhv || !rwhv->IsSurfaceAvailableForCopy()) {
+    capture_in_flight_.store(false);
+    return;
+  }
+  rwhv->CopyFromSurface(
+      gfx::Rect(), gfx::Size(width_, height_),
+      base::BindOnce([](PbContentTab *self, const SkBitmap &bmp) {
+        self->OnFrameCaptured(bmp);
+      }, base::Unretained(this)));
+}
+
+void PbContentTab::OnFrameCaptured(const SkBitmap &bitmap) {
+  capture_in_flight_.store(false);
+  if (bitmap.drawsNothing() || bitmap.width() <= 0 || bitmap.height() <= 0)
+    return;
+  const int w = bitmap.width();
+  const int h = bitmap.height();
+  const size_t need = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+  std::lock_guard<std::mutex> lock(mu_);
+  rgba_.resize(need);
+  const SkImageInfo dst_info = SkImageInfo::Make(
+      w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
+  if (bitmap.readPixels(dst_info, rgba_.data(), static_cast<size_t>(w) * 4u, 0, 0)) {
+    state_.width = w;
+    state_.height = h;
+    state_.frame_rev++;
+  }
+}
+
+bool PbContentTab::PollState(pb_engine_tab_state *out) {
+  if (!out)
+    return false;
+  if (web_contents_) {
+    const auto &ctrl = web_contents_->GetController();
+    std::lock_guard<std::mutex> lock(mu_);
+    state_.can_go_back = ctrl.CanGoBack() ? 1 : 0;
+    state_.can_go_forward = ctrl.CanGoForward() ? 1 : 0;
+    *out = state_;
+  } else {
+    std::lock_guard<std::mutex> lock(mu_);
+    *out = state_;
+  }
+  RequestFrameReadback();
+  return true;
+}
+
+bool PbContentTab::CopyRgba(uint8_t *dst, size_t cap, int *out_w, int *out_h,
+                            uint64_t *out_rev) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (rgba_.empty() || cap < rgba_.size())
+    return false;
+  std::memcpy(dst, rgba_.data(), rgba_.size());
+  if (out_w) *out_w = state_.width;
+  if (out_h) *out_h = state_.height;
+  if (out_rev) *out_rev = state_.frame_rev;
+  return true;
+}
+
+void PbContentTab::DidStartLoading() {
+  std::lock_guard<std::mutex> lock(mu_);
+  state_.loading = 1;
+}
+
+void PbContentTab::DidStopLoading() {
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    state_.loading = 0;
+  }
+  RequestFrameReadback();
+}
+
+void PbContentTab::TitleWasSet(content::NavigationEntry *entry) {
+  if (!entry)
+    return;
+  std::lock_guard<std::mutex> lock(mu_);
+  CopyStr(state_.title, sizeof(state_.title),
+          base::UTF16ToUTF8(entry->GetTitleForDisplay()));
+}
+
+void PbContentTab::DidFinishNavigation(content::NavigationHandle *handle) {
+  if (!handle || !handle->IsInPrimaryMainFrame() || !handle->HasCommitted())
+    return;
+  std::lock_guard<std::mutex> lock(mu_);
+  CopyStr(state_.url, sizeof(state_.url), handle->GetURL().spec());
+}
+
+} // namespace pb_content
+
+// ---- Exported Pure-C11 Engine ABI (pb_engine_capi.h) -----------------------
+
+struct pb_engine_tab {
+  std::unique_ptr<pb_content::PbContentTab> impl;
+};
+
+extern "C" {
+
+PB_CONTENT_EXPORT int pb_engine_preinit(int argc, char **argv) {
+#if defined(__ANDROID__)
+  (void)argc;
+  (void)argv;
+  return -1;
+#else
+  base::CommandLine::Init(argc, argv);
+  const auto *cmd = base::CommandLine::ForCurrentProcess();
+  if (!cmd->HasSwitch("type"))
+    return -1;
+  pb_content::PbContentMainDelegate delegate;
+  content::ContentMainParams params(&delegate);
+  params.argc = argc;
+  params.argv = const_cast<const char **>(argv);
+  return content::ContentMain(std::move(params));
+#endif
+}
+
+PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
+                                     int software_rendering,
+                                     const char *profile_dir) {
+  (void)software_rendering;
+  if (pb_content::g_initialized)
+    return 1;
+  if (!base::CommandLine::InitializedForCurrentProcess()) {
+    base::CommandLine::Init(argc, argv);
+  }
+  pb_content::g_delegate =
+      std::make_unique<pb_content::PbContentMainDelegate>();
+  pb_content::g_runner = content::ContentMainRunner::Create();
+  content::ContentMainParams params(pb_content::g_delegate.get());
+#if !defined(__ANDROID__)
+  params.argc = argc;
+  params.argv = const_cast<const char **>(argv);
+#endif
+  if (pb_content::g_runner->Initialize(std::move(params)) != -1) {
+    return 0;
+  }
+  base::FilePath ppath;
+  if (profile_dir && profile_dir[0] != '\0') {
+    ppath = base::FilePath(profile_dir).AppendASCII("content");
+    pb_content::g_persistent = true;
+  } else {
+    pb_content::g_persistent = false;
+  }
+  pb_content::g_context = std::make_unique<pb_content::PbBrowserContext>(ppath);
+  pb_content::g_initialized = true;
+  return 1;
+}
+
+PB_CONTENT_EXPORT int pb_engine_is_persistent(void) {
+  return pb_content::g_persistent ? 1 : 0;
+}
+
+PB_CONTENT_EXPORT void pb_engine_shutdown(void) {
+  if (!pb_content::g_initialized)
+    return;
+  pb_content::g_context.reset();
+  if (pb_content::g_runner) {
+    pb_content::g_runner->Shutdown();
+    pb_content::g_runner.reset();
+  }
+  pb_content::g_delegate.reset();
+  pb_content::g_initialized = false;
+}
+
+PB_CONTENT_EXPORT void pb_engine_pump(void) {}
+
+PB_CONTENT_EXPORT int pb_engine_is_live(void) {
+  return pb_content::g_initialized ? 1 : 0;
+}
+
+PB_CONTENT_EXPORT const char *pb_engine_backend_name(void) {
+  return "Chromium //content (" PB_CONTENT_PROFILE_NAME ")";
+}
+
+PB_CONTENT_EXPORT void pb_engine_get_caps(pb_engine_caps *out_caps) {
+  if (!out_caps)
+    return;
+  std::memset(out_caps, 0, sizeof(*out_caps));
+  out_caps->flags = PB_CAP_LIVE_WEB | PB_CAP_JS_ENGINE | PB_CAP_TLS |
+                    PB_CAP_IMAGE_FILTER | PB_CAP_CONTAINERS;
+#if PB_CONTENT_JITLESS
+  out_caps->flags |= PB_CAP_JITLESS;
+#endif
+#if defined(__ANDROID__)
+  out_caps->flags |= PB_CAP_ANDROID_TARGET;
+#endif
+  std::snprintf(out_caps->engine_id, sizeof(out_caps->engine_id),
+                "pb-content-%s", PB_CONTENT_PROFILE_NAME);
+#if PB_CONTENT_JITLESS
+  std::snprintf(out_caps->js_engine, sizeof(out_caps->js_engine),
+                "V8 (jitless, hardened, no-WASM)");
+#elif PB_CONTENT_TRIMMED
+  std::snprintf(out_caps->js_engine, sizeof(out_caps->js_engine),
+                "V8 (trimmed //content)");
+#else
+  std::snprintf(out_caps->js_engine, sizeof(out_caps->js_engine),
+                "V8 (full //content)");
+#endif
+  std::snprintf(out_caps->tls_backend, sizeof(out_caps->tls_backend),
+                "BoringSSL (Chromium //net)");
+}
+
+PB_CONTENT_EXPORT int pb_engine_poll_downloads(pb_engine_download_info *out,
+                                               int max_count) {
+  (void)out;
+  (void)max_count;
+  return 0;
+}
+
+PB_CONTENT_EXPORT void pb_engine_apply_policy(const pb_engine_policy *policy) {
+  if (policy)
+    pb_content::StorePolicy(*policy);
+}
+
+PB_CONTENT_EXPORT void pb_engine_clear_cookies(const char *container_key) {
+  (void)container_key;
+}
+
+PB_CONTENT_EXPORT pb_engine_tab *pb_engine_tab_create(
+    const char *url, int width, int height, const char *container_key) {
+  if (!pb_content::g_initialized || !pb_content::g_context)
+    return nullptr;
+  auto *tab = new pb_engine_tab();
+  tab->impl = std::make_unique<pb_content::PbContentTab>(
+      pb_content::g_context.get(), url ? url : "about:blank", width, height,
+      container_key ? container_key : "");
+  return tab;
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_destroy(pb_engine_tab *tab) { delete tab; }
+
+PB_CONTENT_EXPORT void pb_engine_tab_resize(pb_engine_tab *tab, int w, int h) {
+  if (tab && tab->impl) tab->impl->Resize(w, h);
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {
+  if (tab && tab->impl && url) tab->impl->LoadUrl(url);
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_go_back(pb_engine_tab *tab) {
+  if (tab && tab->impl) tab->impl->GoBack();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_go_forward(pb_engine_tab *tab) {
+  if (tab && tab->impl) tab->impl->GoForward();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_reload(pb_engine_tab *tab) {
+  if (tab && tab->impl) tab->impl->Reload();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_stop_load(pb_engine_tab *tab) {
+  if (tab && tab->impl) tab->impl->Stop();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_copy(pb_engine_tab *tab) {
+  if (tab && tab->impl && tab->impl->web_contents())
+    tab->impl->web_contents()->Copy();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_paste(pb_engine_tab *tab) {
+  if (tab && tab->impl && tab->impl->web_contents())
+    tab->impl->web_contents()->Paste();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_select_all(pb_engine_tab *tab) {
+  if (tab && tab->impl && tab->impl->web_contents())
+    tab->impl->web_contents()->SelectAll();
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_set_zoom(pb_engine_tab *tab, int pct) {
+  (void)tab;
+  (void)pct;
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_find(pb_engine_tab *tab, const char *q,
+                                          int fwd, int mc, int next) {
+  (void)tab; (void)q; (void)fwd; (void)mc; (void)next;
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_stop_find(pb_engine_tab *tab) { (void)tab; }
+PB_CONTENT_EXPORT void pb_engine_tab_mouse_move(pb_engine_tab *t, int x, int y, int l) {
+  (void)t; (void)x; (void)y; (void)l;
+}
+PB_CONTENT_EXPORT void pb_engine_tab_mouse_button(pb_engine_tab *t, int x, int y, int b, int up, int c) {
+  (void)t; (void)x; (void)y; (void)b; (void)up; (void)c;
+}
+PB_CONTENT_EXPORT void pb_engine_tab_mouse_wheel(pb_engine_tab *t, int x, int y, int dx, int dy) {
+  (void)t; (void)x; (void)y; (void)dx; (void)dy;
+}
+PB_CONTENT_EXPORT void pb_engine_tab_key(pb_engine_tab *t, int vk, uint32_t m, int d) {
+  (void)t; (void)vk; (void)m; (void)d;
+}
+PB_CONTENT_EXPORT void pb_engine_tab_char(pb_engine_tab *t, uint32_t cp) {
+  (void)t; (void)cp;
+}
+
+PB_CONTENT_EXPORT int pb_engine_tab_poll(pb_engine_tab *tab,
+                                         pb_engine_tab_state *out_state) {
+  return (tab && tab->impl && tab->impl->PollState(out_state)) ? 1 : 0;
+}
+
+PB_CONTENT_EXPORT int pb_engine_tab_copy_rgba(pb_engine_tab *tab,
+                                              uint8_t *dst_rgba, size_t dst_cap,
+                                              int *out_w, int *out_h,
+                                              uint64_t *out_rev) {
+  return (tab && tab->impl &&
+          tab->impl->CopyRgba(dst_rgba, dst_cap, out_w, out_h, out_rev))
+             ? 1
+             : 0;
+}
+
+PB_CONTENT_EXPORT int pb_engine_tab_copy_favicon(pb_engine_tab *t, uint8_t *d,
+                                                 size_t c, int *w, int *h,
+                                                 uint64_t *r) {
+  (void)t; (void)d; (void)c; (void)w; (void)h; (void)r;
+  return 0;
+}
+
+PB_CONTENT_EXPORT void pb_engine_tab_set_app_id(pb_engine_tab *tab,
+                                                uint64_t app_tab_id) {
+  if (tab && tab->impl) tab->impl->SetAppId(app_tab_id);
+}
+
+// Extension hooks (disabled on //content/ until Stage 2 PB-GeckoExt port).
+PB_CONTENT_EXPORT int pb_engine_ext_install(const char *p, char *u, size_t uc, char *e, size_t ec) {
+  (void)p; if (u && uc) u[0] = '\0';
+  if (e && ec) std::snprintf(e, ec, "Extensions not yet enabled in //content/ backend");
+  return 0;
+}
+PB_CONTENT_EXPORT int pb_engine_ext_uninstall(const char *u) { (void)u; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_set_enabled(const char *u, int en) { (void)u; (void)en; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_poll(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
+PB_CONTENT_EXPORT void pb_engine_ext_sync_tabs(const char *j) { (void)j; }
+PB_CONTENT_EXPORT void pb_engine_ext_sync_bookmarks(const char *j) { (void)j; }
+PB_CONTENT_EXPORT void pb_engine_ext_sync_history(const char *j) { (void)j; }
+PB_CONTENT_EXPORT int pb_engine_ext_poll_actions(char *o, size_t c) { if (o && c) o[0] = '\0'; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_poll_menus(pb_engine_ext_menu_item *o, int m) { (void)o; (void)m; return 0; }
+PB_CONTENT_EXPORT void pb_engine_ext_trigger_menu(const char *u, const char *m, const char *l, const char *s, const char *p) {
+  (void)u; (void)m; (void)l; (void)s; (void)p;
+}
+PB_CONTENT_EXPORT int pb_engine_ext_copy_icon(const char *u, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) {
+  (void)u; (void)d; (void)c; (void)w; (void)h; (void)r; return 0;
+}
+PB_CONTENT_EXPORT void pb_engine_ext_trigger_action(const char *u, uint64_t t) { (void)u; (void)t; }
+PB_CONTENT_EXPORT int pb_engine_ext_popup_open(const char *u, int w, int h) { (void)u; (void)w; (void)h; return 0; }
+PB_CONTENT_EXPORT void pb_engine_ext_popup_close(void) {}
+PB_CONTENT_EXPORT int pb_engine_ext_popup_poll(int *w, int *h, uint64_t *r) { (void)w; (void)h; (void)r; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_popup_copy_rgba(uint8_t *d, size_t c, int *w, int *h, uint64_t *r) {
+  (void)d; (void)c; (void)w; (void)h; (void)r; return 0;
+}
+PB_CONTENT_EXPORT void pb_engine_ext_popup_mouse_move(int x, int y, int l) { (void)x; (void)y; (void)l; }
+PB_CONTENT_EXPORT void pb_engine_ext_popup_mouse_button(int x, int y, int b, int u, int c) {
+  (void)x; (void)y; (void)b; (void)u; (void)c;
+}
+PB_CONTENT_EXPORT void pb_engine_ext_popup_mouse_wheel(int x, int y, int dx, int dy) {
+  (void)x; (void)y; (void)dx; (void)dy;
+}
+PB_CONTENT_EXPORT void pb_engine_ext_popup_key(int vk, uint32_t m, int d) { (void)vk; (void)m; (void)d; }
+PB_CONTENT_EXPORT void pb_engine_ext_popup_char(uint32_t cp) { (void)cp; }
+
+} // extern "C"

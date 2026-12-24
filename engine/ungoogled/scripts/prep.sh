@@ -27,12 +27,18 @@ source "${ENGINE_DIR}/versions.env"
 MODE="patch-audit"
 WORK_DIR="${PWD}/work-ungoogled"
 TARGET_CPU="x64"
+PROFILE="full"
+TARGET="linux-cef"
+ANDROID_NDK_ROOT=""
 
 for arg in "$@"; do
   case "$arg" in
     --mode=*) MODE="${arg#*=}" ;;
     --work-dir=*) WORK_DIR="${arg#*=}" ;;
     --cpu=*) TARGET_CPU="${arg#*=}" ;;
+    --profile=*) PROFILE="${arg#*=}" ;;
+    --target=*) TARGET="${arg#*=}" ;;
+    --android-ndk-root=*) ANDROID_NDK_ROOT="${arg#*=}" ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
@@ -47,6 +53,8 @@ echo "Chromium:           ${PB_CHROMIUM_VERSION}"
 echo "Tarball SHA-256:    ${PB_CHROMIUM_TARBALL_SHA256}"
 echo "ungoogled-chromium: ${PB_UNGOOGLED_TAG} (${PB_UNGOOGLED_COMMIT})"
 echo "CEF branch:         ${PB_CEF_BRANCH} (${PB_CEF_COMMIT})"
+echo "Target:             ${TARGET}"
+echo "Profile:            ${PROFILE}"
 echo "Target CPU:         ${TARGET_CPU}"
 
 # 1. Clone pinned ungoogled-chromium and CEF revisions and verify exact commit SHAs.
@@ -88,24 +96,8 @@ if [ "${UPSTREAM_SHA256}" != "${PB_CHROMIUM_TARBALL_SHA256}" ]; then
 fi
 echo "Verified upstream Chromium SHA-256 matches versions.env: ${UPSTREAM_SHA256}"
 
-# 3. Validate GN arguments syntax (key = value, no duplicates).
-python3 - "${ENGINE_DIR}/args.gn" <<'PY'
-import re, sys
-path = sys.argv[1]
-seen = set()
-with open(path, encoding="utf-8") as f:
-    for lineno, raw in enumerate(f, 1):
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if not re.match(r"^[a-zA-Z0-9_]+\s*=\s*.+$", line):
-            sys.exit(f"Invalid GN assignment at {path}:{lineno}: {raw!r}")
-        key = line.split("=", 1)[0].strip()
-        if key in seen:
-            sys.exit(f"Duplicate GN argument {key!r} at {path}:{lineno}")
-        seen.add(key)
-print(f"Validated {len(seen)} GN arguments in {path}")
-PY
+# 3. Validate base GN arguments + all 9 modular (target x profile) combinations.
+python3 "${SCRIPT_DIR}/compose_args.py" --engine-dir "${ENGINE_DIR}" --validate-all
 
 # 4. Validate system_libs.txt against upstream Chromium's replace_gn_files.py.
 python3 - "${ENGINE_DIR}/system_libs.txt" "${PB_CHROMIUM_VERSION}" <<'PY'
@@ -414,11 +406,12 @@ LLVM_AR_BIN="${AR:-$(command -v "llvm-ar${CLANG_VER_SUFFIX}" || command -v llvm-
 LLVM_NM_BIN="${NM:-$(command -v "llvm-nm${CLANG_VER_SUFFIX}" || command -v llvm-nm || command -v nm)}"
 CLANG_FMT_BIN="$(command -v "clang-format${CLANG_VER_SUFFIX}" || command -v clang-format || true)"
 
-echo "Integrating filtered CEF into src/cef..."
-rm -rf "${SRC_DIR}/cef"
-cp -a "${CEF_DIR}" "${SRC_DIR}/cef"
-echo "Pointing CEF tools/clang_util.py to system Clang (${CLANG_BIN})..."
-python3 - "${SRC_DIR}/cef/tools/clang_util.py" "${CLANG_BIN}" "${CLANG_FMT_BIN}" <<'PY'
+if [ "${TARGET}" = "linux-cef" ]; then
+  echo "Integrating filtered CEF into src/cef..."
+  rm -rf "${SRC_DIR}/cef"
+  cp -a "${CEF_DIR}" "${SRC_DIR}/cef"
+  echo "Pointing CEF tools/clang_util.py to system Clang (${CLANG_BIN})..."
+  python3 - "${SRC_DIR}/cef/tools/clang_util.py" "${CLANG_BIN}" "${CLANG_FMT_BIN}" <<'PY'
 import sys
 path, clang_bin, fmt_bin = sys.argv[1:4]
 txt = open(path, encoding="utf-8").read()
@@ -433,17 +426,17 @@ if fmt_bin:
     )
 open(path, "w", encoding="utf-8").write(txt)
 PY
-echo "Relaxing CEF's proprietary Widevine assert in src/cef/BUILD.gn (strict FSDG zero-DRM)..."
-python3 - "${SRC_DIR}/cef/BUILD.gn" <<'PY'
+  echo "Relaxing CEF's proprietary Widevine assert in src/cef/BUILD.gn (strict FSDG zero-DRM)..."
+  python3 - "${SRC_DIR}/cef/BUILD.gn" <<'PY'
 import sys
 p = sys.argv[1]
 txt = open(p, encoding="utf-8").read()
 txt = txt.replace("assert(enable_widevine)", "# FSDG zero-DRM: assert(enable_widevine) disabled by Progressive Browser")
 open(p, "w", encoding="utf-8").write(txt)
 PY
-echo "Generating CEF translated version & API headers..."
-(cd "${SRC_DIR}/cef" && python3 tools/version_manager.py -u --fast-check)
-python3 - "${SRC_DIR}/cef/patch/patch.cfg" "${ENGINE_DIR}/exclude_cef_patches.txt" <<'PY'
+  echo "Generating CEF translated version & API headers..."
+  (cd "${SRC_DIR}/cef" && python3 tools/version_manager.py -u --fast-check)
+  python3 - "${SRC_DIR}/cef/patch/patch.cfg" "${ENGINE_DIR}/exclude_cef_patches.txt" <<'PY'
 import pprint, sys
 cfg_path, excl_path = sys.argv[1:3]
 excl = {l.split("#", 1)[0].strip() for l in open(excl_path) if l.split("#", 1)[0].strip()}
@@ -454,29 +447,61 @@ with open(cfg_path, "w") as f:
     f.write("patches = " + pprint.pformat(filtered) + "\n")
 print(f"Filtered CEF patch.cfg: {len(ns['patches'])} -> {len(filtered)} entries")
 PY
-(cd "${SRC_DIR}/cef" && python3 tools/patcher.py)
-rm -rf "${SRC_DIR}/cef/.git"
+  (cd "${SRC_DIR}/cef" && python3 tools/patcher.py)
+  rm -rf "${SRC_DIR}/cef/.git"
+else
+  echo "Staging direct //content/ C-ABI embedder into src/pb_content (${TARGET}, profile=${PROFILE})..."
+  rm -rf "${SRC_DIR}/pb_content"
+  mkdir -p "${SRC_DIR}/pb_content/include"
+  cp -a "${ENGINE_DIR}/pb_content/." "${SRC_DIR}/pb_content/"
+  cp -a "${REPO_ROOT}/src/engine/pb_engine_capi.h" \
+        "${REPO_ROOT}/src/engine/pb_features.h" \
+        "${REPO_ROOT}/src/engine/pb_image_filter.h" \
+        "${SRC_DIR}/pb_content/include/"
+  if ! grep -q '"//pb_content:pb_content"' "${SRC_DIR}/BUILD.gn"; then
+    cat >> "${SRC_DIR}/BUILD.gn" <<'EOF'
 
-# Apply Progressive Browser's own patch series (CEF compat + privacy patches).
+# Progressive Browser direct //content/ C-ABI embedder target.
+group("pb_content") {
+  deps = [ "//pb_content:pb_content" ]
+}
+EOF
+  fi
+fi
+
+# Apply Progressive Browser's own patch series (skipping CEF-only compat patches
+# on direct //content/ targets).
 while IFS= read -r patch_file; do
   patch_file="${patch_file%%#*}"
   patch_file="${patch_file//[[:space:]]/}"
   [ -z "${patch_file}" ] && continue
+  if [ "${TARGET}" != "linux-cef" ] && [[ "${patch_file}" == 0001-cef-* || "${patch_file}" == 0002-cef-* ]]; then
+    echo "Skipping CEF-only patch on ${TARGET}: ${patch_file}"
+    continue
+  fi
   echo "Applying PB patch: ${patch_file}"
   patch -d "${SRC_DIR}" -p1 < "${ENGINE_DIR}/patches/${patch_file}"
 done < "${ENGINE_DIR}/patches/series"
 
-# 8. GNU Guix / FSDG source pruning + system library unbundling.
-echo "Running FSDG pruning (Guix %denied-files + bundled libs + opaque blobs)..."
-python3 "${SCRIPT_DIR}/prune_fsdg.py" \
-  --src "${SRC_DIR}" \
-  --denied-list "${ENGINE_DIR}/fsdg_denied_paths.txt" \
-  --system-libs "${ENGINE_DIR}/system_libs.txt"
+# 8. GNU Guix / FSDG source pruning + system library unbundling (Linux).
+if [ "${TARGET}" = "android-content" ]; then
+  echo "Running FSDG pruning for Android (denied paths + opaque blobs; bundled FOSS libs kept for Android)..."
+  python3 "${SCRIPT_DIR}/prune_fsdg.py" \
+    --src "${SRC_DIR}" \
+    --denied-list "${ENGINE_DIR}/fsdg_denied_paths.txt" \
+    --skip-system-libs
+else
+  echo "Running FSDG pruning (Guix %denied-files + bundled libs + opaque blobs)..."
+  python3 "${SCRIPT_DIR}/prune_fsdg.py" \
+    --src "${SRC_DIR}" \
+    --denied-list "${ENGINE_DIR}/fsdg_denied_paths.txt" \
+    --system-libs "${ENGINE_DIR}/system_libs.txt"
 
-echo "Replacing bundled GN files with system library shims..."
-mapfile -t SYS_LIBS < <(grep -v '^[[:space:]]*#' "${ENGINE_DIR}/system_libs.txt" | awk 'NF {print $1}')
-python3 "${SRC_DIR}/build/linux/unbundle/replace_gn_files.py" \
-  --system-libraries "${SYS_LIBS[@]}"
+  echo "Replacing bundled GN files with system library shims..."
+  mapfile -t SYS_LIBS < <(grep -v '^[[:space:]]*#' "${ENGINE_DIR}/system_libs.txt" | awk 'NF {print $1}')
+  python3 "${SRC_DIR}/build/linux/unbundle/replace_gn_files.py" \
+    --system-libraries "${SYS_LIBS[@]}"
+fi
 
 # 9. Strict pre-build FSDG source tree audit gate (must find 0 blobs/denied paths).
 python3 "${SCRIPT_DIR}/audit_fsdg_sources.py" \
@@ -551,14 +576,23 @@ fi
 # 10. Generate GN build directory using strictly system FOSS toolchains (no depot_tools).
 OUT_DIR="${SRC_DIR}/out/Release_${TARGET_CPU}"
 mkdir -p "${OUT_DIR}"
-cp "${ENGINE_DIR}/args.gn" "${OUT_DIR}/args.gn"
+COMPOSE_ARGS=(
+  --engine-dir "${ENGINE_DIR}"
+  --target "${TARGET}"
+  --profile "${PROFILE}"
+  --cpu "${TARGET_CPU}"
+  --out "${OUT_DIR}/args.gn"
+)
+if [ -n "${ANDROID_NDK_ROOT}" ]; then
+  COMPOSE_ARGS+=(--android-ndk-root "${ANDROID_NDK_ROOT}")
+fi
+python3 "${SCRIPT_DIR}/compose_args.py" "${COMPOSE_ARGS[@]}"
 
 CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
 CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
 CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
 echo "Using system Clang: ${CLANG_BIN} (real=${CLANG_REAL}, prefix=${CLANG_PREFIX}, major=${CLANG_MAJOR})"
 {
-  echo "target_cpu = \"${TARGET_CPU}\""
   echo "clang_base_path = \"${CLANG_PREFIX}\""
   echo "clang_version = \"${CLANG_MAJOR}\""
 } >> "${OUT_DIR}/args.gn"

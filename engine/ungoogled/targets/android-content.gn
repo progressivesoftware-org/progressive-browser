@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Target overlay: Android with direct //content/ embedder (libpb_content.so).
+# Uses pure-FOSS host toolchain + minimal-android-ndk sysroot; strips all
+# desktop/AR/VR/Google-internal Android components.
+target_os = "android"
+enable_cef = false
+use_ozone = false
+enable_extensions = false
+enable_pdf = false
+enable_printing = false
+enable_print_preview = false
+use_cups = false
+use_pulseaudio = false
+rtc_use_pipewire = false
+rtc_link_pipewire = false
+android_channel = "stable"
+android_default_version_name = "0.1"
+android_default_version_code = "1"
+is_java_debug = false
+enable_chrome_android_internal = false
+enable_arcore = false
+enable_cardboard = false
+enable_openxr = false
+android_ndk_api_level = 24

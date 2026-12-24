@@ -67,18 +67,43 @@ Standard public GitHub Actions runners (`ubuntu-24.04` x86_64 and
 | **Job timeout** | 6 hours (360 min) | **Chained multi-part jobs** (`prep_full` -> `build_01..04` -> `audit_and_package`), checkpointing only `out/Release` via `zstd -5` between chunks |
 | **FSDG & privacy gate** | Zero blobs & zero Google endpoints | Pre-build `audit_fsdg_sources.py` + post-build `PB_AUDIT_STRICT=1 audit_domains.sh --check-elf-unbundle` |
 
+## Modular Chromium Supply Profiles (`full`, `trimmed`, `hardened-no-jit`) & Direct `//content/`
+
+Progressive Browser can ship Chromium in **three FSDG-audited profiles** across
+**Desktop Linux** (`linux-cef`, `linux-content`) and **Android** (`android-content`),
+plus our pure-C11 Zero-JS engine (`pb-nojs`, 7.7 MB APK / 7.3 MB Linux tarball):
+
+| Profile | GN Overlay | Highlights |
+| --- | --- | --- |
+| **`full`** | [`engine/ungoogled/profiles/full.gn`](../engine/ungoogled/profiles/full.gn) | Full ungoogled/Cromite Blink + V8 JIT/WASM + WebRTC (non-proxied UDP guard) + PDFium + Print Preview + WebGL/WebGPU |
+| **`trimmed`** | [`engine/ungoogled/profiles/trimmed.gn`](../engine/ungoogled/profiles/trimmed.gn) | Lean Blink + V8 + Net/TLS (`optimize_for_size = true`); strips PDFium, printing, CUPS, Dawn/WebGPU, SwiftShader, VA-API, PipeWire/PulseAudio, spellcheck, compose, plugins, and Chromium extensions (~45–60% smaller) |
+| **`hardened-no-jit`** | [`engine/ungoogled/profiles/hardened-no-jit.gn`](../engine/ungoogled/profiles/hardened-no-jit.gn) | All `trimmed` cuts plus `v8_enable_lite_mode = true`, `v8_enable_webassembly = false`, `v8_enable_turbofan = false`, `v8_enable_maglev = false` (zero RWX JIT pages; `--js-flags=--jitless --no-expose-wasm`) |
+
+Direct `//content/` embedding ([`engine/ungoogled/pb_content/`](../engine/ungoogled/pb_content/))
+builds `libpb_content.so` directly on `//content/public` with zero `//chrome` or
+`//cef` coupling, implementing [`src/engine/pb_engine_capi.h`](../src/engine/pb_engine_capi.h)
+and loaded cleanly by [`src/engine/content_capi.c`](../src/engine/content_capi.c)
+(`-DPB_ENGINE=content -DPB_CHROMIUM_PROFILE=full|trimmed|hardened-no-jit -DPB_CONTENT_ROOT=...`)
+on both Desktop Linux and Android APKs.
+
+All 9 `(target × profile)` combinations are composed and FSDG-verified by
+[`engine/ungoogled/scripts/compose_args.py`](../engine/ungoogled/scripts/compose_args.py)
+on every `engine-ungoogled.yml` `patch-audit` run.
+
 ## Running the Pipeline
 
 Workflow: [`.github/workflows/engine-ungoogled.yml`](../.github/workflows/engine-ungoogled.yml) (`workflow_dispatch`):
 
 1. **`mode: patch-audit` (fast ~2 min check):**
    - Verifies SHA-256 of `chromium-158.0.8127.108-lite.tar.xz` against upstream `.hashes` and exact git commits for `ungoogled-chromium` and `cef`.
-   - Validates `args.gn` against all 35 mandatory FSDG/Guix invariants and verifies zero `depot_tools` usage.
+   - Validates `args.gn` against all 35 mandatory FSDG/Guix invariants, validates all 9 modular `(target × profile)` compositions, and verifies zero `depot_tools` usage.
    - Validates every library in `system_libs.txt` against Chromium 158's `replace_gn_files.py`.
    - Runs `audit_fsdg_sources.py --self-test` (synthetic blob injection -> catch -> `prune_fsdg.py` -> clean pass).
    - Verifies live hunk-level application of all overlapping `u-c` + `CEF` + Progressive Browser patches against upstream Chromium tag sources (0 conflicts required).
-2. **`mode: full-build`:**
-   - Runs the complete FSDG build (`prep_full` -> `build_01..04` -> `audit_and_package`) with pure system toolchains and outputs `pb-engine-ungoogled-fsdg-<ver>-linux-<arch>.tar.xz` + `.sha256`.
+2. **`mode: gn-check` (~15 min):**
+   - Runs full FSDG prep for the selected `(target, profile, arch)` and verifies `gn gen` + `ninja -n` graph generation for `libcef` or `pb_content` without running the multi-hour compile chunks.
+3. **`mode: full-build`:**
+   - Runs the complete FSDG build (`prep_full` -> `build_01..04` -> `audit_and_package`) with pure system toolchains and outputs `pb-engine-<target>-<profile>-fsdg-<ver>-<cpu>.tar.xz` + `.sha256`.
 
 ## Switching `desktop.yml` to the Custom FSDG Engine
 

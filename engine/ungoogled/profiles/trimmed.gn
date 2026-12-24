@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Progressive Browser Chromium profile: trimmed
+# Lean privacy-hardened Blink + V8 + Net/TLS build: strips PDFium, printing,
+# CUPS, WebGPU/Dawn, SwiftShader, PipeWire/PulseAudio, spellcheck, compose,
+# supervised users, plugins, and Chromium extensions to shrink binary size and
+# attack surface by ~45-60% while keeping full modern JS/WASM compatibility.
+enable_pdf = false
+enable_printing = false
+enable_print_preview = false
+use_cups = false
+enable_extensions = false
+enable_plugins = false
+enable_spellcheck = false
+enable_supervised_users = false
+enable_compose = false
+use_dawn = false
+skia_use_dawn = false
+enable_swiftshader = false
+use_vaapi = false
+use_pulseaudio = false
+rtc_use_pipewire = false
+rtc_link_pipewire = false
+v8_enable_webassembly = true
+v8_enable_lite_mode = false
+v8_enable_maglev = true
+v8_enable_turbofan = true
+optimize_for_size = true

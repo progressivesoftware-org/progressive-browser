@@ -162,6 +162,7 @@ struct program {
     state.engine_persistent = engine.is_persistent();
     const auto ec = engine.caps();
     state.engine_has_js = ec.js_engine;
+    state.engine_jitless = ec.jitless;
     state.engine_has_extensions = ec.extensions;
     state.engine_has_tls = ec.tls;
     state.is_android = ec.android_target;

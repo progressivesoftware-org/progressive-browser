@@ -5055,16 +5055,21 @@ struct about_scroll_body : scene::Node {
       fOptJavascript.configure(
           sink, p, dark,
           state.engine_has_js
-              ? "Enable JavaScript (live Chromium content setting)"
+              ? (state.engine_jitless
+                     ? "Enable JavaScript (hardened jitless V8 — no JIT/WASM)"
+                     : "Enable JavaScript (live Chromium content setting)")
               : ("JavaScript engine excluded at compile time (" +
                  state.engine_id + ")"),
           state.engine_has_js
-              ? ""
+              ? (state.engine_jitless
+                     ? ("Engine: " + state.engine_id + " | JS: " +
+                        state.js_engine_name)
+                     : "")
               : ("Engine: " + state.engine_id + " | JS: " +
                  state.js_engine_name + " | TLS: " + state.tls_backend_name),
           state.engine_has_js && state.prefs.javascript_enabled,
           toggle_pref_javascript{}, body_x, cy + sy, body_w);
-      cy += state.engine_has_js ? 38.0f : 52.0f;
+      cy += (state.engine_has_js && !state.engine_jitless) ? 38.0f : 52.0f;
       place_divider();
 
       // Fingerprinting Protection (Cromite / RFP)
@@ -7998,7 +8003,11 @@ struct scrollable_identity_popup : scene::Node {
                  .relativeSize = scene::axes::kNone,
                  .visible = true});
     const std::string engine_tag =
-        state.engine_has_js ? "" : (" | Zero-JS (" + state.engine_id + ")");
+        !state.engine_has_js
+            ? (" | Zero-JS (" + state.engine_id + ")")
+            : (state.engine_jitless
+                   ? (" | Hardened No-JIT (" + state.engine_id + ")")
+                   : "");
     fProfileLine.setText(
         (state.ephemeral_mode
              ? "Profile: Ephemeral RAM-only"

@@ -315,6 +315,7 @@ struct browser_state {
   std::string profile_dir;
   bool engine_persistent = false;
   bool engine_has_js = true;
+  bool engine_jitless = false;
   bool engine_has_extensions = true;
   bool engine_has_tls = true;
   bool is_android = false;

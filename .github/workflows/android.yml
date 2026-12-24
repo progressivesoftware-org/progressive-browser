@@ -12,6 +12,20 @@ on:
         type: choice
         options: [arm64-v8a, armeabi-v7a]
         default: arm64-v8a
+      engine:
+        description: Engine module to link (nojs = Zero-JS 7.7 MB APK, content = Chromium //content/ libpb_content.so)
+        type: choice
+        options: [nojs, content]
+        default: nojs
+      chromium_profile:
+        description: Chromium supply profile when engine=content
+        type: choice
+        options: [trimmed, hardened-no-jit, full]
+        default: trimmed
+      content_tarball_url:
+        description: Optional HTTPS URL to prebuilt pb-engine-android-content-*.tar.xz (bundles libpb_content.so inside APK)
+        type: string
+        default: ''
 
 concurrency:
   group: android-${{ github.ref }}
@@ -34,6 +48,9 @@ jobs:
         abi: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.abi) || '["arm64-v8a"]') }}
     env:
       ABI: ${{ matrix.abi }}
+      PB_ANDROID_ENGINE: ${{ github.event_name == 'workflow_dispatch' && inputs.engine || 'nojs' }}
+      PB_ANDROID_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.chromium_profile || 'trimmed' }}
+      PB_ANDROID_CONTENT_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.content_tarball_url || '' }}
     steps:
       - uses: actions/checkout@v4
       - id: setup
@@ -48,19 +65,34 @@ jobs:
           path: |
             build-android
             .cache/cpm
-          key: pb-build-android-${{ env.ABI }}-nojs-${{ steps.setup.outputs.digest }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'cmake/patches/*') }}
+          key: pb-build-android-${{ env.ABI }}-${{ env.PB_ANDROID_ENGINE }}-${{ steps.setup.outputs.digest }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'cmake/patches/*') }}
           restore-keys: |
-            pb-build-android-${{ env.ABI }}-nojs-${{ steps.setup.outputs.digest }}-
+            pb-build-android-${{ env.ABI }}-${{ env.PB_ANDROID_ENGINE }}-${{ steps.setup.outputs.digest }}-
 
-      - name: Configure (Zero-JS + OpenSSL TLS + Pure-FOSS NativeActivity)
+      - name: Stage prebuilt //content/ engine bundle (optional)
+        if: env.PB_ANDROID_ENGINE == 'content' && env.PB_ANDROID_CONTENT_URL != ''
         run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pb-content-dist"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pb-content.tar.xz" "$PB_ANDROID_CONTENT_URL"
+          tar -xJf "$RUNNER_TEMP/pb-content.tar.xz" -C "$RUNNER_TEMP/pb-content-dist" --strip-components=1
+          echo "PB_CONTENT_ROOT=$RUNNER_TEMP/pb-content-dist/Release" >> "$GITHUB_ENV"
+
+      - name: Configure (${{ env.PB_ANDROID_ENGINE }} + Pure-FOSS NativeActivity)
+        run: |
+          extra=()
+          if [ "$PB_ANDROID_ENGINE" = "content" ]; then
+            extra+=(-DPB_ENGINE=content -DPB_CHROMIUM_PROFILE="$PB_ANDROID_PROFILE" -DPB_ENABLE_JS=ON -DPB_ENABLE_EXTENSIONS=OFF)
+            if [ -n "${PB_CONTENT_ROOT:-}" ]; then
+              extra+=(-DPB_CONTENT_ROOT="$PB_CONTENT_ROOT")
+            fi
+          else
+            extra+=(-DPB_ENGINE=nojs -DPB_ENABLE_JS=OFF -DPB_ENABLE_EXTENSIONS=OFF -DPB_ENABLE_TLS=ON)
+          fi
           cmake -S . -B build-android -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$HOME/.cache/pb-android-$ABI/cmake/target.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
-            -DPB_ENGINE=nojs \
-            -DPB_ENABLE_JS=OFF \
-            -DPB_ENABLE_EXTENSIONS=OFF \
-            -DPB_ENABLE_TLS=ON \
+            "${extra[@]}" \
             -DPB_REVISION="$(git rev-parse --short=12 HEAD)" \
             -DCME_BUILD_MACHINE_C_COMPILER=clang-23 \
             -DCME_BUILD_MACHINE_CXX_COMPILER=clang++-23 \
@@ -89,7 +121,11 @@ jobs:
         run: |
           version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build-android/CMakeCache.txt)"
           commit="$(git rev-parse --short=12 HEAD)"
-          echo "prefix=progressive-browser-nojs-${version}-${commit}-android-${ABI}" >> "$GITHUB_OUTPUT"
+          tag="${PB_ANDROID_ENGINE}"
+          if [ "$PB_ANDROID_ENGINE" = "content" ]; then
+            tag="content-${PB_ANDROID_PROFILE}"
+          fi
+          echo "prefix=progressive-browser-${tag}-${version}-${commit}-android-${ABI}" >> "$GITHUB_OUTPUT"
 
       - name: Upload stripped test-signed APK
         uses: actions/upload-artifact@v4

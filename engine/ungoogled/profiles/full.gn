@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Progressive Browser Chromium profile: full
+# Complete FSDG/ungoogled/Cromite feature set (Blink + full V8 JIT/WASM +
+# WebRTC with non-proxied UDP guard + PDFium + Print Preview + WebGL/WebGPU).
+enable_pdf = true
+enable_printing = true
+enable_print_preview = true
+enable_extensions = true
+enable_plugins = false
+v8_enable_webassembly = true
+v8_enable_lite_mode = false
+v8_enable_maglev = true
+v8_enable_turbofan = true
+use_dawn = true
+skia_use_dawn = true
+optimize_for_size = false

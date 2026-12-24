@@ -185,6 +185,7 @@ const char *pb_engine_backend_name(void);
 #define PB_CAP_IMAGE_FILTER   (1u << 4)
 #define PB_CAP_CONTAINERS     (1u << 5)
 #define PB_CAP_ANDROID_TARGET (1u << 6)
+#define PB_CAP_JITLESS        (1u << 7)
 
 typedef struct pb_engine_caps {
   uint32_t flags;

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Target overlay: Desktop Linux with CEF OSR embedder (Stage 1b-alpha).
+target_os = "linux"
+enable_cef = true
+use_ozone = true
+ozone_platform_x11 = true
+ozone_platform_wayland = true
+ozone_platform_headless = true

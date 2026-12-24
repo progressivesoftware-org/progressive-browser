@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Direct //content/ C-ABI embedder for Progressive Browser (Linux & Android).
+# Produces libpb_content.so implementing src/engine/pb_engine_capi.h directly
+# over Chromium //content/public with ZERO //chrome and ZERO //cef overhead.
+
+import("//build/config/features.gni")
+
+declare_args() {
+  # Selected Chromium supply profile: "full", "trimmed", or "hardened-no-jit".
+  pb_chromium_profile = "full"
+}
+
+shared_library("pb_content") {
+  sources = [
+    "pb_content_browser_client.cc",
+    "pb_content_capi.cc",
+    "pb_content_embedder.h",
+    "pb_content_main_delegate.cc",
+  ]
+
+  include_dirs = [ "include" ]
+
+  defines = [
+    "PB_CONTENT_IMPLEMENTATION=1",
+    "PB_CONTENT_PROFILE_NAME=\"${pb_chromium_profile}\"",
+    "PB_ENABLE_JS=1",
+    "PB_ENABLE_EXTENSIONS=0",
+    "PB_ENABLE_IMAGE_FILTER=1",
+    "PB_ENABLE_CONTAINERS=1",
+    "PB_ENABLE_TLS=1",
+  ]
+
+  if (pb_chromium_profile == "trimmed" || pb_chromium_profile == "hardened-no-jit") {
+    defines += [ "PB_CONTENT_TRIMMED=1" ]
+  } else {
+    defines += [ "PB_CONTENT_TRIMMED=0" ]
+  }
+
+  if (pb_chromium_profile == "hardened-no-jit") {
+    defines += [ "PB_CONTENT_JITLESS=1" ]
+  } else {
+    defines += [ "PB_CONTENT_JITLESS=0" ]
+  }
+
+  deps = [
+    "//base",
+    "//components/viz/common",
+    "//content/public/app",
+    "//content/public/browser",
+    "//content/public/common",
+    "//content/public/renderer",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//skia",
+    "//third_party/blink/public/common",
+    "//ui/base",
+    "//ui/events",
+    "//ui/gfx",
+    "//url",
+  ]
+
+  if (is_android) {
+    libs = [ "log" ]
+    ldflags = [ "-Wl,-z,max-page-size=16384" ]
+  }
+}

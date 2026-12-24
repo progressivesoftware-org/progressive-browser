@@ -121,7 +121,11 @@ def purge_bundled_lib_dir(root: Path, rel_dir: str) -> int:
     return removed
 
 
-def prune_tree(src_dir: Path, denied_list: Path, system_libs_list: Path) -> dict[str, int]:
+def prune_tree(
+    src_dir: Path,
+    denied_list: Path,
+    system_libs_list: Path | None,
+) -> dict[str, int]:
     stats = {
         "denied_removed": 0,
         "unbundled_files_removed": 0,
@@ -138,10 +142,11 @@ def prune_tree(src_dir: Path, denied_list: Path, system_libs_list: Path) -> dict
             shutil.rmtree(target)
             stats["denied_removed"] += 1
 
-    # 2. Purge bundled C/C++ sources for unbundled system libraries.
-    for lib in read_list(system_libs_list):
-        for rel_dir in SYSTEM_LIB_SOURCE_DIRS.get(lib, []):
-            stats["unbundled_files_removed"] += purge_bundled_lib_dir(src_dir, rel_dir)
+    # 2. Purge bundled C/C++ sources for unbundled system libraries (Linux).
+    if system_libs_list is not None:
+        for lib in read_list(system_libs_list):
+            for rel_dir in SYSTEM_LIB_SOURCE_DIRS.get(lib, []):
+                stats["unbundled_files_removed"] += purge_bundled_lib_dir(src_dir, rel_dir)
 
     # 3. Sweep third_party/ for any residual opaque binary blobs.
     skip_top = {"out", ".git", "cef"}
@@ -177,11 +182,20 @@ def main(argv: list[str]) -> int:
         type=Path,
         default=Path(__file__).resolve().parent.parent / "system_libs.txt",
     )
+    parser.add_argument(
+        "--skip-system-libs",
+        action="store_true",
+        help="Keep bundled pure-FOSS third_party sources (used for Android cross-builds)",
+    )
     args = parser.parse_args(argv)
     if not args.src.is_dir():
         print(f"ERROR: source directory not found: {args.src}", file=sys.stderr)
         return 2
-    stats = prune_tree(args.src, args.denied_list, args.system_libs)
+    stats = prune_tree(
+        args.src,
+        args.denied_list,
+        None if args.skip_system_libs else args.system_libs,
+    )
     print(
         "FSDG pruning complete: "
         f"denied_paths={stats['denied_removed']}, "

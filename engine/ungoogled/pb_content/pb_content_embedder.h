@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// pb_content_embedder.h: internal C++ declarations for Progressive Browser's
+// direct Chromium //content/ embedder (Desktop Linux & Android).
+#ifndef PB_CONTENT_EMBEDDER_H_
+#define PB_CONTENT_EMBEDDER_H_
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "base/files/file_path.h"
+#include "content/public/app/content_main_delegate.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+
+#include "pb_engine_capi.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+#define PB_CONTENT_EXPORT __attribute__((visibility("default")))
+#else
+#define PB_CONTENT_EXPORT
+#endif
+
+namespace pb_content {
+
+// Thread-safe global privacy & content policy mirrored from pb_engine_apply_policy().
+pb_engine_policy SnapshotPolicy();
+void StorePolicy(const pb_engine_policy &policy);
+
+// Standalone BrowserContext rooted at <profile_dir>/content (or off-the-record
+// when profile_dir is empty). Multi-Account Containers isolate cookies, cache,
+// and DOM storage through content::StoragePartitionConfig partitions.
+class PbBrowserContext final : public content::BrowserContext {
+ public:
+  explicit PbBrowserContext(const base::FilePath &profile_path);
+  ~PbBrowserContext() override;
+
+  base::FilePath GetPath() const override;
+  bool IsOffTheRecord() const override;
+  content::DownloadManagerDelegate *GetDownloadManagerDelegate() override;
+  content::BrowserPluginGuestManager *GetGuestManager() override;
+  storage::SpecialStoragePolicy *GetSpecialStoragePolicy() override;
+  content::PlatformNotificationService *GetPlatformNotificationService() override;
+  content::PushMessagingService *GetPushMessagingService() override;
+  content::StorageNotificationService *GetStorageNotificationService() override;
+  content::SSLHostStateDelegate *GetSSLHostStateDelegate() override;
+  content::PermissionControllerDelegate *GetPermissionControllerDelegate() override;
+  content::ClientHintsControllerDelegate *GetClientHintsControllerDelegate() override;
+  content::BackgroundFetchDelegate *GetBackgroundFetchDelegate() override;
+  content::BackgroundSyncController *GetBackgroundSyncController() override;
+  content::BrowsingDataRemoverDelegate *GetBrowsingDataRemoverDelegate() override;
+  std::unique_ptr<content::ZoomLevelDelegate> CreateZoomLevelDelegate(
+      const base::FilePath &partition_path) override;
+
+ private:
+  base::FilePath path_;
+  bool off_the_record_;
+};
+
+// Direct //content/ BrowserClient enforcing ungoogled/Cromite/ETP/image-filter
+// network throttles and container StoragePartition isolation.
+class PbContentBrowserClient final : public content::ContentBrowserClient {
+ public:
+  PbContentBrowserClient();
+  ~PbContentBrowserClient() override;
+
+  std::vector<std::unique_ptr<blink::URLLoaderThrottle>>
+  CreateURLLoaderThrottles(
+      const network::ResourceRequest &request,
+      content::BrowserContext *browser_context,
+      const base::RepeatingCallback<content::WebContents *()> &wc_getter,
+      content::NavigationUIData *navigation_ui_data,
+      content::FrameTreeNodeId frame_tree_node_id,
+      std::optional<int64_t> navigation_id) override;
+
+  bool ShouldEnableStrictSiteIsolation() override;
+};
+
+// ContentMainDelegate configuring ungoogled + profile-specific switches
+// (full, trimmed, hardened-no-jit) for Linux & Android.
+class PbContentMainDelegate final : public content::ContentMainDelegate {
+ public:
+  PbContentMainDelegate();
+  ~PbContentMainDelegate() override;
+
+  std::optional<int> BasicStartupComplete() override;
+  void PreSandboxStartup() override;
+  content::ContentBrowserClient *CreateContentBrowserClient() override;
+
+ private:
+  std::unique_ptr<PbContentBrowserClient> browser_client_;
+};
+
+// Owns one WebContents tab + off-screen RGBA8888 surface snapshot.
+class PbContentTab final : public content::WebContentsObserver {
+ public:
+  PbContentTab(content::BrowserContext *ctx, const std::string &url, int width,
+               int height, const std::string &container_key);
+  ~PbContentTab() override;
+
+  void Resize(int width, int height);
+  void LoadUrl(const std::string &url);
+  void GoBack();
+  void GoForward();
+  void Reload();
+  void Stop();
+  void RequestFrameReadback();
+
+  bool PollState(pb_engine_tab_state *out);
+  bool CopyRgba(uint8_t *dst, size_t cap, int *out_w, int *out_h,
+                uint64_t *out_rev);
+
+  // content::WebContentsObserver:
+  void DidStartLoading() override;
+  void DidStopLoading() override;
+  void TitleWasSet(content::NavigationEntry *entry) override;
+  void DidFinishNavigation(content::NavigationHandle *handle) override;
+
+  void SetAppId(uint64_t id) { app_tab_id_ = id; }
+  content::WebContents *web_contents() const { return web_contents_.get(); }
+
+ private:
+  void OnFrameCaptured(const SkBitmap &bitmap);
+
+  std::unique_ptr<content::WebContents> web_contents_;
+  std::string container_key_;
+  uint64_t app_tab_id_ = 0;
+  int width_ = 800;
+  int height_ = 600;
+
+  std::mutex mu_;
+  pb_engine_tab_state state_{};
+  std::vector<uint8_t> rgba_;
+  std::atomic<bool> capture_in_flight_{false};
+};
+
+} // namespace pb_content
+
+#endif // PB_CONTENT_EMBEDDER_H_

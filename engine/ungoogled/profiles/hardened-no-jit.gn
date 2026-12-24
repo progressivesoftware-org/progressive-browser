@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Progressive Browser Chromium profile: hardened-no-jit
+# Trimmed Chromium + hardened zero-JIT / zero-WASM V8 (Ignition interpreter
+# only, zero RWX JIT pages — Vanadium/GrapheneOS hardened threat model).
+enable_pdf = false
+enable_printing = false
+enable_print_preview = false
+use_cups = false
+enable_extensions = false
+enable_plugins = false
+enable_spellcheck = false
+enable_supervised_users = false
+enable_compose = false
+use_dawn = false
+skia_use_dawn = false
+enable_swiftshader = false
+use_vaapi = false
+use_pulseaudio = false
+rtc_use_pipewire = false
+rtc_link_pipewire = false
+v8_enable_lite_mode = true
+v8_enable_webassembly = false
+v8_enable_maglev = false
+v8_enable_turbofan = false
+v8_enable_drumbrake = false
+optimize_for_size = true
