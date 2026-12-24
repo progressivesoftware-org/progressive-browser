@@ -355,6 +355,15 @@ static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame,
 static cef_return_value_t pb_ext_intercept_resource_load(
     pb_engine_tab *tab, cef_request_t *request, cef_callback_t *callback,
     const char *url_buf, cef_resource_type_t rtype);
+static void pb_ext_on_resource_response(pb_engine_tab *tab,
+                                        cef_request_t *request,
+                                        cef_response_t *response);
+static cef_response_filter_t *
+pb_ext_get_stream_filter(cef_request_t *request, cef_response_t *response);
+static void pb_ext_on_resource_load_complete(pb_engine_tab *tab,
+                                             cef_request_t *request,
+                                             cef_response_t *response,
+                                             cef_urlrequest_status_t status);
 static void pb_ext_reg_init_root(const char *profile_dir);
 static void pb_ext_start_all_bg_hosts(void);
 static void pb_ext_shutdown_all(void);
@@ -1359,6 +1368,41 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
   return rv;
 }
 
+static int CEF_CALLBACK resreq_on_resource_response(
+    cef_resource_request_handler_t *self, cef_browser_t *browser,
+    cef_frame_t *frame, cef_request_t *request, cef_response_t *response) {
+  pb_engine_tab *tab = ((pb_resreq_wrap *)self)->owner;
+  if (request && response)
+    pb_ext_on_resource_response(tab, request, response);
+  if (response)
+    response->base.release(&response->base);
+  if (request)
+    request->base.release(&request->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return 0;
+}
+
+static void CEF_CALLBACK resreq_on_resource_load_complete(
+    cef_resource_request_handler_t *self, cef_browser_t *browser,
+    cef_frame_t *frame, cef_request_t *request, cef_response_t *response,
+    cef_urlrequest_status_t status, int64_t received_content_length) {
+  pb_engine_tab *tab = ((pb_resreq_wrap *)self)->owner;
+  (void)received_content_length;
+  if (request)
+    pb_ext_on_resource_load_complete(tab, request, response, status);
+  if (response)
+    response->base.release(&response->base);
+  if (request)
+    request->base.release(&request->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
 static cef_response_filter_t *CEF_CALLBACK resreq_get_resource_response_filter(
     cef_resource_request_handler_t *self, cef_browser_t *browser,
     cef_frame_t *frame, cef_request_t *request, cef_response_t *response) {
@@ -1394,6 +1438,8 @@ static cef_response_filter_t *CEF_CALLBACK resreq_get_resource_response_filter(
         }
       }
     }
+    if (!filter)
+      filter = pb_ext_get_stream_filter(request, response);
   }
   if (response)
     response->base.release(&response->base);
@@ -2083,8 +2129,12 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   tab->resreq_handler.base.base.has_at_least_one_ref = resreq_has_any;
   tab->resreq_handler.base.on_before_resource_load =
       resreq_on_before_resource_load;
+  tab->resreq_handler.base.on_resource_response =
+      resreq_on_resource_response;
   tab->resreq_handler.base.get_resource_response_filter =
       resreq_get_resource_response_filter;
+  tab->resreq_handler.base.on_resource_load_complete =
+      resreq_on_resource_load_complete;
 
   cef_window_info_t win_info = {0};
   win_info.size = sizeof(cef_window_info_t);

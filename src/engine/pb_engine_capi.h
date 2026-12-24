@@ -77,7 +77,21 @@ typedef struct pb_engine_ext_info {
   int webrequest_hook_count;
   int dnr_rule_count;
   int blocked_count;
+  int menu_count;
+  int dynamic_cs_count;
+  int filter_count;
+  int icon_w;
+  int icon_h;
+  uint64_t icon_rev;
 } pb_engine_ext_info;
+
+typedef struct pb_engine_ext_menu_item {
+  char ext_uuid[64];
+  char ext_name[128];
+  char menu_id[128];
+  char title[256];
+  char contexts[128]; // comma-separated: all,page,link,selection,editable,image
+} pb_engine_ext_menu_item;
 
 typedef struct pb_engine_policy {
   int tracking_protection; // 0=off, 1=standard, 2=strict, 3=custom
@@ -227,7 +241,16 @@ int pb_engine_ext_install(const char *source_path, char *out_uuid,
 int pb_engine_ext_set_enabled(const char *uuid, int enabled);
 int pb_engine_ext_remove(const char *uuid);
 int pb_engine_ext_list(pb_engine_ext_info *out_items, int max_count);
+int pb_engine_ext_copy_icon_rgba(const char *uuid, uint8_t *dst_rgba,
+                                 size_t dst_bytes, int *out_w, int *out_h,
+                                 uint64_t *out_rev);
+int pb_engine_ext_list_menus(pb_engine_ext_menu_item *out_items, int max_count);
+void pb_engine_ext_click_menu(const char *uuid, const char *menu_id,
+                              uint64_t tab_id, const char *page_url,
+                              const char *link_url, const char *selection);
 void pb_engine_ext_sync_tabs(const char *tabs_json);
+void pb_engine_ext_sync_bookmarks(const char *bookmarks_json);
+void pb_engine_ext_sync_history(const char *history_json);
 int pb_engine_ext_poll_action(char *out_json, size_t cap);
 void pb_engine_ext_trigger_action(const char *uuid, uint64_t active_tab_id);
 

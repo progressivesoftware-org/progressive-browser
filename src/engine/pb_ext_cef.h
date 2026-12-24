@@ -926,11 +926,71 @@ static void pb_ext_shutdown_all(void) {
     g_ext_popup_tab = NULL;
   }
   pthread_mutex_lock(&g_ext_reg.mu);
-  for (int i = 0; i < g_ext_reg.count; ++i)
+  for (int i = 0; i < g_ext_reg.count; ++i) {
     pb_ext_stop_bg_host_locked(&g_ext_reg.items[i]);
+    pb_ext_record_free_dyn_locked(&g_ext_reg.items[i]);
+    free(g_ext_reg.items[i].icon_rgba);
+    g_ext_reg.items[i].icon_rgba = NULL;
+  }
+  free(g_ext_reg.tabs_json);
+  g_ext_reg.tabs_json = NULL;
+  free(g_ext_reg.bookmarks_json);
+  g_ext_reg.bookmarks_json = NULL;
+  free(g_ext_reg.history_json);
+  g_ext_reg.history_json = NULL;
   if (g_ext_reg.ephemeral && g_ext_reg.root_dir[0] != '\0')
     pb_zip_remove_dir_recursive(g_ext_reg.root_dir, 0);
   pthread_mutex_unlock(&g_ext_reg.mu);
+}
+
+// ---- Tab ID + HTTP Header Map JSON Helpers ---------------------------------
+
+static int64_t pb_ext_tab_app_id(pb_engine_tab *tab) {
+  if (!tab)
+    return -1;
+  int64_t id = 1;
+  pthread_mutex_lock(&g_live_tabs_mu);
+  for (int i = 0; i < g_live_tab_count; ++i) {
+    if (g_live_tabs[i] == tab && g_live_tab_ids[i] > 0) {
+      id = (int64_t)g_live_tab_ids[i];
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_live_tabs_mu);
+  return id;
+}
+
+static void pb_ext_append_header_map_json(pb_sbuf *sb,
+                                          cef_string_multimap_t map) {
+  pb_sbuf_append(sb, "[");
+  if (map) {
+    size_t cnt = cef_string_multimap_size(map);
+    if (cnt > 64u)
+      cnt = 64u;
+    int first = 1;
+    for (size_t i = 0; i < cnt; ++i) {
+      cef_string_t k = {0}, v = {0};
+      if (cef_string_multimap_key(map, i, &k) &&
+          cef_string_multimap_value(map, i, &v)) {
+        char kbuf[128] = "", vbuf[512] = "";
+        copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
+        copy_cef_string_to_buf(&v, vbuf, sizeof(vbuf));
+        if (kbuf[0] != '\0') {
+          if (!first)
+            pb_sbuf_append(sb, ",");
+          first = 0;
+          pb_sbuf_append(sb, "{\"name\":");
+          pb_sbuf_append_json_str(sb, kbuf);
+          pb_sbuf_append(sb, ",\"value\":");
+          pb_sbuf_append_json_str(sb, vbuf);
+          pb_sbuf_append(sb, "}");
+        }
+      }
+      cef_string_clear(&k);
+      cef_string_clear(&v);
+    }
+  }
+  pb_sbuf_append(sb, "]");
 }
 
 // ---- Async Blocking webRequest Interception (TID_IO <-> TID_UI) ------------
@@ -940,6 +1000,7 @@ static void pb_ext_shutdown_all(void) {
 typedef struct pb_ext_wr_slot {
   atomic_int state; // 0=free, 1=waiting, 2=done
   uint64_t id;
+  uint64_t cef_req_id;
   char ext_uuid[64];
   char event_name[32];
   cef_request_t *request;
@@ -947,18 +1008,268 @@ typedef struct pb_ext_wr_slot {
   pb_engine_tab *tab;
 } pb_ext_wr_slot;
 
-static pb_ext_wr_slot g_wr_slots[PB_EXT_MAX_PENDING_WR];
-static atomic_uint_fast64_t g_wr_next_id = 1;
-
 typedef struct pb_ext_task {
   cef_task_t base;
   atomic_int ref_count;
-  int kind; // 1=dispatch_ui, 2=resolve_io, 3=timeout_io
+  int kind; // 1=dispatch_ui, 2=resolve_io, 3=timeout_io, 4=async_ui
   int slot_idx;
   uint64_t req_id;
   char ext_uuid[64];
-  char *payload; // JS string (kind 1) or decision JSON (kind 2)
+  char *payload; // JS string (kind 1/4) or decision JSON (kind 2)
 } pb_ext_task;
+
+static pb_ext_task *pb_ext_make_task(int kind, int slot_idx, uint64_t req_id,
+                                     const char *uuid, const char *payload);
+
+// ---- Gecko webRequest.filterResponseData (StreamFilter via CEF ResponseFilter)
+#define PB_EXT_MAX_STREAM_FILTERS 16
+#define PB_EXT_SF_MAX_BYTES (4u * 1024u * 1024u)
+
+typedef struct pb_ext_sf_slot {
+  int in_use;
+  uint64_t cef_req_id;
+  char wr_req_id[64];
+  char ext_uuid[64];
+  int done;
+  int disconnect;
+  uint8_t *out_data;
+  size_t out_len;
+  pthread_cond_t cond;
+} pb_ext_sf_slot;
+
+static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
+static pb_ext_sf_slot g_sf_slots[PB_EXT_MAX_STREAM_FILTERS];
+static int g_sf_conds_init = 0;
+
+static void pb_ext_sf_ensure_init_locked(void) {
+  if (!g_sf_conds_init) {
+    for (int i = 0; i < PB_EXT_MAX_STREAM_FILTERS; ++i)
+      pthread_cond_init(&g_sf_slots[i].cond, NULL);
+    g_sf_conds_init = 1;
+  }
+}
+
+typedef struct pb_ext_stream_filter {
+  cef_response_filter_t base;
+  atomic_int ref_count;
+  int sf_idx;
+  uint64_t cef_req_id;
+  char wr_req_id[64];
+  char ext_uuid[64];
+  uint8_t *in_buf;
+  size_t in_len;
+  size_t in_cap;
+  int pass_through;
+  int dispatched;
+  uint8_t *drain_buf;
+  size_t drain_len;
+  size_t drain_pos;
+  int drain_owns_buf;
+} pb_ext_stream_filter;
+
+static void CEF_CALLBACK sf_add_ref(cef_base_ref_counted_t *s) {
+  atomic_fetch_add(&((pb_ext_stream_filter *)s)->ref_count, 1);
+}
+static int CEF_CALLBACK sf_release(cef_base_ref_counted_t *s) {
+  pb_ext_stream_filter *f = (pb_ext_stream_filter *)s;
+  if (atomic_fetch_sub(&f->ref_count, 1) == 1) {
+    if (f->sf_idx >= 0 && f->sf_idx < PB_EXT_MAX_STREAM_FILTERS) {
+      pthread_mutex_lock(&g_sf_mu);
+      if (g_sf_slots[f->sf_idx].in_use &&
+          g_sf_slots[f->sf_idx].cef_req_id == f->cef_req_id) {
+        free(g_sf_slots[f->sf_idx].out_data);
+        g_sf_slots[f->sf_idx].out_data = NULL;
+        g_sf_slots[f->sf_idx].out_len = 0;
+        g_sf_slots[f->sf_idx].in_use = 0;
+      }
+      pthread_mutex_unlock(&g_sf_mu);
+    }
+    if (f->drain_owns_buf && f->drain_buf && f->drain_buf != f->in_buf)
+      free(f->drain_buf);
+    free(f->in_buf);
+    free(f);
+    return 1;
+  }
+  return 0;
+}
+static int CEF_CALLBACK sf_has_one(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_stream_filter *)s)->ref_count) == 1;
+}
+static int CEF_CALLBACK sf_has_any(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_stream_filter *)s)->ref_count) > 0;
+}
+static int CEF_CALLBACK sf_init_filter(cef_response_filter_t *s) {
+  (void)s;
+  return 1;
+}
+
+static cef_response_filter_status_t CEF_CALLBACK sf_filter(
+    cef_response_filter_t *s, void *data_in, size_t data_in_size,
+    size_t *data_in_read, void *data_out, size_t data_out_size,
+    size_t *data_out_written) {
+  pb_ext_stream_filter *f = (pb_ext_stream_filter *)s;
+  if (data_in_read) *data_in_read = 0;
+  if (data_out_written) *data_out_written = 0;
+
+  if (f->pass_through) {
+    if (data_in && data_in_size > 0 && data_out && data_out_size > 0) {
+      size_t n = data_in_size < data_out_size ? data_in_size : data_out_size;
+      memcpy(data_out, data_in, n);
+      if (data_in_read) *data_in_read = n;
+      if (data_out_written) *data_out_written = n;
+      return n < data_in_size ? RESPONSE_FILTER_NEED_MORE_DATA
+                              : RESPONSE_FILTER_DONE;
+    }
+    return RESPONSE_FILTER_DONE;
+  }
+
+  if (data_in && data_in_size > 0) {
+    if (f->in_len + data_in_size > PB_EXT_SF_MAX_BYTES) {
+      f->pass_through = 1;
+      size_t n = data_in_size < data_out_size ? data_in_size : data_out_size;
+      if (data_out && n > 0)
+        memcpy(data_out, data_in, n);
+      if (data_in_read) *data_in_read = n;
+      if (data_out_written) *data_out_written = n;
+      return RESPONSE_FILTER_NEED_MORE_DATA;
+    }
+    if (f->in_len + data_in_size > f->in_cap) {
+      size_t nc = f->in_cap ? f->in_cap * 2u : 16384u;
+      while (nc < f->in_len + data_in_size)
+        nc *= 2u;
+      uint8_t *nb = (uint8_t *)realloc(f->in_buf, nc);
+      if (!nb) {
+        f->pass_through = 1;
+        return RESPONSE_FILTER_DONE;
+      }
+      f->in_buf = nb;
+      f->in_cap = nc;
+    }
+    memcpy(f->in_buf + f->in_len, data_in, data_in_size);
+    f->in_len += data_in_size;
+    if (data_in_read) *data_in_read = data_in_size;
+    if (data_out_written) *data_out_written = 0;
+    return RESPONSE_FILTER_NEED_MORE_DATA;
+  }
+
+  if (!f->dispatched) {
+    f->dispatched = 1;
+    char *b64 = pb_base64_encode(f->in_buf ? f->in_buf : (const uint8_t *)"",
+                                 f->in_len, NULL);
+    if (b64) {
+      pb_sbuf js;
+      pb_sbuf_init(&js, strlen(b64) + 256);
+      pb_sbuf_append(&js,
+                     "if(window.__pbExtStreamFilterDeliver)"
+                     "window.__pbExtStreamFilterDeliver(");
+      pb_sbuf_append_json_str(&js, f->ext_uuid);
+      pb_sbuf_append(&js, ",");
+      pb_sbuf_append_json_str(&js, f->wr_req_id);
+      pb_sbuf_append(&js, ",");
+      pb_sbuf_append_json_str(&js, b64);
+      pb_sbuf_append(&js, ");");
+      free(b64);
+      pb_ext_task *ui_t = pb_ext_make_task(4, -1, 0, f->ext_uuid, js.data);
+      pb_sbuf_free(&js);
+      if (ui_t)
+        cef_post_task(TID_UI, &ui_t->base);
+
+      struct timespec ts;
+      clock_gettime(CLOCK_REALTIME, &ts);
+      ts.tv_nsec += 350000000L;
+      if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+      }
+      pthread_mutex_lock(&g_sf_mu);
+      pb_ext_sf_slot *sl = &g_sf_slots[f->sf_idx];
+      while (sl->in_use && sl->cef_req_id == f->cef_req_id && !sl->done) {
+        if (pthread_cond_timedwait(&sl->cond, &g_sf_mu, &ts) != 0)
+          break;
+      }
+      if (sl->in_use && sl->cef_req_id == f->cef_req_id && sl->done &&
+          !sl->disconnect && sl->out_data != NULL) {
+        f->drain_buf = sl->out_data;
+        f->drain_len = sl->out_len;
+        f->drain_owns_buf = 1;
+        sl->out_data = NULL;
+        sl->out_len = 0;
+        pthread_mutex_lock(&g_ext_reg.mu);
+        int ridx = pb_ext_reg_find_locked(f->ext_uuid);
+        if (ridx >= 0)
+          g_ext_reg.items[ridx].filter_count++;
+        pthread_mutex_unlock(&g_ext_reg.mu);
+      } else {
+        f->drain_buf = f->in_buf;
+        f->drain_len = f->in_len;
+        f->drain_owns_buf = 0;
+      }
+      pthread_mutex_unlock(&g_sf_mu);
+    } else {
+      f->drain_buf = f->in_buf;
+      f->drain_len = f->in_len;
+      f->drain_owns_buf = 0;
+    }
+  }
+
+  if (f->drain_pos < f->drain_len && data_out && data_out_size > 0) {
+    size_t rem = f->drain_len - f->drain_pos;
+    size_t n = rem < data_out_size ? rem : data_out_size;
+    memcpy(data_out, f->drain_buf + f->drain_pos, n);
+    f->drain_pos += n;
+    if (data_out_written) *data_out_written = n;
+    return (f->drain_pos < f->drain_len) ? RESPONSE_FILTER_NEED_MORE_DATA
+                                         : RESPONSE_FILTER_DONE;
+  }
+  return RESPONSE_FILTER_DONE;
+}
+
+static cef_response_filter_t *
+pb_ext_get_stream_filter(cef_request_t *request, cef_response_t *response) {
+  (void)response;
+  if (!request)
+    return NULL;
+  uint64_t cid = request->get_identifier(request);
+  if (cid == 0)
+    return NULL;
+  int found = -1;
+  char wr_id[64] = "";
+  char uuid[64] = "";
+  pthread_mutex_lock(&g_sf_mu);
+  pb_ext_sf_ensure_init_locked();
+  for (int i = 0; i < PB_EXT_MAX_STREAM_FILTERS; ++i) {
+    if (g_sf_slots[i].in_use && g_sf_slots[i].cef_req_id == cid) {
+      found = i;
+      snprintf(wr_id, sizeof(wr_id), "%s", g_sf_slots[i].wr_req_id);
+      snprintf(uuid, sizeof(uuid), "%s", g_sf_slots[i].ext_uuid);
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_sf_mu);
+  if (found < 0)
+    return NULL;
+
+  pb_ext_stream_filter *f =
+      (pb_ext_stream_filter *)calloc(1, sizeof(pb_ext_stream_filter));
+  if (!f)
+    return NULL;
+  atomic_init(&f->ref_count, 1);
+  f->base.base.size = sizeof(cef_response_filter_t);
+  f->base.base.add_ref = sf_add_ref;
+  f->base.base.release = sf_release;
+  f->base.base.has_one_ref = sf_has_one;
+  f->base.base.has_at_least_one_ref = sf_has_any;
+  f->base.init_filter = sf_init_filter;
+  f->base.filter = sf_filter;
+  f->sf_idx = found;
+  f->cef_req_id = cid;
+  snprintf(f->wr_req_id, sizeof(f->wr_req_id), "%s", wr_id);
+  snprintf(f->ext_uuid, sizeof(f->ext_uuid), "%s", uuid);
+  return &f->base;
+}
+
+static pb_ext_wr_slot g_wr_slots[PB_EXT_MAX_PENDING_WR];
+static atomic_uint_fast64_t g_wr_next_id = 1;
 
 static void CEF_CALLBACK ext_task_add_ref(cef_base_ref_counted_t *s) {
   atomic_fetch_add(&((pb_ext_task *)s)->ref_count, 1);
@@ -1007,17 +1318,32 @@ static void pb_ext_wr_complete_on_io(int slot_idx, uint64_t req_id,
         }
         const pb_json *hdrs = pb_json_get(dec, "requestHeaders");
         if (hdrs && hdrs->type == PB_J_ARR && slot->request) {
-          for (size_t i = 0; i < hdrs->item_count; ++i) {
-            const char *hn = pb_json_str(pb_json_get(hdrs->items[i], "name"));
-            const char *hv = pb_json_str(pb_json_get(hdrs->items[i], "value"));
-            if (hn && hn[0] != '\0') {
-              cef_string_t ks = {0}, vs = {0};
-              set_cef_string(&ks, hn);
-              set_cef_string(&vs, hv ? hv : "");
-              slot->request->set_header_by_name(slot->request, &ks, &vs, 1);
-              cef_string_clear(&ks);
-              cef_string_clear(&vs);
+          cef_string_multimap_t nmap = cef_string_multimap_alloc();
+          if (nmap) {
+            for (size_t i = 0; i < hdrs->item_count; ++i) {
+              const char *hn = pb_json_str(pb_json_get(hdrs->items[i], "name"));
+              const char *hv = pb_json_str(pb_json_get(hdrs->items[i], "value"));
+              if (hn && hn[0] != '\0') {
+                if (strcasecmp(hn, "Referer") == 0) {
+                  cef_string_t rv = {0};
+                  set_cef_string(&rv, hv ? hv : "");
+                  slot->request->set_referrer(
+                      slot->request, hv && hv[0] ? &rv : NULL,
+                      hv && hv[0] ? REFERRER_POLICY_DEFAULT
+                                  : REFERRER_POLICY_NO_REFERRER);
+                  cef_string_clear(&rv);
+                } else {
+                  cef_string_t ks = {0}, vs = {0};
+                  set_cef_string(&ks, hn);
+                  set_cef_string(&vs, hv ? hv : "");
+                  cef_string_multimap_append(nmap, &ks, &vs);
+                  cef_string_clear(&ks);
+                  cef_string_clear(&vs);
+                }
+              }
             }
+            slot->request->set_header_map(slot->request, nmap);
+            cef_string_multimap_free(nmap);
           }
         }
       }
@@ -1083,6 +1409,12 @@ static void CEF_CALLBACK ext_task_execute(cef_task_t *self) {
     pb_ext_wr_complete_on_io(t->slot_idx, t->req_id, t->payload);
   } else if (t->kind == 3) {
     pb_ext_wr_complete_on_io(t->slot_idx, t->req_id, NULL);
+  } else if (t->kind == 4) {
+    cef_browser_t *bg = pb_ext_acquire_bg_browser(t->ext_uuid);
+    if (bg && t->payload) {
+      pb_ext_exec_js_on_browser(bg, t->payload, "moz-extension://wr-async");
+      bg->base.release(&bg->base);
+    }
   }
 }
 
@@ -1210,6 +1542,7 @@ static cef_return_value_t pb_ext_intercept_resource_load(
       uint64_t wr_id = atomic_fetch_add(&g_wr_next_id, 1);
       pb_ext_wr_slot *slot = &g_wr_slots[slot_idx];
       slot->id = wr_id;
+      slot->cef_req_id = request->get_identifier(request);
       snprintf(slot->ext_uuid, sizeof(slot->ext_uuid), "%s", matched_uuid);
       snprintf(slot->event_name, sizeof(slot->event_name), "%s", matched_event);
       request->base.add_ref(&request->base);
@@ -1226,11 +1559,17 @@ static cef_return_value_t pb_ext_intercept_resource_load(
       if (ms)
         cef_string_userfree_free(ms);
 
+      cef_string_multimap_t hmap = cef_string_multimap_alloc();
+      if (hmap)
+        request->get_header_map(request, hmap);
+      int64_t tid = pb_ext_tab_app_id(tab);
+
       pb_sbuf js;
-      pb_sbuf_init(&js, 512);
-      char idbuf[64];
+      pb_sbuf_init(&js, 1024);
+      char idbuf[64], tidbuf[32];
       snprintf(idbuf, sizeof(idbuf), "%d:%llu", slot_idx,
                (unsigned long long)wr_id);
+      snprintf(tidbuf, sizeof(tidbuf), "%lld", (long long)tid);
       pb_sbuf_append(&js, "if(window.__pbExtHandleWebRequest)window.__pbExtHandleWebRequest(");
       pb_sbuf_append_json_str(&js, matched_uuid);
       pb_sbuf_append(&js, ",");
@@ -1245,7 +1584,13 @@ static cef_return_value_t pb_ext_intercept_resource_load(
       pb_sbuf_append_json_str(&js, method_buf);
       pb_sbuf_append(&js, ",type:");
       pb_sbuf_append_json_str(&js, rtype_s);
-      pb_sbuf_append(&js, ",tabId:1,frameId:0,requestHeaders:[]});");
+      pb_sbuf_append(&js, ",tabId:");
+      pb_sbuf_append(&js, tidbuf);
+      pb_sbuf_append(&js, ",frameId:0,requestHeaders:");
+      pb_ext_append_header_map_json(&js, hmap);
+      pb_sbuf_append(&js, "});");
+      if (hmap)
+        cef_string_multimap_free(hmap);
 
       pb_ext_task *ui_t =
           pb_ext_make_task(1, slot_idx, wr_id, matched_uuid, js.data);
@@ -1265,6 +1610,136 @@ static cef_return_value_t pb_ext_intercept_resource_load(
     }
   }
   return RV_CONTINUE;
+}
+
+static void pb_ext_on_resource_response(pb_engine_tab *tab,
+                                        cef_request_t *request,
+                                        cef_response_t *response) {
+  if (!request || !response)
+    return;
+  cef_string_userfree_t u = request->get_url(request);
+  char url_buf[2048] = "";
+  copy_cef_string_to_buf(u, url_buf, sizeof(url_buf));
+  if (u)
+    cef_string_userfree_free(u);
+  if (url_buf[0] == '\0' || strncmp(url_buf, "moz-extension://", 16) == 0)
+    return;
+  const char *rtype_s = pb_ext_rtype_name(request->get_resource_type(request));
+
+  char uuids[PB_EXT_MAX_LOADED][64];
+  int n = 0;
+  pthread_mutex_lock(&g_ext_reg.mu);
+  for (int i = 0; i < g_ext_reg.count; ++i) {
+    const pb_ext_record *r = &g_ext_reg.items[i];
+    if (!r->enabled || !r->bg_running)
+      continue;
+    for (int h = 0; h < r->wr_hook_count; ++h) {
+      if (pb_ext_wr_hook_matches_ex(&r->wr_hooks[h], "onHeadersReceived",
+                                    url_buf, rtype_s, 0)) {
+        snprintf(uuids[n++], 64, "%s", r->manifest.uuid);
+        break;
+      }
+    }
+  }
+  pthread_mutex_unlock(&g_ext_reg.mu);
+  if (n == 0)
+    return;
+
+  int status = response->get_status(response);
+  cef_string_multimap_t rmap = cef_string_multimap_alloc();
+  if (rmap)
+    response->get_header_map(response, rmap);
+  int64_t tid = pb_ext_tab_app_id(tab);
+  uint64_t cid = request->get_identifier(request);
+
+  for (int i = 0; i < n; ++i) {
+    pb_sbuf js;
+    pb_sbuf_init(&js, 1024);
+    char numbuf[64];
+    pb_sbuf_append(&js, "if(window.__pbExtDispatch)window.__pbExtDispatch(");
+    pb_sbuf_append_json_str(&js, uuids[i]);
+    pb_sbuf_append(&js, ",'webRequest.onHeadersReceived',[{requestId:");
+    snprintf(numbuf, sizeof(numbuf), "r%llu", (unsigned long long)cid);
+    pb_sbuf_append_json_str(&js, numbuf);
+    pb_sbuf_append(&js, ",url:");
+    pb_sbuf_append_json_str(&js, url_buf);
+    pb_sbuf_append(&js, ",type:");
+    pb_sbuf_append_json_str(&js, rtype_s);
+    snprintf(numbuf, sizeof(numbuf), ",tabId:%lld,statusCode:%d,responseHeaders:",
+             (long long)tid, status);
+    pb_sbuf_append(&js, numbuf);
+    pb_ext_append_header_map_json(&js, rmap);
+    pb_sbuf_append(&js, "}]);");
+    pb_ext_task *ui_t = pb_ext_make_task(4, -1, 0, uuids[i], js.data);
+    pb_sbuf_free(&js);
+    if (ui_t)
+      cef_post_task(TID_UI, &ui_t->base);
+  }
+  if (rmap)
+    cef_string_multimap_free(rmap);
+}
+
+static void pb_ext_on_resource_load_complete(pb_engine_tab *tab,
+                                             cef_request_t *request,
+                                             cef_response_t *response,
+                                             cef_urlrequest_status_t status) {
+  if (!request)
+    return;
+  cef_string_userfree_t u = request->get_url(request);
+  char url_buf[2048] = "";
+  copy_cef_string_to_buf(u, url_buf, sizeof(url_buf));
+  if (u)
+    cef_string_userfree_free(u);
+  if (url_buf[0] == '\0' || strncmp(url_buf, "moz-extension://", 16) == 0)
+    return;
+  const char *rtype_s = pb_ext_rtype_name(request->get_resource_type(request));
+  const char *ev_name =
+      (status == UR_SUCCESS) ? "onCompleted" : "onErrorOccurred";
+
+  char uuids[PB_EXT_MAX_LOADED][64];
+  int n = 0;
+  pthread_mutex_lock(&g_ext_reg.mu);
+  for (int i = 0; i < g_ext_reg.count; ++i) {
+    const pb_ext_record *r = &g_ext_reg.items[i];
+    if (!r->enabled || !r->bg_running)
+      continue;
+    for (int h = 0; h < r->wr_hook_count; ++h) {
+      if (pb_ext_wr_hook_matches_ex(&r->wr_hooks[h], ev_name, url_buf, rtype_s,
+                                    0)) {
+        snprintf(uuids[n++], 64, "%s", r->manifest.uuid);
+        break;
+      }
+    }
+  }
+  pthread_mutex_unlock(&g_ext_reg.mu);
+  if (n == 0)
+    return;
+
+  int code = response ? response->get_status(response) : 0;
+  int64_t tid = pb_ext_tab_app_id(tab);
+  char ev_full[64];
+  snprintf(ev_full, sizeof(ev_full), "webRequest.%s", ev_name);
+  for (int i = 0; i < n; ++i) {
+    pb_sbuf js;
+    pb_sbuf_init(&js, 512);
+    char numbuf[64];
+    pb_sbuf_append(&js, "if(window.__pbExtDispatch)window.__pbExtDispatch(");
+    pb_sbuf_append_json_str(&js, uuids[i]);
+    pb_sbuf_append(&js, ",");
+    pb_sbuf_append_json_str(&js, ev_full);
+    pb_sbuf_append(&js, ",[{url:");
+    pb_sbuf_append_json_str(&js, url_buf);
+    pb_sbuf_append(&js, ",type:");
+    pb_sbuf_append_json_str(&js, rtype_s);
+    snprintf(numbuf, sizeof(numbuf), ",tabId:%lld,statusCode:%d,fromCache:false",
+             (long long)tid, code);
+    pb_sbuf_append(&js, numbuf);
+    pb_sbuf_append(&js, "}]);");
+    pb_ext_task *ui_t = pb_ext_make_task(4, -1, 0, uuids[i], js.data);
+    pb_sbuf_free(&js);
+    if (ui_t)
+      cef_post_task(TID_UI, &ui_t->base);
+  }
 }
 
 // ---- Content Script & CSS Injector + Lifecycle Events ----------------------
@@ -1303,16 +1778,19 @@ static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start) {
     return;
   int is_main = frame->is_main(frame);
 
-  // Snapshot matching extensions under lock, then read files & execute outside lock.
+  // Snapshot matching extensions (static manifest CS + dynamic registered CS).
   pb_ext_manifest list[PB_EXT_MAX_LOADED];
   char tokens[PB_EXT_MAX_LOADED][33];
+  int has_dyn[PB_EXT_MAX_LOADED];
   int count = 0;
   pthread_mutex_lock(&g_ext_reg.mu);
   for (int i = 0; i < g_ext_reg.count; ++i) {
     if (g_ext_reg.items[i].enabled &&
-        g_ext_reg.items[i].manifest.content_script_count > 0) {
+        (g_ext_reg.items[i].manifest.content_script_count > 0 ||
+         g_ext_reg.items[i].dyn_cs_count > 0)) {
       list[count] = g_ext_reg.items[i].manifest;
       snprintf(tokens[count], 33, "%s", g_ext_reg.items[i].cs_token);
+      has_dyn[count] = g_ext_reg.items[i].dyn_cs_count > 0 ? 1 : 0;
       count++;
     }
   }
@@ -1376,6 +1854,91 @@ static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start) {
           cef_string_clear(&url_s);
           free(wrapped);
         }
+      }
+    }
+    // Execute dynamic content scripts (browser.contentScripts.register /
+    // browser.scripting.registerContentScripts).
+    if (has_dyn[i]) {
+      pb_ext_dyn_cs dyn_copy[PB_EXT_MAX_DYN_CS];
+      int dyn_n = 0;
+      pthread_mutex_lock(&g_ext_reg.mu);
+      int ridx = pb_ext_reg_find_locked(m->uuid);
+      if (ridx >= 0) {
+        const pb_ext_record *rec = &g_ext_reg.items[ridx];
+        for (int d = 0; d < rec->dyn_cs_count && dyn_n < PB_EXT_MAX_DYN_CS; ++d) {
+          const pb_ext_dyn_cs *dc = &rec->dyn_cs[d];
+          int want = is_start ? (dc->run_at == 2) : (dc->run_at != 2);
+          if (!want || (!is_main && !dc->all_frames) ||
+              !pb_ext_dyn_cs_matches_url(dc, url))
+            continue;
+          dyn_copy[dyn_n] = *dc;
+          dyn_copy[dyn_n].js_code = dc->js_code ? strdup(dc->js_code) : NULL;
+          dyn_copy[dyn_n].css_code = dc->css_code ? strdup(dc->css_code) : NULL;
+          dyn_n++;
+        }
+      }
+      pthread_mutex_unlock(&g_ext_reg.mu);
+
+      for (int d = 0; d < dyn_n; ++d) {
+        pb_ext_dyn_cs *dc = &dyn_copy[d];
+        for (int k = 0; k < dc->css_file_count; ++k) {
+          char fpath[PATH_MAX + 280];
+          const char *rel = dc->css_files[k];
+          snprintf(fpath, sizeof(fpath), "%s/%s", m->dir,
+                   rel[0] == '/' ? (rel + 1) : rel);
+          char *css = pb_ext_read_file_text(fpath, NULL);
+          if (css) {
+            pb_ext_inject_css_in_frame(frame, m->uuid, css);
+            free(css);
+          }
+        }
+        if (dc->css_code && dc->css_code[0])
+          pb_ext_inject_css_in_frame(frame, m->uuid, dc->css_code);
+
+        if ((dc->js_file_count > 0 || (dc->js_code && dc->js_code[0])) && !mtxt) {
+          char mpath[PATH_MAX + 32];
+          snprintf(mpath, sizeof(mpath), "%s/manifest.json", m->dir);
+          mtxt = pb_ext_read_file_text(mpath, NULL);
+          ltxt = pb_ext_load_locales_text(m->dir, m->default_locale);
+        }
+        for (int k = 0; k < dc->js_file_count; ++k) {
+          char fpath[PATH_MAX + 280];
+          const char *rel = dc->js_files[k];
+          snprintf(fpath, sizeof(fpath), "%s/%s", m->dir,
+                   rel[0] == '/' ? (rel + 1) : rel);
+          char *body = pb_ext_read_file_text(fpath, NULL);
+          if (!body)
+            continue;
+          size_t wlen = 0;
+          char *wrapped = pb_ext_build_content_script_js(
+              m->uuid, m->gecko_id, tokens[i], mtxt, ltxt, body, &wlen);
+          free(body);
+          if (wrapped) {
+            cef_string_t cs = {0}, us = {0};
+            set_cef_string(&cs, wrapped);
+            set_cef_string(&us, "moz-extension://dyn-cs");
+            frame->execute_java_script(frame, &cs, &us, 0);
+            cef_string_clear(&cs);
+            cef_string_clear(&us);
+            free(wrapped);
+          }
+        }
+        if (dc->js_code && dc->js_code[0]) {
+          size_t wlen = 0;
+          char *wrapped = pb_ext_build_content_script_js(
+              m->uuid, m->gecko_id, tokens[i], mtxt, ltxt, dc->js_code, &wlen);
+          if (wrapped) {
+            cef_string_t cs = {0}, us = {0};
+            set_cef_string(&cs, wrapped);
+            set_cef_string(&us, "moz-extension://dyn-cs-inline");
+            frame->execute_java_script(frame, &cs, &us, 0);
+            cef_string_clear(&cs);
+            cef_string_clear(&us);
+            free(wrapped);
+          }
+        }
+        free(dc->js_code);
+        free(dc->css_code);
       }
     }
     free(mtxt);
@@ -1454,6 +2017,303 @@ typedef struct pb_ext_msg_reply {
 
 static pb_ext_msg_reply g_msg_replies[PB_EXT_MAX_MSG_REPLIES];
 static uint64_t g_msg_reply_next = 1;
+
+// ---- Bidirectional Long-Lived Port Router (runtime.connect / tabs.connect) --
+
+#define PB_EXT_MAX_PORTS 64
+typedef struct pb_ext_port_entry {
+  int in_use;
+  char port_id[96];
+  char ext_uuid[64];
+  char name[128];
+  int client_is_cs;
+  cef_browser_t *client_browser;
+  cef_browser_t *peer_browser;
+} pb_ext_port_entry;
+
+static pb_ext_port_entry g_ext_ports[PB_EXT_MAX_PORTS];
+
+static void pb_ext_port_dispatch_js(cef_browser_t *target, int is_cs,
+                                    const char *uuid, const char *kind,
+                                    const char *port_id, const char *name,
+                                    const char *gecko_id, const char *sender_url,
+                                    const pb_json *msg_val) {
+  if (!target)
+    return;
+  pb_sbuf js;
+  pb_sbuf_init(&js, 256);
+  if (is_cs) {
+    pb_sbuf_append(&js, "if(window.__pbCsPortEvents&&window.__pbCsPortEvents[");
+    pb_sbuf_append_json_str(&js, uuid);
+    pb_sbuf_append(&js, "])window.__pbCsPortEvents[");
+    pb_sbuf_append_json_str(&js, uuid);
+    pb_sbuf_append(&js, "](");
+  } else {
+    pb_sbuf_append(&js, "if(window.__pbExtPortEvent)window.__pbExtPortEvent(");
+    pb_sbuf_append_json_str(&js, uuid);
+    pb_sbuf_append(&js, ",");
+  }
+  pb_sbuf_append_json_str(&js, kind);
+  pb_sbuf_append(&js, ",");
+  pb_sbuf_append_json_str(&js, port_id);
+  pb_sbuf_append(&js, ",");
+  pb_sbuf_append_json_str(&js, name ? name : "");
+  pb_sbuf_append(&js, ",{id:");
+  pb_sbuf_append_json_str(&js, gecko_id ? gecko_id : "");
+  if (sender_url && sender_url[0]) {
+    pb_sbuf_append(&js, ",url:");
+    pb_sbuf_append_json_str(&js, sender_url);
+  }
+  pb_sbuf_append(&js, "},");
+  if (msg_val)
+    pb_sbuf_append_json_val(&js, msg_val);
+  else
+    pb_sbuf_append(&js, "null");
+  pb_sbuf_append(&js, ");");
+  pb_ext_exec_js_on_browser(target, js.data, "moz-extension://port-event");
+  pb_sbuf_free(&js);
+}
+
+// ---- Container-Aware browser.cookies.* <-> CefCookieManager Bridge ---------
+
+static cef_cookie_manager_t *
+pb_ext_acquire_cookie_manager(const char *store_id) {
+  cef_request_context_t *ctx = NULL;
+  if (store_id && strcmp(store_id, "firefox-container-1") == 0)
+    ctx = acquire_container_context("personal");
+  else if (store_id && strcmp(store_id, "firefox-container-2") == 0)
+    ctx = acquire_container_context("work");
+  else if (store_id && strcmp(store_id, "firefox-container-3") == 0)
+    ctx = acquire_container_context("banking");
+  else if (store_id && strcmp(store_id, "firefox-container-4") == 0)
+    ctx = acquire_container_context("shopping");
+  else
+    ctx = cef_request_context_get_global_context();
+  if (!ctx)
+    return NULL;
+  cef_cookie_manager_t *cm = ctx->get_cookie_manager(ctx, NULL);
+  ctx->base.release(&ctx->base);
+  return cm;
+}
+
+static void pb_ext_append_cookie_json(pb_sbuf *sb, const cef_cookie_t *c,
+                                      const char *store_id) {
+  char name[256] = "", val[1024] = "", dom[256] = "", path[512] = "";
+  copy_cef_string_to_buf(&c->name, name, sizeof(name));
+  copy_cef_string_to_buf(&c->value, val, sizeof(val));
+  copy_cef_string_to_buf(&c->domain, dom, sizeof(dom));
+  copy_cef_string_to_buf(&c->path, path, sizeof(path));
+  const char *ss = "no_restriction";
+  if (c->same_site == CEF_COOKIE_SAME_SITE_LAX_MODE) ss = "lax";
+  else if (c->same_site == CEF_COOKIE_SAME_SITE_STRICT_MODE) ss = "strict";
+  else if (c->same_site == CEF_COOKIE_SAME_SITE_UNSPECIFIED) ss = "unspecified";
+
+  pb_sbuf_append(sb, "{\"name\":");
+  pb_sbuf_append_json_str(sb, name);
+  pb_sbuf_append(sb, ",\"value\":");
+  pb_sbuf_append_json_str(sb, val);
+  pb_sbuf_append(sb, ",\"domain\":");
+  pb_sbuf_append_json_str(sb, dom);
+  pb_sbuf_append(sb, ",\"hostOnly\":");
+  pb_sbuf_append(sb, (dom[0] != '.') ? "true" : "false");
+  pb_sbuf_append(sb, ",\"path\":");
+  pb_sbuf_append_json_str(sb, path[0] ? path : "/");
+  pb_sbuf_append(sb, ",\"secure\":");
+  pb_sbuf_append(sb, c->secure ? "true" : "false");
+  pb_sbuf_append(sb, ",\"httpOnly\":");
+  pb_sbuf_append(sb, c->httponly ? "true" : "false");
+  pb_sbuf_append(sb, ",\"sameSite\":");
+  pb_sbuf_append_json_str(sb, ss);
+  pb_sbuf_append(sb, ",\"session\":");
+  pb_sbuf_append(sb, c->has_expires ? "false" : "true");
+  if (c->has_expires) {
+    double exp_s = (double)(c->expires.val / 1000000LL - 11644473600LL);
+    char eb[64];
+    snprintf(eb, sizeof(eb), ",\"expirationDate\":%.0f", exp_s);
+    pb_sbuf_append(sb, eb);
+  }
+  pb_sbuf_append(sb, ",\"storeId\":");
+  pb_sbuf_append_json_str(sb, (store_id && store_id[0]) ? store_id
+                                                        : "firefox-default");
+  pb_sbuf_append(sb, ",\"firstPartyDomain\":\"\"}");
+}
+
+static void pb_ext_send_ipc_reply(cef_frame_t *frame, const char *req_id,
+                                  int ok, const char *result_json);
+
+typedef struct pb_ext_cookie_visitor {
+  cef_cookie_visitor_t base;
+  atomic_int ref_count;
+  cef_browser_t *reply_browser;
+  char req_id[96];
+  char store_id[64];
+  char filter_name[256];
+  char filter_domain[256];
+  int single;
+  int matched;
+  int replied;
+  pb_sbuf sb;
+} pb_ext_cookie_visitor;
+
+static void pb_ext_cv_finish(pb_ext_cookie_visitor *v) {
+  if (v->replied)
+    return;
+  v->replied = 1;
+  if (!v->single)
+    pb_sbuf_append(&v->sb, "]");
+  if (v->reply_browser) {
+    cef_frame_t *f = v->reply_browser->get_main_frame(v->reply_browser);
+    if (f) {
+      const char *payload =
+          v->single ? (v->matched ? v->sb.data : "null") : v->sb.data;
+      pb_ext_send_ipc_reply(f, v->req_id, 1, payload);
+      f->base.release(&f->base);
+    }
+    v->reply_browser->base.release(&v->reply_browser->base);
+    v->reply_browser = NULL;
+  }
+}
+
+static void CEF_CALLBACK cv_add_ref(cef_base_ref_counted_t *s) {
+  atomic_fetch_add(&((pb_ext_cookie_visitor *)s)->ref_count, 1);
+}
+static int CEF_CALLBACK cv_release(cef_base_ref_counted_t *s) {
+  pb_ext_cookie_visitor *v = (pb_ext_cookie_visitor *)s;
+  if (atomic_fetch_sub(&v->ref_count, 1) == 1) {
+    pb_ext_cv_finish(v);
+    pb_sbuf_free(&v->sb);
+    free(v);
+    return 1;
+  }
+  return 0;
+}
+static int CEF_CALLBACK cv_has_one(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_cookie_visitor *)s)->ref_count) == 1;
+}
+static int CEF_CALLBACK cv_has_any(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_cookie_visitor *)s)->ref_count) > 0;
+}
+static int CEF_CALLBACK cv_visit(cef_cookie_visitor_t *s,
+                                 const cef_cookie_t *cookie, int count,
+                                 int total, int *deleteCookie) {
+  pb_ext_cookie_visitor *v = (pb_ext_cookie_visitor *)s;
+  if (deleteCookie)
+    *deleteCookie = 0;
+  if (cookie && !v->replied) {
+    char cname[256] = "", cdom[256] = "";
+    copy_cef_string_to_buf(&cookie->name, cname, sizeof(cname));
+    copy_cef_string_to_buf(&cookie->domain, cdom, sizeof(cdom));
+    int ok = 1;
+    if (v->filter_name[0] && strcmp(cname, v->filter_name) != 0)
+      ok = 0;
+    if (ok && v->filter_domain[0] && strstr(cdom, v->filter_domain) == NULL)
+      ok = 0;
+    if (ok) {
+      if (v->single) {
+        pb_ext_append_cookie_json(&v->sb, cookie, v->store_id);
+        v->matched = 1;
+        pb_ext_cv_finish(v);
+        return 0;
+      } else {
+        if (v->matched > 0)
+          pb_sbuf_append(&v->sb, ",");
+        pb_ext_append_cookie_json(&v->sb, cookie, v->store_id);
+        v->matched++;
+      }
+    }
+  }
+  if (count + 1 >= total)
+    pb_ext_cv_finish(v);
+  return 1;
+}
+
+typedef struct pb_ext_set_cookie_cb {
+  cef_set_cookie_callback_t base;
+  atomic_int ref_count;
+  cef_browser_t *reply_browser;
+  char req_id[96];
+  char *cookie_json;
+} pb_ext_set_cookie_cb;
+
+static void CEF_CALLBACK scc_add_ref(cef_base_ref_counted_t *s) {
+  atomic_fetch_add(&((pb_ext_set_cookie_cb *)s)->ref_count, 1);
+}
+static int CEF_CALLBACK scc_release(cef_base_ref_counted_t *s) {
+  pb_ext_set_cookie_cb *cb = (pb_ext_set_cookie_cb *)s;
+  if (atomic_fetch_sub(&cb->ref_count, 1) == 1) {
+    if (cb->reply_browser)
+      cb->reply_browser->base.release(&cb->reply_browser->base);
+    free(cb->cookie_json);
+    free(cb);
+    return 1;
+  }
+  return 0;
+}
+static int CEF_CALLBACK scc_has_one(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_set_cookie_cb *)s)->ref_count) == 1;
+}
+static int CEF_CALLBACK scc_has_any(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_set_cookie_cb *)s)->ref_count) > 0;
+}
+static void CEF_CALLBACK scc_on_complete(cef_set_cookie_callback_t *s,
+                                         int success) {
+  pb_ext_set_cookie_cb *cb = (pb_ext_set_cookie_cb *)s;
+  if (cb->reply_browser) {
+    cef_frame_t *f = cb->reply_browser->get_main_frame(cb->reply_browser);
+    if (f) {
+      pb_ext_send_ipc_reply(f, cb->req_id, 1,
+                            (success && cb->cookie_json) ? cb->cookie_json
+                                                         : "null");
+      f->base.release(&f->base);
+    }
+    cb->reply_browser->base.release(&cb->reply_browser->base);
+    cb->reply_browser = NULL;
+  }
+}
+
+typedef struct pb_ext_del_cookie_cb {
+  cef_delete_cookies_callback_t base;
+  atomic_int ref_count;
+  cef_browser_t *reply_browser;
+  char req_id[96];
+  char *reply_json;
+} pb_ext_del_cookie_cb;
+
+static void CEF_CALLBACK dcc_add_ref(cef_base_ref_counted_t *s) {
+  atomic_fetch_add(&((pb_ext_del_cookie_cb *)s)->ref_count, 1);
+}
+static int CEF_CALLBACK dcc_release(cef_base_ref_counted_t *s) {
+  pb_ext_del_cookie_cb *cb = (pb_ext_del_cookie_cb *)s;
+  if (atomic_fetch_sub(&cb->ref_count, 1) == 1) {
+    if (cb->reply_browser)
+      cb->reply_browser->base.release(&cb->reply_browser->base);
+    free(cb->reply_json);
+    free(cb);
+    return 1;
+  }
+  return 0;
+}
+static int CEF_CALLBACK dcc_has_one(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_del_cookie_cb *)s)->ref_count) == 1;
+}
+static int CEF_CALLBACK dcc_has_any(cef_base_ref_counted_t *s) {
+  return atomic_load(&((pb_ext_del_cookie_cb *)s)->ref_count) > 0;
+}
+static void CEF_CALLBACK dcc_on_complete(cef_delete_cookies_callback_t *s,
+                                         int num_deleted) {
+  pb_ext_del_cookie_cb *cb = (pb_ext_del_cookie_cb *)s;
+  if (cb->reply_browser) {
+    cef_frame_t *f = cb->reply_browser->get_main_frame(cb->reply_browser);
+    if (f) {
+      pb_ext_send_ipc_reply(
+          f, cb->req_id, 1,
+          (num_deleted > 0 && cb->reply_json) ? cb->reply_json : "null");
+      f->base.release(&f->base);
+    }
+    cb->reply_browser->base.release(&cb->reply_browser->base);
+    cb->reply_browser = NULL;
+  }
+}
 
 static void pb_ext_send_ipc_reply(cef_frame_t *frame, const char *req_id,
                                   int ok, const char *result_json) {
@@ -1589,7 +2449,10 @@ static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame,
       strcmp(method, "storage.remove") != 0 &&
       strcmp(method, "storage.clear") != 0 &&
       strcmp(method, "runtime.sendMessage") != 0 &&
-      strcmp(method, "runtime.reply") != 0) {
+      strcmp(method, "runtime.reply") != 0 &&
+      strcmp(method, "port.connect") != 0 &&
+      strcmp(method, "port.post") != 0 &&
+      strcmp(method, "port.disconnect") != 0) {
     free(args_raw);
     pb_ext_send_ipc_reply(frame, req_id, 0, "\"Privileged API denied in content script\"");
     return 1;
@@ -1912,6 +2775,13 @@ static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame,
         snprintf(reply, sizeof(reply), "\"%s\"",
                  r->action_popup_override[0] ? r->action_popup_override
                                              : r->manifest.action_popup);
+      } else if (strcmp(method, "action.setIcon") == 0) {
+        const char *ip = pb_json_str(pb_json_get(args, "path"));
+        if (ip && ip[0]) {
+          snprintf(r->action_icon_override, sizeof(r->action_icon_override),
+                   "%s", ip);
+          pb_ext_record_load_icon_locked(r, ip);
+        }
       } else if (strcmp(method, "action.openPopup") == 0) {
         pb_sbuf act;
         pb_sbuf_init(&act, 128);
@@ -1976,6 +2846,560 @@ static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame,
       }
     }
     pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+
+  // ---- webRequest.filterResponseData (StreamFilter IPC) --------------------
+  } else if (strcmp(method, "webRequest.attachFilter") == 0) {
+    const char *wr_id_str = pb_json_str(pb_json_get(args, "reqId"));
+    if (wr_id_str && wr_id_str[0]) {
+      int slot_idx = -1;
+      unsigned long long rid = 0;
+      uint64_t cid = 0;
+      if (sscanf(wr_id_str, "%d:%llu", &slot_idx, &rid) == 2 &&
+          slot_idx >= 0 && slot_idx < PB_EXT_MAX_PENDING_WR &&
+          g_wr_slots[slot_idx].id == (uint64_t)rid) {
+        cid = g_wr_slots[slot_idx].cef_req_id;
+      }
+      if (cid != 0) {
+        pthread_mutex_lock(&g_sf_mu);
+        pb_ext_sf_ensure_init_locked();
+        for (int i = 0; i < PB_EXT_MAX_STREAM_FILTERS; ++i) {
+          if (!g_sf_slots[i].in_use) {
+            g_sf_slots[i].in_use = 1;
+            g_sf_slots[i].cef_req_id = cid;
+            snprintf(g_sf_slots[i].wr_req_id, sizeof(g_sf_slots[i].wr_req_id),
+                     "%s", wr_id_str);
+            snprintf(g_sf_slots[i].ext_uuid, sizeof(g_sf_slots[i].ext_uuid),
+                     "%s", uuid);
+            g_sf_slots[i].done = 0;
+            g_sf_slots[i].disconnect = 0;
+            free(g_sf_slots[i].out_data);
+            g_sf_slots[i].out_data = NULL;
+            g_sf_slots[i].out_len = 0;
+            break;
+          }
+        }
+        pthread_mutex_unlock(&g_sf_mu);
+      }
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "webRequest.filterClose") == 0) {
+    const char *wr_id_str = pb_json_str(pb_json_get(args, "reqId"));
+    const char *mode = pb_json_str(pb_json_get(args, "mode"));
+    const char *b64 = pb_json_str(pb_json_get(args, "dataB64"));
+    if (wr_id_str && wr_id_str[0]) {
+      pthread_mutex_lock(&g_sf_mu);
+      for (int i = 0; i < PB_EXT_MAX_STREAM_FILTERS; ++i) {
+        if (g_sf_slots[i].in_use &&
+            strcmp(g_sf_slots[i].wr_req_id, wr_id_str) == 0 &&
+            strcmp(g_sf_slots[i].ext_uuid, uuid) == 0) {
+          if (mode && strcmp(mode, "disconnect") == 0) {
+            g_sf_slots[i].disconnect = 1;
+          } else {
+            free(g_sf_slots[i].out_data);
+            g_sf_slots[i].out_data = NULL;
+            g_sf_slots[i].out_len = 0;
+            if (b64 && b64[0]) {
+              size_t dlen = 0;
+              g_sf_slots[i].out_data = pb_base64_decode(b64, strlen(b64), &dlen);
+              g_sf_slots[i].out_len = dlen;
+            } else {
+              g_sf_slots[i].out_data = (uint8_t *)calloc(1, 1);
+              g_sf_slots[i].out_len = 0;
+            }
+          }
+          g_sf_slots[i].done = 1;
+          pthread_cond_signal(&g_sf_slots[i].cond);
+          break;
+        }
+      }
+      pthread_mutex_unlock(&g_sf_mu);
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+
+  // ---- Bidirectional Port Messaging (port.connect / port.post / disconnect) -
+  } else if (strcmp(method, "port.connect") == 0) {
+    const char *pid = pb_json_str(pb_json_get(args, "portId"));
+    const char *pname = pb_json_str(pb_json_get(args, "name"));
+    const char *target = pb_json_str(pb_json_get(args, "target"));
+    const pb_json *jtid = pb_json_get(args, "tabId");
+    if (pid && pid[0]) {
+      cef_browser_t *peer = NULL;
+      int peer_is_cs = 0;
+      if (target && strcmp(target, "tab") == 0 && jtid && jtid->type == PB_J_NUM) {
+        peer = pb_ext_acquire_tab_browser((int64_t)jtid->nval);
+        peer_is_cs = 1;
+      } else {
+        peer = pb_ext_acquire_bg_browser(uuid);
+      }
+      if (peer) {
+        int slot = -1;
+        for (int i = 0; i < PB_EXT_MAX_PORTS; ++i) {
+          if (!g_ext_ports[i].in_use) { slot = i; break; }
+        }
+        if (slot >= 0) {
+          pb_ext_port_entry *pe = &g_ext_ports[slot];
+          memset(pe, 0, sizeof(*pe));
+          pe->in_use = 1;
+          snprintf(pe->port_id, sizeof(pe->port_id), "%s", pid);
+          snprintf(pe->ext_uuid, sizeof(pe->ext_uuid), "%s", uuid);
+          snprintf(pe->name, sizeof(pe->name), "%s", pname ? pname : "");
+          pe->client_is_cs = is_privileged ? 0 : 1;
+          browser->base.add_ref(&browser->base);
+          pe->client_browser = browser;
+          pe->peer_browser = peer;
+          pb_ext_port_dispatch_js(peer, peer_is_cs, uuid, "connect", pid,
+                                  pe->name, ext_gecko_id, frame_url, NULL);
+        } else {
+          peer->base.release(&peer->base);
+        }
+      }
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "port.post") == 0) {
+    const char *pid = pb_json_str(pb_json_get(args, "portId"));
+    const pb_json *msgv = pb_json_get(args, "message");
+    if (pid && pid[0]) {
+      int sender_id = browser->get_identifier(browser);
+      for (int i = 0; i < PB_EXT_MAX_PORTS; ++i) {
+        pb_ext_port_entry *pe = &g_ext_ports[i];
+        if (!pe->in_use || strcmp(pe->port_id, pid) != 0 ||
+            strcmp(pe->ext_uuid, uuid) != 0)
+          continue;
+        int c_id = pe->client_browser ? pe->client_browser->get_identifier(pe->client_browser) : -1;
+        if (sender_id == c_id && pe->peer_browser) {
+          int peer_is_cs = (strncmp(pe->port_id, "pt_", 3) == 0) ? 1 : 0;
+          pb_ext_port_dispatch_js(pe->peer_browser, peer_is_cs, uuid, "message",
+                                  pid, pe->name, ext_gecko_id, frame_url, msgv);
+        } else if (pe->client_browser) {
+          pb_ext_port_dispatch_js(pe->client_browser, pe->client_is_cs, uuid,
+                                  "message", pid, pe->name, ext_gecko_id,
+                                  frame_url, msgv);
+        }
+        break;
+      }
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "port.disconnect") == 0) {
+    const char *pid = pb_json_str(pb_json_get(args, "portId"));
+    if (pid && pid[0]) {
+      int sender_id = browser->get_identifier(browser);
+      for (int i = 0; i < PB_EXT_MAX_PORTS; ++i) {
+        pb_ext_port_entry *pe = &g_ext_ports[i];
+        if (!pe->in_use || strcmp(pe->port_id, pid) != 0 ||
+            strcmp(pe->ext_uuid, uuid) != 0)
+          continue;
+        int c_id = pe->client_browser ? pe->client_browser->get_identifier(pe->client_browser) : -1;
+        if (sender_id == c_id && pe->peer_browser) {
+          int peer_is_cs = (strncmp(pe->port_id, "pt_", 3) == 0) ? 1 : 0;
+          pb_ext_port_dispatch_js(pe->peer_browser, peer_is_cs, uuid,
+                                  "disconnect", pid, pe->name, ext_gecko_id,
+                                  NULL, NULL);
+        } else if (pe->client_browser) {
+          pb_ext_port_dispatch_js(pe->client_browser, pe->client_is_cs, uuid,
+                                  "disconnect", pid, pe->name, ext_gecko_id,
+                                  NULL, NULL);
+        }
+        if (pe->client_browser)
+          pe->client_browser->base.release(&pe->client_browser->base);
+        if (pe->peer_browser)
+          pe->peer_browser->base.release(&pe->peer_browser->base);
+        memset(pe, 0, sizeof(*pe));
+        break;
+      }
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+
+  // ---- Dynamic Content Scripts (browser.contentScripts / browser.scripting) -
+  } else if (strcmp(method, "cs.register") == 0) {
+    const pb_json *arr = pb_json_get(args, "scripts");
+    if (arr && arr->type == PB_J_ARR) {
+      pthread_mutex_lock(&g_ext_reg.mu);
+      int ridx = pb_ext_reg_find_locked(uuid);
+      if (ridx >= 0) {
+        pb_ext_record *r = &g_ext_reg.items[ridx];
+        for (size_t i = 0; i < arr->item_count && r->dyn_cs_count < PB_EXT_MAX_DYN_CS; ++i) {
+          const pb_json *sc = arr->items[i];
+          if (!sc || sc->type != PB_J_OBJ)
+            continue;
+          const char *id = pb_json_str(pb_json_get(sc, "id"));
+          pb_ext_dyn_cs *dc = NULL;
+          if (id && id[0]) {
+            for (int k = 0; k < r->dyn_cs_count; ++k) {
+              if (strcmp(r->dyn_cs[k].id, id) == 0) { dc = &r->dyn_cs[k]; break; }
+            }
+          }
+          if (!dc) {
+            dc = &r->dyn_cs[r->dyn_cs_count++];
+            memset(dc, 0, sizeof(*dc));
+          } else {
+            free(dc->js_code); free(dc->css_code);
+            memset(dc, 0, sizeof(*dc));
+          }
+          snprintf(dc->id, sizeof(dc->id), "%s", (id && id[0]) ? id : "dyn");
+          const pb_json *ma = pb_json_get(sc, "matches");
+          if (ma && ma->type == PB_J_ARR) {
+            for (size_t k = 0; k < ma->item_count && dc->match_count < 8; ++k) {
+              const char *s = pb_json_str(ma->items[k]);
+              if (s && s[0]) snprintf(dc->matches[dc->match_count++], 256, "%s", s);
+            }
+          }
+          const pb_json *ea = pb_json_get(sc, "excludeMatches");
+          if (ea && ea->type == PB_J_ARR) {
+            for (size_t k = 0; k < ea->item_count && dc->exclude_count < 4; ++k) {
+              const char *s = pb_json_str(ea->items[k]);
+              if (s && s[0]) snprintf(dc->exclude_matches[dc->exclude_count++], 256, "%s", s);
+            }
+          }
+          const pb_json *ja = pb_json_get(sc, "js");
+          if (ja && ja->type == PB_J_ARR) {
+            for (size_t k = 0; k < ja->item_count && dc->js_file_count < 4; ++k) {
+              const char *s = pb_json_str(ja->items[k]);
+              if (s && s[0]) snprintf(dc->js_files[dc->js_file_count++], 256, "%s", s);
+            }
+          }
+          const pb_json *ca = pb_json_get(sc, "css");
+          if (ca && ca->type == PB_J_ARR) {
+            for (size_t k = 0; k < ca->item_count && dc->css_file_count < 4; ++k) {
+              const char *s = pb_json_str(ca->items[k]);
+              if (s && s[0]) snprintf(dc->css_files[dc->css_file_count++], 256, "%s", s);
+            }
+          }
+          const char *jcode = pb_json_str(pb_json_get(sc, "jsCode"));
+          if (jcode && jcode[0]) dc->js_code = strdup(jcode);
+          const char *ccode = pb_json_str(pb_json_get(sc, "cssCode"));
+          if (ccode && ccode[0]) dc->css_code = strdup(ccode);
+          const char *ra = pb_json_str(pb_json_get(sc, "runAt"));
+          if (ra && strcmp(ra, "document_start") == 0) dc->run_at = 2;
+          else if (ra && strcmp(ra, "document_end") == 0) dc->run_at = 1;
+          else dc->run_at = 0;
+          const pb_json *af = pb_json_get(sc, "allFrames");
+          dc->all_frames = (af && af->type == PB_J_BOOL && af->bval) ? 1 : 0;
+        }
+      }
+      pthread_mutex_unlock(&g_ext_reg.mu);
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "cs.unregister") == 0) {
+    const pb_json *ids = pb_json_get(args, "ids");
+    pthread_mutex_lock(&g_ext_reg.mu);
+    int ridx = pb_ext_reg_find_locked(uuid);
+    if (ridx >= 0) {
+      pb_ext_record *r = &g_ext_reg.items[ridx];
+      if (!ids || ids->type != PB_J_ARR || ids->item_count == 0) {
+        pb_ext_record_free_dyn_locked(r);
+      } else {
+        for (size_t i = 0; i < ids->item_count; ++i) {
+          const char *id = pb_json_str(ids->items[i]);
+          if (!id) continue;
+          for (int k = 0; k < r->dyn_cs_count;) {
+            if (strcmp(r->dyn_cs[k].id, id) == 0) {
+              free(r->dyn_cs[k].js_code);
+              free(r->dyn_cs[k].css_code);
+              r->dyn_cs[k] = r->dyn_cs[--r->dyn_cs_count];
+            } else {
+              ++k;
+            }
+          }
+        }
+      }
+    }
+    pthread_mutex_unlock(&g_ext_reg.mu);
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "cs.list") == 0) {
+    pb_sbuf out;
+    pb_sbuf_init(&out, 256);
+    pb_sbuf_append(&out, "[");
+    pthread_mutex_lock(&g_ext_reg.mu);
+    int ridx = pb_ext_reg_find_locked(uuid);
+    if (ridx >= 0) {
+      const pb_ext_record *r = &g_ext_reg.items[ridx];
+      for (int i = 0; i < r->dyn_cs_count; ++i) {
+        if (i > 0) pb_sbuf_append(&out, ",");
+        pb_sbuf_append(&out, "{\"id\":");
+        pb_sbuf_append_json_str(&out, r->dyn_cs[i].id);
+        pb_sbuf_append(&out, ",\"matches\":[");
+        for (int k = 0; k < r->dyn_cs[i].match_count; ++k) {
+          if (k > 0) pb_sbuf_append(&out, ",");
+          pb_sbuf_append_json_str(&out, r->dyn_cs[i].matches[k]);
+        }
+        pb_sbuf_append(&out, "]}");
+      }
+    }
+    pthread_mutex_unlock(&g_ext_reg.mu);
+    pb_sbuf_append(&out, "]");
+    pb_ext_send_ipc_reply(frame, req_id, 1, out.data);
+    pb_sbuf_free(&out);
+
+  // ---- Firefox menus / contextMenus CRUD -----------------------------------
+  } else if (strcmp(method, "menus.create") == 0) {
+    const char *mid = pb_json_str(pb_json_get(args, "id"));
+    const char *title = pb_json_str(pb_json_get(args, "title"));
+    const pb_json *ctxs = pb_json_get(args, "contexts");
+    const pb_json *en = pb_json_get(args, "enabled");
+    const pb_json *vis = pb_json_get(args, "visible");
+    if (mid && mid[0] && title && title[0]) {
+      pthread_mutex_lock(&g_ext_reg.mu);
+      int ridx = pb_ext_reg_find_locked(uuid);
+      if (ridx >= 0) {
+        pb_ext_record *r = &g_ext_reg.items[ridx];
+        pb_ext_menu_record *mr = NULL;
+        for (int i = 0; i < r->menu_count; ++i) {
+          if (strcmp(r->menus[i].id, mid) == 0) { mr = &r->menus[i]; break; }
+        }
+        if (!mr && r->menu_count < PB_EXT_MAX_MENUS)
+          mr = &r->menus[r->menu_count++];
+        if (mr) {
+          memset(mr, 0, sizeof(*mr));
+          snprintf(mr->id, sizeof(mr->id), "%s", mid);
+          snprintf(mr->title, sizeof(mr->title), "%s", title);
+          mr->enabled = (en && en->type == PB_J_BOOL) ? en->bval : 1;
+          mr->visible = (vis && vis->type == PB_J_BOOL) ? vis->bval : 1;
+          if (ctxs && ctxs->type == PB_J_ARR && ctxs->item_count > 0) {
+            size_t pos = 0;
+            for (size_t i = 0; i < ctxs->item_count; ++i) {
+              const char *c = pb_json_str(ctxs->items[i]);
+              if (c && c[0]) {
+                int w = snprintf(mr->contexts + pos, sizeof(mr->contexts) - pos,
+                                 "%s%s", pos ? "," : "", c);
+                if (w > 0 && pos + (size_t)w < sizeof(mr->contexts))
+                  pos += (size_t)w;
+              }
+            }
+          } else {
+            snprintf(mr->contexts, sizeof(mr->contexts), "page");
+          }
+        }
+      }
+      pthread_mutex_unlock(&g_ext_reg.mu);
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "menus.update") == 0) {
+    const char *mid = pb_json_str(pb_json_get(args, "id"));
+    const pb_json *props = pb_json_get(args, "props");
+    if (mid && props && props->type == PB_J_OBJ) {
+      pthread_mutex_lock(&g_ext_reg.mu);
+      int ridx = pb_ext_reg_find_locked(uuid);
+      if (ridx >= 0) {
+        pb_ext_record *r = &g_ext_reg.items[ridx];
+        for (int i = 0; i < r->menu_count; ++i) {
+          if (strcmp(r->menus[i].id, mid) == 0) {
+            const char *t = pb_json_str(pb_json_get(props, "title"));
+            if (t) snprintf(r->menus[i].title, sizeof(r->menus[i].title), "%s", t);
+            const pb_json *en = pb_json_get(props, "enabled");
+            if (en && en->type == PB_J_BOOL) r->menus[i].enabled = en->bval;
+            const pb_json *vis = pb_json_get(props, "visible");
+            if (vis && vis->type == PB_J_BOOL) r->menus[i].visible = vis->bval;
+            break;
+          }
+        }
+      }
+      pthread_mutex_unlock(&g_ext_reg.mu);
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "menus.remove") == 0) {
+    const char *mid = pb_json_str(pb_json_get(args, "id"));
+    if (mid) {
+      pthread_mutex_lock(&g_ext_reg.mu);
+      int ridx = pb_ext_reg_find_locked(uuid);
+      if (ridx >= 0) {
+        pb_ext_record *r = &g_ext_reg.items[ridx];
+        for (int i = 0; i < r->menu_count; ++i) {
+          if (strcmp(r->menus[i].id, mid) == 0) {
+            for (int k = i; k + 1 < r->menu_count; ++k)
+              r->menus[k] = r->menus[k + 1];
+            r->menu_count--;
+            break;
+          }
+        }
+      }
+      pthread_mutex_unlock(&g_ext_reg.mu);
+    }
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+  } else if (strcmp(method, "menus.removeAll") == 0) {
+    pthread_mutex_lock(&g_ext_reg.mu);
+    int ridx = pb_ext_reg_find_locked(uuid);
+    if (ridx >= 0)
+      g_ext_reg.items[ridx].menu_count = 0;
+    pthread_mutex_unlock(&g_ext_reg.mu);
+    pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+
+  // ---- Container-Aware browser.cookies.* -----------------------------------
+  } else if (strcmp(method, "cookies.get") == 0 ||
+             strcmp(method, "cookies.getAll") == 0) {
+    const char *store_id = pb_json_str(pb_json_get(args, "storeId"));
+    const char *curl = pb_json_str(pb_json_get(args, "url"));
+    const char *cname = pb_json_str(pb_json_get(args, "name"));
+    const char *cdom = pb_json_str(pb_json_get(args, "domain"));
+    int single = (strcmp(method, "cookies.get") == 0);
+    cef_cookie_manager_t *cm = pb_ext_acquire_cookie_manager(store_id);
+    if (cm) {
+      pb_ext_cookie_visitor *v =
+          (pb_ext_cookie_visitor *)calloc(1, sizeof(pb_ext_cookie_visitor));
+      if (v) {
+        atomic_init(&v->ref_count, 1);
+        v->base.base.size = sizeof(cef_cookie_visitor_t);
+        v->base.base.add_ref = cv_add_ref;
+        v->base.base.release = cv_release;
+        v->base.base.has_one_ref = cv_has_one;
+        v->base.base.has_at_least_one_ref = cv_has_any;
+        v->base.visit = cv_visit;
+        browser->base.add_ref(&browser->base);
+        v->reply_browser = browser;
+        snprintf(v->req_id, sizeof(v->req_id), "%s", req_id);
+        snprintf(v->store_id, sizeof(v->store_id), "%s",
+                 (store_id && store_id[0]) ? store_id : "firefox-default");
+        if (cname) snprintf(v->filter_name, sizeof(v->filter_name), "%s", cname);
+        if (cdom) snprintf(v->filter_domain, sizeof(v->filter_domain), "%s", cdom);
+        v->single = single;
+        pb_sbuf_init(&v->sb, 256);
+        if (!single)
+          pb_sbuf_append(&v->sb, "[");
+        int started = 0;
+        if (curl && curl[0]) {
+          cef_string_t us = {0};
+          set_cef_string(&us, curl);
+          started = cm->visit_url_cookies(cm, &us, 1, &v->base);
+          cef_string_clear(&us);
+        } else {
+          started = cm->visit_all_cookies(cm, &v->base);
+        }
+        if (!started) {
+          pb_ext_cv_finish(v);
+          v->base.base.release(&v->base.base);
+        }
+      } else {
+        pb_ext_send_ipc_reply(frame, req_id, 1, single ? "null" : "[]");
+      }
+      cm->base.release(&cm->base);
+    } else {
+      pb_ext_send_ipc_reply(frame, req_id, 1, single ? "null" : "[]");
+    }
+  } else if (strcmp(method, "cookies.set") == 0) {
+    const char *store_id = pb_json_str(pb_json_get(args, "storeId"));
+    const char *curl = pb_json_str(pb_json_get(args, "url"));
+    const char *cname = pb_json_str(pb_json_get(args, "name"));
+    const char *cval = pb_json_str(pb_json_get(args, "value"));
+    const char *cdom = pb_json_str(pb_json_get(args, "domain"));
+    const char *cpath = pb_json_str(pb_json_get(args, "path"));
+    const pb_json *csec = pb_json_get(args, "secure");
+    const pb_json *chttp = pb_json_get(args, "httpOnly");
+    const pb_json *cexp = pb_json_get(args, "expirationDate");
+    const char *css = pb_json_str(pb_json_get(args, "sameSite"));
+    cef_cookie_manager_t *cm =
+        (curl && curl[0] && cname && cname[0])
+            ? pb_ext_acquire_cookie_manager(store_id)
+            : NULL;
+    if (cm) {
+      cef_cookie_t ck;
+      memset(&ck, 0, sizeof(ck));
+      ck.size = sizeof(cef_cookie_t);
+      set_cef_string(&ck.name, cname);
+      set_cef_string(&ck.value, cval ? cval : "");
+      if (cdom && cdom[0]) set_cef_string(&ck.domain, cdom);
+      set_cef_string(&ck.path, (cpath && cpath[0]) ? cpath : "/");
+      ck.secure = (csec && csec->type == PB_J_BOOL && csec->bval) ? 1 : 0;
+      ck.httponly = (chttp && chttp->type == PB_J_BOOL && chttp->bval) ? 1 : 0;
+      if (cexp && cexp->type == PB_J_NUM) {
+        ck.has_expires = 1;
+        ck.expires.val = ((int64_t)cexp->nval + 11644473600LL) * 1000000LL;
+      }
+      if (css && strcmp(css, "strict") == 0)
+        ck.same_site = CEF_COOKIE_SAME_SITE_STRICT_MODE;
+      else if (css && strcmp(css, "lax") == 0)
+        ck.same_site = CEF_COOKIE_SAME_SITE_LAX_MODE;
+      else if (css && strcmp(css, "no_restriction") == 0)
+        ck.same_site = CEF_COOKIE_SAME_SITE_NO_RESTRICTION;
+      else
+        ck.same_site = CEF_COOKIE_SAME_SITE_UNSPECIFIED;
+
+      pb_sbuf cj;
+      pb_sbuf_init(&cj, 256);
+      pb_ext_append_cookie_json(&cj, &ck, store_id);
+
+      pb_ext_set_cookie_cb *scb =
+          (pb_ext_set_cookie_cb *)calloc(1, sizeof(pb_ext_set_cookie_cb));
+      if (scb) {
+        atomic_init(&scb->ref_count, 1);
+        scb->base.base.size = sizeof(cef_set_cookie_callback_t);
+        scb->base.base.add_ref = scc_add_ref;
+        scb->base.base.release = scc_release;
+        scb->base.base.has_one_ref = scc_has_one;
+        scb->base.base.has_at_least_one_ref = scc_has_any;
+        scb->base.on_complete = scc_on_complete;
+        browser->base.add_ref(&browser->base);
+        scb->reply_browser = browser;
+        snprintf(scb->req_id, sizeof(scb->req_id), "%s", req_id);
+        scb->cookie_json = cj.data;
+        cef_string_t us = {0};
+        set_cef_string(&us, curl);
+        if (!cm->set_cookie(cm, &us, &ck, &scb->base)) {
+          pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+          scb->base.base.release(&scb->base.base);
+        }
+        cef_string_clear(&us);
+      } else {
+        pb_sbuf_free(&cj);
+        pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+      }
+      cef_string_clear(&ck.name);
+      cef_string_clear(&ck.value);
+      cef_string_clear(&ck.domain);
+      cef_string_clear(&ck.path);
+      cm->base.release(&cm->base);
+    } else {
+      pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+    }
+  } else if (strcmp(method, "cookies.remove") == 0) {
+    const char *store_id = pb_json_str(pb_json_get(args, "storeId"));
+    const char *curl = pb_json_str(pb_json_get(args, "url"));
+    const char *cname = pb_json_str(pb_json_get(args, "name"));
+    cef_cookie_manager_t *cm =
+        (curl && curl[0] && cname && cname[0])
+            ? pb_ext_acquire_cookie_manager(store_id)
+            : NULL;
+    if (cm) {
+      pb_sbuf rj;
+      pb_sbuf_init(&rj, 192);
+      pb_sbuf_append(&rj, "{\"url\":");
+      pb_sbuf_append_json_str(&rj, curl);
+      pb_sbuf_append(&rj, ",\"name\":");
+      pb_sbuf_append_json_str(&rj, cname);
+      pb_sbuf_append(&rj, ",\"storeId\":");
+      pb_sbuf_append_json_str(&rj, (store_id && store_id[0]) ? store_id
+                                                             : "firefox-default");
+      pb_sbuf_append(&rj, "}");
+
+      pb_ext_del_cookie_cb *dcb =
+          (pb_ext_del_cookie_cb *)calloc(1, sizeof(pb_ext_del_cookie_cb));
+      if (dcb) {
+        atomic_init(&dcb->ref_count, 1);
+        dcb->base.base.size = sizeof(cef_delete_cookies_callback_t);
+        dcb->base.base.add_ref = dcc_add_ref;
+        dcb->base.base.release = dcc_release;
+        dcb->base.base.has_one_ref = dcc_has_one;
+        dcb->base.base.has_at_least_one_ref = dcc_has_any;
+        dcb->base.on_complete = dcc_on_complete;
+        browser->base.add_ref(&browser->base);
+        dcb->reply_browser = browser;
+        snprintf(dcb->req_id, sizeof(dcb->req_id), "%s", req_id);
+        dcb->reply_json = rj.data;
+        cef_string_t us = {0}, ns = {0};
+        set_cef_string(&us, curl);
+        set_cef_string(&ns, cname);
+        if (!cm->delete_cookies(cm, &us, &ns, &dcb->base)) {
+          pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+          dcb->base.base.release(&dcb->base.base);
+        }
+        cef_string_clear(&us);
+        cef_string_clear(&ns);
+      } else {
+        pb_sbuf_free(&rj);
+        pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+      }
+      cm->base.release(&cm->base);
+    } else {
+      pb_ext_send_ipc_reply(frame, req_id, 1, "null");
+    }
 
   // ---- declarativeNetRequest.updateDynamicRules ----------------------------
   } else if (strcmp(method, "dnr.updateDynamicRules") == 0) {
@@ -2107,9 +3531,34 @@ static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame,
                               ? "{\"id\":0,\"windowId\":1,\"active\":true}"
                               : "null");
   } else if (strcmp(method, "bookmarks.getTree") == 0 ||
-             strcmp(method, "bookmarks.search") == 0 ||
-             strcmp(method, "history.search") == 0) {
-    pb_ext_send_ipc_reply(frame, req_id, 1, "[]");
+             strcmp(method, "bookmarks.search") == 0) {
+    char *bjson = NULL;
+    pthread_mutex_lock(&g_ext_reg.mu);
+    if (g_ext_reg.bookmarks_json)
+      bjson = strdup(g_ext_reg.bookmarks_json);
+    pthread_mutex_unlock(&g_ext_reg.mu);
+    if (strcmp(method, "bookmarks.getTree") == 0) {
+      pb_sbuf tree;
+      pb_sbuf_init(&tree, (bjson ? strlen(bjson) : 4) + 128);
+      pb_sbuf_append(&tree,
+                     "[{\"id\":\"root________\",\"title\":\"\",\"children\":["
+                     "{\"id\":\"toolbar_____\",\"title\":\"Bookmarks Toolbar\",\"children\":");
+      pb_sbuf_append(&tree, bjson ? bjson : "[]");
+      pb_sbuf_append(&tree, "}]}]");
+      pb_ext_send_ipc_reply(frame, req_id, 1, tree.data);
+      pb_sbuf_free(&tree);
+    } else {
+      pb_ext_send_ipc_reply(frame, req_id, 1, bjson ? bjson : "[]");
+    }
+    free(bjson);
+  } else if (strcmp(method, "history.search") == 0) {
+    char *hjson = NULL;
+    pthread_mutex_lock(&g_ext_reg.mu);
+    if (g_ext_reg.history_json)
+      hjson = strdup(g_ext_reg.history_json);
+    pthread_mutex_unlock(&g_ext_reg.mu);
+    pb_ext_send_ipc_reply(frame, req_id, 1, hjson ? hjson : "[]");
+    free(hjson);
   } else {
     pb_ext_send_ipc_reply(frame, req_id, 1, "null");
   }
@@ -2161,6 +3610,9 @@ int pb_engine_ext_remove(const char *uuid) {
   int idx = pb_ext_reg_find_locked(uuid);
   if (idx >= 0) {
     pb_ext_stop_bg_host_locked(&g_ext_reg.items[idx]);
+    pb_ext_record_free_dyn_locked(&g_ext_reg.items[idx]);
+    free(g_ext_reg.items[idx].icon_rgba);
+    g_ext_reg.items[idx].icon_rgba = NULL;
     snprintf(dir_to_rm, sizeof(dir_to_rm), "%s",
              g_ext_reg.items[idx].manifest.dir);
     for (int i = idx; i + 1 < g_ext_reg.count; ++i)
@@ -2179,6 +3631,55 @@ int pb_engine_ext_list(pb_engine_ext_info *out_items, int max_count) {
   return pb_ext_reg_list(out_items, max_count);
 }
 
+int pb_engine_ext_copy_icon_rgba(const char *uuid, uint8_t *dst_rgba,
+                                 size_t dst_bytes, int *out_w, int *out_h,
+                                 uint64_t *out_rev) {
+  return pb_ext_reg_copy_icon_rgba(uuid, dst_rgba, dst_bytes, out_w, out_h,
+                                   out_rev);
+}
+
+int pb_engine_ext_list_menus(pb_engine_ext_menu_item *out_items,
+                             int max_count) {
+  return pb_ext_reg_list_menus(out_items, max_count);
+}
+
+void pb_engine_ext_click_menu(const char *uuid, const char *menu_id,
+                              uint64_t tab_id, const char *page_url,
+                              const char *link_url, const char *selection) {
+  if (!uuid || !menu_id)
+    return;
+  cef_browser_t *bg = pb_ext_acquire_bg_browser(uuid);
+  if (!bg)
+    return;
+  pb_sbuf js;
+  pb_sbuf_init(&js, 384);
+  char idstr[32];
+  snprintf(idstr, sizeof(idstr), "%llu",
+           (unsigned long long)(tab_id ? tab_id : 1));
+  pb_sbuf_append(&js, "if(window.__pbExtDispatch)window.__pbExtDispatch(");
+  pb_sbuf_append_json_str(&js, uuid);
+  pb_sbuf_append(&js, ",'menus.onClicked',[{menuItemId:");
+  pb_sbuf_append_json_str(&js, menu_id);
+  pb_sbuf_append(&js, ",pageUrl:");
+  pb_sbuf_append_json_str(&js, page_url ? page_url : "");
+  if (link_url && link_url[0]) {
+    pb_sbuf_append(&js, ",linkUrl:");
+    pb_sbuf_append_json_str(&js, link_url);
+  }
+  if (selection && selection[0]) {
+    pb_sbuf_append(&js, ",selectionText:");
+    pb_sbuf_append_json_str(&js, selection);
+  }
+  pb_sbuf_append(&js, ",editable:false},{id:");
+  pb_sbuf_append(&js, idstr);
+  pb_sbuf_append(&js, ",url:");
+  pb_sbuf_append_json_str(&js, page_url ? page_url : "");
+  pb_sbuf_append(&js, ",active:true,windowId:1}]);");
+  pb_ext_exec_js_on_browser(bg, js.data, "moz-extension://menu-click");
+  pb_sbuf_free(&js);
+  bg->base.release(&bg->base);
+}
+
 void pb_engine_ext_sync_tabs(const char *tabs_json) {
   if (!tabs_json)
     return;
@@ -2190,6 +3691,30 @@ void pb_engine_ext_sync_tabs(const char *tabs_json) {
   pthread_mutex_lock(&g_ext_reg.mu);
   free(g_ext_reg.tabs_json);
   g_ext_reg.tabs_json = cp;
+  pthread_mutex_unlock(&g_ext_reg.mu);
+}
+
+void pb_engine_ext_sync_bookmarks(const char *bookmarks_json) {
+  if (!bookmarks_json)
+    return;
+  char *cp = strdup(bookmarks_json);
+  if (!cp)
+    return;
+  pthread_mutex_lock(&g_ext_reg.mu);
+  free(g_ext_reg.bookmarks_json);
+  g_ext_reg.bookmarks_json = cp;
+  pthread_mutex_unlock(&g_ext_reg.mu);
+}
+
+void pb_engine_ext_sync_history(const char *history_json) {
+  if (!history_json)
+    return;
+  char *cp = strdup(history_json);
+  if (!cp)
+    return;
+  pthread_mutex_lock(&g_ext_reg.mu);
+  free(g_ext_reg.history_json);
+  g_ext_reg.history_json = cp;
   pthread_mutex_unlock(&g_ext_reg.mu);
 }
 

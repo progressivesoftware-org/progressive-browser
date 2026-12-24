@@ -61,6 +61,8 @@ struct program {
   std::chrono::steady_clock::time_point dirty_since{};
   std::string last_window_title;
   std::string last_ext_tabs_json;
+  std::string last_ext_bookmarks_json;
+  std::string last_ext_history_json;
 
   explicit program(const launch_options &opts)
       : state(initial_state()),
@@ -428,6 +430,34 @@ struct program {
     if (j != last_ext_tabs_json) {
       last_ext_tabs_json = j;
       engine.sync_extension_tabs(j);
+    }
+
+    std::string bj = "[";
+    for (std::size_t i = 0; i < state.bookmarks.size(); ++i) {
+      const auto &b = state.bookmarks[i];
+      if (i > 0) bj.push_back(',');
+      bj += "{\"id\":\"bm_" + std::to_string(i + 1) + "\",\"title\":" +
+            json_escape(b.title) + ",\"url\":" + json_escape(b.url) + "}";
+    }
+    bj.push_back(']');
+    if (bj != last_ext_bookmarks_json) {
+      last_ext_bookmarks_json = bj;
+      engine.sync_extension_bookmarks(bj);
+    }
+
+    std::string hj = "[";
+    const std::size_t h_max = std::min<std::size_t>(state.history_log.size(), 64);
+    for (std::size_t i = 0; i < h_max; ++i) {
+      const auto &h = state.history_log[i];
+      if (i > 0) hj.push_back(',');
+      hj += "{\"id\":\"h_" + std::to_string(i + 1) + "\",\"title\":" +
+            json_escape(h.title) + ",\"url\":" + json_escape(h.url) +
+            ",\"visitCount\":1}";
+    }
+    hj.push_back(']');
+    if (hj != last_ext_history_json) {
+      last_ext_history_json = hj;
+      engine.sync_extension_history(hj);
     }
   }
 
@@ -1191,6 +1221,15 @@ struct program {
               engine.close_extension_popup();
               state.active_ext_popup_uuid.clear();
               state.active_ext_popup_title.clear();
+            },
+            [&](const click_extension_menu &r) {
+              const tab *active = state.current_tab();
+              const std::string purl = active ? active->url : std::string{};
+              const std::string lurl = state.context_menu.link_url;
+              const std::string sel = state.context_menu.selection;
+              state.context_menu = {};
+              engine.click_extension_menu(r.uuid, r.menu_id, state.active_tab,
+                                          purl, lurl, sel);
             },
             [&](const set_prefs_section &r) {
               state.prefs_section = r.section;
@@ -2167,6 +2206,7 @@ struct program {
 
     sync_extension_tabs_json();
     state.extensions = engine.poll_extensions();
+    state.extension_menus = engine.poll_extension_menus();
     process_extension_actions();
   }
 

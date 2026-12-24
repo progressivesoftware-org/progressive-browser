@@ -14,10 +14,11 @@
 #include <strings.h>
 
 #define PB_EXT_MAX_BG_SCRIPTS 16
-#define PB_EXT_MAX_CONTENT_SCRIPTS 16
+#define PB_EXT_MAX_CONTENT_SCRIPTS 32
 #define PB_EXT_MAX_CS_ITEMS 16
 #define PB_EXT_MAX_PERMS 32
-#define PB_EXT_MAX_DNR_RULES 128
+#define PB_EXT_MAX_DNR_RULES 512
+#define PB_EXT_MAX_WAR 32
 
 // ---- Compact Pure-C11 JSON DOM ---------------------------------------------
 
@@ -557,6 +558,9 @@ typedef struct pb_ext_manifest {
 
   pb_ext_dnr_rule dnr_rules[PB_EXT_MAX_DNR_RULES];
   int dnr_rule_count;
+
+  char web_accessible[PB_EXT_MAX_WAR][192];
+  int web_accessible_count;
 } pb_ext_manifest;
 
 static inline void pb_ext_make_uuid(const char *seed, char *out,
@@ -959,9 +963,43 @@ static inline int pb_ext_parse_manifest_dir(const char *ext_dir,
     }
   }
 
+  // web_accessible_resources (MV2 string[] or MV3 {resources:[]}[]).
+  const pb_json *war = pb_json_get(root, "web_accessible_resources");
+  if (war && war->type == PB_J_ARR) {
+    for (size_t i = 0; i < war->item_count && out->web_accessible_count < PB_EXT_MAX_WAR; ++i) {
+      const pb_json *it = war->items[i];
+      if (it && it->type == PB_J_STR && it->sval && it->sval[0]) {
+        snprintf(out->web_accessible[out->web_accessible_count++], 192, "%s",
+                 it->sval[0] == '/' ? (it->sval + 1) : it->sval);
+      } else if (it && it->type == PB_J_OBJ) {
+        const pb_json *ra = pb_json_get(it, "resources");
+        if (ra && ra->type == PB_J_ARR) {
+          for (size_t k = 0; k < ra->item_count && out->web_accessible_count < PB_EXT_MAX_WAR; ++k) {
+            const char *s = pb_json_str(ra->items[k]);
+            if (s && s[0])
+              snprintf(out->web_accessible[out->web_accessible_count++], 192, "%s",
+                       s[0] == '/' ? (s + 1) : s);
+          }
+        }
+      }
+    }
+  }
+
   pb_json_free(msgs);
   pb_json_free(root);
   return 1;
+}
+
+static inline int pb_ext_is_web_accessible(const pb_ext_manifest *m,
+                                           const char *rel_path) {
+  if (!m || !rel_path)
+    return 0;
+  const char *p = rel_path[0] == '/' ? (rel_path + 1) : rel_path;
+  for (int i = 0; i < m->web_accessible_count; ++i) {
+    if (pb_ext_wildcard_match(m->web_accessible[i], p))
+      return 1;
+  }
+  return 0;
 }
 
 static inline int pb_ext_cs_matches_url(const pb_ext_content_script *cs,

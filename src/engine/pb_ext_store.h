@@ -20,12 +20,14 @@
 #include <unistd.h>
 
 #define PB_EXT_MAX_LOADED 32
-#define PB_EXT_MAX_WR_HOOKS 8
+#define PB_EXT_MAX_WR_HOOKS 16
 #define PB_EXT_MAX_WR_PATTERNS 8
 #define PB_EXT_MAX_UI_ACTIONS 32
+#define PB_EXT_MAX_MENUS 16
+#define PB_EXT_MAX_DYN_CS 16
 
 typedef struct pb_ext_wr_hook {
-  char event_name[32]; // "onBeforeRequest" or "onBeforeSendHeaders"
+  char event_name[32]; // onBeforeRequest, onBeforeSendHeaders, onHeadersReceived, onCompleted, onErrorOccurred
   int blocking;
   char patterns[PB_EXT_MAX_WR_PATTERNS][256];
   int pattern_count;
@@ -33,20 +35,95 @@ typedef struct pb_ext_wr_hook {
   int type_count;
 } pb_ext_wr_hook;
 
+typedef struct pb_ext_menu_record {
+  char id[128];
+  char title[256];
+  char contexts[128]; // comma-separated: "all", "page", "link", "selection", "editable", "image"
+  int enabled;
+  int visible;
+} pb_ext_menu_record;
+
+typedef struct pb_ext_dyn_cs {
+  char id[128];
+  char matches[8][256];
+  int match_count;
+  char exclude_matches[4][256];
+  int exclude_count;
+  char js_files[4][256];
+  int js_file_count;
+  char css_files[4][256];
+  int css_file_count;
+  char *js_code;  // optional inline code from browser.contentScripts.register
+  char *css_code; // optional inline CSS
+  int run_at;     // 0=document_idle, 1=document_end, 2=document_start
+  int all_frames;
+} pb_ext_dyn_cs;
+
 typedef struct pb_ext_record {
   pb_ext_manifest manifest;
   char cs_token[33]; // 128-bit hex capability token for content scripts
   int enabled;
   int bg_running;
   int blocked_count;
+  int filter_count;
   char badge_text[32];
   char badge_color[32];
   char action_title_override[256];
   char action_popup_override[256];
+  char action_icon_override[256];
+  uint8_t *icon_rgba;
+  int icon_w;
+  int icon_h;
+  uint64_t icon_rev;
   pb_ext_wr_hook wr_hooks[PB_EXT_MAX_WR_HOOKS];
   int wr_hook_count;
+  pb_ext_menu_record menus[PB_EXT_MAX_MENUS];
+  int menu_count;
+  pb_ext_dyn_cs dyn_cs[PB_EXT_MAX_DYN_CS];
+  int dyn_cs_count;
   void *bg_host; // opaque pointer to CEF background host struct (managed by cef_capi.c)
 } pb_ext_record;
+
+static inline void pb_ext_record_free_dyn_locked(pb_ext_record *r) {
+  if (!r)
+    return;
+  for (int i = 0; i < r->dyn_cs_count; ++i) {
+    free(r->dyn_cs[i].js_code);
+    free(r->dyn_cs[i].css_code);
+    r->dyn_cs[i].js_code = NULL;
+    r->dyn_cs[i].css_code = NULL;
+  }
+  r->dyn_cs_count = 0;
+}
+
+static inline void pb_ext_record_load_icon_locked(pb_ext_record *r,
+                                                  const char *rel_override) {
+  if (!r)
+    return;
+  const char *rel = (rel_override && rel_override[0])
+                        ? rel_override
+                        : (r->action_icon_override[0]
+                               ? r->action_icon_override
+                               : (r->manifest.action_icon[0]
+                                      ? r->manifest.action_icon
+                                      : r->manifest.icon_path));
+  if (!rel || rel[0] == '\0')
+    return;
+  const char *clean = rel[0] == '/' ? (rel + 1) : rel;
+  if (!pb_zip_is_safe_relpath(clean))
+    return;
+  char full[PATH_MAX + 280];
+  snprintf(full, sizeof(full), "%s/%s", r->manifest.dir, clean);
+  uint8_t *rgba = NULL;
+  int iw = 0, ih = 0;
+  if (pb_png_decode_file_rgba(full, &rgba, &iw, &ih)) {
+    free(r->icon_rgba);
+    r->icon_rgba = rgba;
+    r->icon_w = iw;
+    r->icon_h = ih;
+    r->icon_rev++;
+  }
+}
 
 // ---- Dynamic string buffer for safe JSON serialization ---------------------
 
@@ -320,10 +397,14 @@ static inline int pb_ext_storage_clear(const char *ext_dir, const char *area) {
 
 // ---- webRequest hook matching ----------------------------------------------
 
-static inline int pb_ext_wr_hook_matches(const pb_ext_wr_hook *h,
-                                         const char *ev_name, const char *url,
-                                         const char *rtype_str) {
-  if (!h || !h->blocking || strcmp(h->event_name, ev_name) != 0)
+static inline int pb_ext_wr_hook_matches_ex(const pb_ext_wr_hook *h,
+                                            const char *ev_name,
+                                            const char *url,
+                                            const char *rtype_str,
+                                            int require_blocking) {
+  if (!h || strcmp(h->event_name, ev_name) != 0)
+    return 0;
+  if (require_blocking && !h->blocking)
     return 0;
   if (h->type_count > 0 && rtype_str) {
     int type_ok = 0;
@@ -345,6 +426,32 @@ static inline int pb_ext_wr_hook_matches(const pb_ext_wr_hook *h,
   return 0;
 }
 
+static inline int pb_ext_wr_hook_matches(const pb_ext_wr_hook *h,
+                                         const char *ev_name, const char *url,
+                                         const char *rtype_str) {
+  return pb_ext_wr_hook_matches_ex(h, ev_name, url, rtype_str, 1);
+}
+
+static inline int pb_ext_dyn_cs_matches_url(const pb_ext_dyn_cs *cs,
+                                            const char *url) {
+  if (!cs || !url)
+    return 0;
+  int matched = 0;
+  for (int i = 0; i < cs->match_count; ++i) {
+    if (pb_ext_match_pattern(cs->matches[i], url)) {
+      matched = 1;
+      break;
+    }
+  }
+  if (!matched)
+    return 0;
+  for (int i = 0; i < cs->exclude_count; ++i) {
+    if (pb_ext_match_pattern(cs->exclude_matches[i], url))
+      return 0;
+  }
+  return 1;
+}
+
 // ---- Global Extension Registry State ---------------------------------------
 
 typedef struct pb_ext_registry {
@@ -354,8 +461,10 @@ typedef struct pb_ext_registry {
   pb_ext_record items[PB_EXT_MAX_LOADED];
   int count;
 
-  // Latest tab metadata JSON pushed from C++ program.cc for browser.tabs.*
+  // Latest tab/bookmark/history JSON pushed from C++ program.cc
   char *tabs_json;
+  char *bookmarks_json;
+  char *history_json;
 
   // Ring queue of browser UI actions requested by extensions (tabs.create, etc.)
   char *ui_actions[PB_EXT_MAX_UI_ACTIONS];
@@ -480,6 +589,7 @@ static inline void pb_ext_reg_init_root(const char *profile_dir) {
           pb_ext_gen_token(rec->cs_token);
           rec->enabled = (en && en->type == PB_J_BOOL) ? en->bval : 1;
           snprintf(rec->badge_color, sizeof(rec->badge_color), "#4A6CF7");
+          pb_ext_record_load_icon_locked(rec, NULL);
           g_ext_reg.count++;
         }
       }
@@ -583,14 +693,22 @@ static inline int pb_ext_reg_install_from_path(const char *source_path,
   }
   pb_ext_record *rec = &g_ext_reg.items[idx];
   void *old_bg = rec->bg_host;
+  pb_ext_record_free_dyn_locked(rec);
+  free(rec->icon_rgba);
+  rec->icon_rgba = NULL;
+  rec->icon_w = 0;
+  rec->icon_h = 0;
   rec->manifest = parsed;
   rec->bg_host = old_bg;
   if (rec->cs_token[0] == '\0')
     pb_ext_gen_token(rec->cs_token);
   rec->enabled = 1;
   rec->wr_hook_count = 0;
+  rec->menu_count = 0;
+  rec->action_icon_override[0] = '\0';
   if (rec->badge_color[0] == '\0')
     snprintf(rec->badge_color, sizeof(rec->badge_color), "#4A6CF7");
+  pb_ext_record_load_icon_locked(rec, NULL);
   pb_ext_reg_save_index_locked();
   pthread_mutex_unlock(&g_ext_reg.mu);
 
@@ -640,6 +758,65 @@ static inline int pb_ext_reg_list(pb_engine_ext_info *out_items,
     o->webrequest_hook_count = r->wr_hook_count;
     o->dnr_rule_count = r->manifest.dnr_rule_count;
     o->blocked_count = r->blocked_count;
+    o->menu_count = r->menu_count;
+    o->dynamic_cs_count = r->dyn_cs_count;
+    o->filter_count = r->filter_count;
+    o->icon_w = r->icon_w;
+    o->icon_h = r->icon_h;
+    o->icon_rev = r->icon_rev;
+  }
+  pthread_mutex_unlock(&g_ext_reg.mu);
+  return n;
+}
+
+static inline int pb_ext_reg_copy_icon_rgba(const char *uuid, uint8_t *dst_rgba,
+                                            size_t dst_bytes, int *out_w,
+                                            int *out_h, uint64_t *out_rev) {
+  if (!uuid || !dst_rgba || !out_w || !out_h || !out_rev)
+    return 0;
+  int ok = 0;
+  pthread_mutex_lock(&g_ext_reg.mu);
+  int idx = pb_ext_reg_find_locked(uuid);
+  if (idx >= 0) {
+    const pb_ext_record *r = &g_ext_reg.items[idx];
+    size_t need = (r->icon_w > 0 && r->icon_h > 0)
+                      ? (size_t)r->icon_w * (size_t)r->icon_h * 4u
+                      : 0u;
+    if (r->icon_rgba && need > 0u && dst_bytes >= need) {
+      memcpy(dst_rgba, r->icon_rgba, need);
+      *out_w = r->icon_w;
+      *out_h = r->icon_h;
+      *out_rev = r->icon_rev;
+      ok = 1;
+    }
+  }
+  pthread_mutex_unlock(&g_ext_reg.mu);
+  return ok;
+}
+
+static inline int pb_ext_reg_list_menus(pb_engine_ext_menu_item *out_items,
+                                        int max_count) {
+  if (!out_items || max_count <= 0)
+    return 0;
+  int n = 0;
+  pthread_mutex_lock(&g_ext_reg.mu);
+  for (int i = 0; i < g_ext_reg.count && n < max_count; ++i) {
+    const pb_ext_record *r = &g_ext_reg.items[i];
+    if (!r->enabled)
+      continue;
+    for (int m = 0; m < r->menu_count && n < max_count; ++m) {
+      const pb_ext_menu_record *mr = &r->menus[m];
+      if (!mr->visible || !mr->enabled || mr->title[0] == '\0')
+        continue;
+      pb_engine_ext_menu_item *o = &out_items[n++];
+      memset(o, 0, sizeof(*o));
+      snprintf(o->ext_uuid, sizeof(o->ext_uuid), "%s", r->manifest.uuid);
+      snprintf(o->ext_name, sizeof(o->ext_name), "%s", r->manifest.name);
+      snprintf(o->menu_id, sizeof(o->menu_id), "%s", mr->id);
+      snprintf(o->title, sizeof(o->title), "%s", mr->title);
+      snprintf(o->contexts, sizeof(o->contexts), "%s",
+               mr->contexts[0] ? mr->contexts : "page");
+    }
   }
   pthread_mutex_unlock(&g_ext_reg.mu);
   return n;

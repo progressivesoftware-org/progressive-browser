@@ -537,14 +537,79 @@ public:
           .webrequest_hook_count = s.webrequest_hook_count,
           .dnr_rule_count = s.dnr_rule_count,
           .blocked_count = s.blocked_count,
+          .menu_count = s.menu_count,
+          .dynamic_cs_count = s.dynamic_cs_count,
+          .filter_count = s.filter_count,
+          .icon_w = s.icon_w,
+          .icon_h = s.icon_h,
+          .icon_rev = s.icon_rev,
       });
     }
     return out;
   }
 
+  [[nodiscard]] bool copy_extension_icon_if_newer(
+      std::string_view uuid, std::uint64_t target_rev, int expect_w,
+      int expect_h, std::uint64_t &io_rev, std::vector<std::uint8_t> &rgba,
+      int &out_w, int &out_h) const {
+    if (target_rev == 0 || target_rev == io_rev || expect_w <= 0 ||
+        expect_h <= 0)
+      return false;
+    const std::size_t need =
+        static_cast<std::size_t>(expect_w) * static_cast<std::size_t>(expect_h) * 4u;
+    if (rgba.size() < need)
+      rgba.resize(need);
+    const std::string u(uuid);
+    std::uint64_t got_rev = 0;
+    if (!pb_engine_ext_copy_icon_rgba(u.c_str(), rgba.data(), rgba.size(),
+                                      &out_w, &out_h, &got_rev))
+      return false;
+    io_rev = got_rev;
+    return true;
+  }
+
+  [[nodiscard]] std::vector<extension_menu_entry> poll_extension_menus() const {
+    std::array<pb_engine_ext_menu_item, 32> buf{};
+    const int n =
+        pb_engine_ext_list_menus(buf.data(), static_cast<int>(buf.size()));
+    std::vector<extension_menu_entry> out;
+    out.reserve(static_cast<std::size_t>(std::max(0, n)));
+    for (int i = 0; i < n; ++i) {
+      const auto &s = buf[static_cast<std::size_t>(i)];
+      out.push_back(extension_menu_entry{
+          .ext_uuid = s.ext_uuid,
+          .ext_name = s.ext_name,
+          .menu_id = s.menu_id,
+          .title = s.title,
+          .contexts = s.contexts,
+      });
+    }
+    return out;
+  }
+
+  void click_extension_menu(std::string_view uuid, std::string_view menu_id,
+                            tab_id active_id, std::string_view page_url,
+                            std::string_view link_url,
+                            std::string_view selection) {
+    const std::string u(uuid), mid(menu_id), pu(page_url), lu(link_url),
+        sel(selection);
+    pb_engine_ext_click_menu(u.c_str(), mid.c_str(), active_id.value,
+                             pu.c_str(), lu.c_str(), sel.c_str());
+  }
+
   void sync_extension_tabs(std::string_view tabs_json) {
     const std::string j(tabs_json);
     pb_engine_ext_sync_tabs(j.c_str());
+  }
+
+  void sync_extension_bookmarks(std::string_view bookmarks_json) {
+    const std::string j(bookmarks_json);
+    pb_engine_ext_sync_bookmarks(j.c_str());
+  }
+
+  void sync_extension_history(std::string_view history_json) {
+    const std::string j(history_json);
+    pb_engine_ext_sync_history(j.c_str());
   }
 
   [[nodiscard]] std::optional<std::string> poll_extension_action() {

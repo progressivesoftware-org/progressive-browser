@@ -145,6 +145,20 @@ struct extension_entry {
   int webrequest_hook_count = 0;
   int dnr_rule_count = 0;
   int blocked_count = 0;
+  int menu_count = 0;
+  int dynamic_cs_count = 0;
+  int filter_count = 0;
+  int icon_w = 0;
+  int icon_h = 0;
+  std::uint64_t icon_rev = 0;
+};
+
+struct extension_menu_entry {
+  std::string ext_uuid;
+  std::string ext_name;
+  std::string menu_id;
+  std::string title;
+  std::string contexts;
 };
 
 struct find_state {
@@ -345,6 +359,7 @@ struct browser_state {
   std::vector<history_entry> history_log;
   std::vector<download_entry> downloads;
   std::vector<extension_entry> extensions;
+  std::vector<extension_menu_entry> extension_menus;
   std::string ext_status_msg;
   bool ext_menu_open = false;
   std::string active_ext_popup_uuid;

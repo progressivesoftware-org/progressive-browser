@@ -627,4 +627,306 @@ static inline void pb_zip_remove_dir_recursive(const char *dir_path,
   rmdir(dir_path);
 }
 
+// ---- Pure-C11 Base64 encode/decode (for StreamFilter ArrayBuffer IPC) ------
+
+static inline char *pb_base64_encode(const uint8_t *src, size_t len,
+                                     size_t *out_len) {
+  static const char kB64[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  size_t olen = ((len + 2u) / 3u) * 4u;
+  char *out = (char *)malloc(olen + 1u);
+  if (!out)
+    return NULL;
+  size_t o = 0;
+  for (size_t i = 0; i < len; i += 3u) {
+    uint32_t v = ((uint32_t)src[i]) << 16;
+    if (i + 1u < len)
+      v |= ((uint32_t)src[i + 1u]) << 8;
+    if (i + 2u < len)
+      v |= (uint32_t)src[i + 2u];
+    out[o++] = kB64[(v >> 18) & 0x3Fu];
+    out[o++] = kB64[(v >> 12) & 0x3Fu];
+    out[o++] = (i + 1u < len) ? kB64[(v >> 6) & 0x3Fu] : '=';
+    out[o++] = (i + 2u < len) ? kB64[v & 0x3Fu] : '=';
+  }
+  out[o] = '\0';
+  if (out_len)
+    *out_len = o;
+  return out;
+}
+
+static inline int pb_b64_val(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+  if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+  if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+static inline uint8_t *pb_base64_decode(const char *b64, size_t len,
+                                        size_t *out_len) {
+  if (!b64)
+    return NULL;
+  uint8_t *out = (uint8_t *)malloc((len * 3u) / 4u + 4u);
+  if (!out)
+    return NULL;
+  size_t o = 0;
+  uint32_t acc = 0;
+  int bits = 0;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char ch = (unsigned char)b64[i];
+    if (ch == '=')
+      break;
+    int v = pb_b64_val(ch);
+    if (v < 0)
+      continue;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[o++] = (uint8_t)((acc >> bits) & 0xFFu);
+    }
+  }
+  if (out_len)
+    *out_len = o;
+  return out;
+}
+
+// ---- Pure-C11 PNG-to-RGBA8888 Decoder (reusing pb_zip_inflate) -------------
+// Supports standard non-interlaced PNG icons (RGB, RGBA, Gray, Gray+Alpha,
+// 1/2/4/8-bit Indexed PLTE + tRNS) up to 256x256 for Firefox add-on icons.
+
+static inline uint32_t pb_png_be32(const uint8_t *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+         ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static inline uint8_t pb_png_paeth(uint8_t a, uint8_t b, uint8_t c) {
+  int p = (int)a + (int)b - (int)c;
+  int pa = p - (int)a; if (pa < 0) pa = -pa;
+  int pb = p - (int)b; if (pb < 0) pb = -pb;
+  int pc = p - (int)c; if (pc < 0) pc = -pc;
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+static inline int pb_png_decode_rgba(const uint8_t *png, size_t len,
+                                     uint8_t **out_rgba, int *out_w,
+                                     int *out_h) {
+  static const uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+  if (!png || len < 33u || memcmp(png, kSig, 8) != 0 || !out_rgba ||
+      !out_w || !out_h)
+    return 0;
+
+  uint32_t w = 0, h = 0;
+  uint8_t depth = 0, ctype = 0, interlace = 0;
+  int got_ihdr = 0;
+  uint8_t plte[768];
+  int plte_entries = 0;
+  uint8_t trns[256];
+  memset(trns, 255, sizeof(trns));
+  int has_trns_rgb = 0;
+  uint16_t trns_r = 0, trns_g = 0, trns_b = 0;
+
+  uint8_t *idat = NULL;
+  size_t idat_len = 0, idat_cap = 0;
+
+  size_t pos = 8u;
+  while (pos + 12u <= len) {
+    uint32_t clen = pb_png_be32(png + pos);
+    const uint8_t *tag = png + pos + 4u;
+    if (pos + 12u + (size_t)clen > len)
+      break;
+    const uint8_t *cdata = png + pos + 8u;
+    if (memcmp(tag, "IHDR", 4) == 0 && clen >= 13u) {
+      w = pb_png_be32(cdata);
+      h = pb_png_be32(cdata + 4u);
+      depth = cdata[8];
+      ctype = cdata[9];
+      interlace = cdata[12];
+      got_ihdr = 1;
+    } else if (memcmp(tag, "PLTE", 4) == 0) {
+      plte_entries = (int)(clen / 3u);
+      if (plte_entries > 256)
+        plte_entries = 256;
+      memcpy(plte, cdata, (size_t)plte_entries * 3u);
+    } else if (memcmp(tag, "tRNS", 4) == 0) {
+      if (ctype == 3) {
+        size_t n = clen < 256u ? clen : 256u;
+        memcpy(trns, cdata, n);
+      } else if (ctype == 2 && clen >= 6u) {
+        has_trns_rgb = 1;
+        trns_r = (uint16_t)((cdata[0] << 8) | cdata[1]);
+        trns_g = (uint16_t)((cdata[2] << 8) | cdata[3]);
+        trns_b = (uint16_t)((cdata[4] << 8) | cdata[5]);
+      } else if (ctype == 0 && clen >= 2u) {
+        has_trns_rgb = 1;
+        trns_r = (uint16_t)((cdata[0] << 8) | cdata[1]);
+      }
+    } else if (memcmp(tag, "IDAT", 4) == 0 && clen > 0u) {
+      if (idat_len + clen > 4u * 1024u * 1024u) {
+        free(idat);
+        return 0;
+      }
+      if (idat_len + clen > idat_cap) {
+        size_t nc = idat_cap ? idat_cap * 2u : 4096u;
+        while (nc < idat_len + clen)
+          nc *= 2u;
+        uint8_t *nb = (uint8_t *)realloc(idat, nc);
+        if (!nb) {
+          free(idat);
+          return 0;
+        }
+        idat = nb;
+        idat_cap = nc;
+      }
+      memcpy(idat + idat_len, cdata, clen);
+      idat_len += clen;
+    } else if (memcmp(tag, "IEND", 4) == 0) {
+      break;
+    }
+    pos += 12u + (size_t)clen;
+  }
+
+  if (!got_ihdr || w == 0u || h == 0u || w > 256u || h > 256u ||
+      interlace != 0u || !idat || idat_len < 6u) {
+    free(idat);
+    return 0;
+  }
+  // Check zlib header (CM=8 deflate, no preset dictionary FDICT).
+  if ((idat[0] & 0x0Fu) != 8u || (idat[1] & 0x20u) != 0u) {
+    free(idat);
+    return 0;
+  }
+
+  size_t bpp = 0;
+  size_t raw_stride = 0;
+  if (ctype == 6 && depth == 8) {
+    bpp = 4u; raw_stride = (size_t)w * 4u;
+  } else if (ctype == 2 && depth == 8) {
+    bpp = 3u; raw_stride = (size_t)w * 3u;
+  } else if (ctype == 4 && depth == 8) {
+    bpp = 2u; raw_stride = (size_t)w * 2u;
+  } else if (ctype == 0 && depth == 8) {
+    bpp = 1u; raw_stride = (size_t)w;
+  } else if (ctype == 3 && (depth == 1 || depth == 2 || depth == 4 || depth == 8)) {
+    bpp = 1u; raw_stride = ((size_t)w * (size_t)depth + 7u) / 8u;
+  } else {
+    free(idat);
+    return 0;
+  }
+
+  size_t raw_total = (size_t)h * (1u + raw_stride);
+  uint8_t *raw = (uint8_t *)malloc(raw_total);
+  if (!raw) {
+    free(idat);
+    return 0;
+  }
+  size_t inf_len = 0;
+  int inf_ok = pb_inflate_raw(idat + 2u, idat_len - 2u, raw, raw_total, &inf_len);
+  free(idat);
+  if (!inf_ok || inf_len < raw_total) {
+    free(raw);
+    return 0;
+  }
+
+  // Unfilter scanlines in place.
+  uint8_t *prev_row = NULL;
+  for (uint32_t y = 0; y < h; ++y) {
+    uint8_t *row_hdr = raw + (size_t)y * (1u + raw_stride);
+    uint8_t ftype = row_hdr[0];
+    uint8_t *cur = row_hdr + 1u;
+    for (size_t x = 0; x < raw_stride; ++x) {
+      uint8_t a = (x >= bpp) ? cur[x - bpp] : 0u;
+      uint8_t b = prev_row ? prev_row[x] : 0u;
+      uint8_t c = (prev_row && x >= bpp) ? prev_row[x - bpp] : 0u;
+      if (ftype == 1u)
+        cur[x] = (uint8_t)(cur[x] + a);
+      else if (ftype == 2u)
+        cur[x] = (uint8_t)(cur[x] + b);
+      else if (ftype == 3u)
+        cur[x] = (uint8_t)(cur[x] + (((int)a + (int)b) >> 1));
+      else if (ftype == 4u)
+        cur[x] = (uint8_t)(cur[x] + pb_png_paeth(a, b, c));
+    }
+    prev_row = cur;
+  }
+
+  uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+  if (!rgba) {
+    free(raw);
+    return 0;
+  }
+  for (uint32_t y = 0; y < h; ++y) {
+    const uint8_t *src = raw + (size_t)y * (1u + raw_stride) + 1u;
+    uint8_t *dst = rgba + (size_t)y * (size_t)w * 4u;
+    for (uint32_t x = 0; x < w; ++x) {
+      uint8_t r = 0, g = 0, b = 0, a = 255;
+      if (ctype == 6) {
+        r = src[x * 4u]; g = src[x * 4u + 1u]; b = src[x * 4u + 2u]; a = src[x * 4u + 3u];
+      } else if (ctype == 2) {
+        r = src[x * 3u]; g = src[x * 3u + 1u]; b = src[x * 3u + 2u];
+        if (has_trns_rgb && r == trns_r && g == trns_g && b == trns_b) a = 0;
+      } else if (ctype == 4) {
+        r = g = b = src[x * 2u]; a = src[x * 2u + 1u];
+      } else if (ctype == 0) {
+        r = g = b = src[x];
+        if (has_trns_rgb && r == trns_r) a = 0;
+      } else if (ctype == 3) {
+        uint8_t idx = 0;
+        if (depth == 8) {
+          idx = src[x];
+        } else {
+          unsigned shift = 8u - depth - (unsigned)((x * depth) & 7u);
+          idx = (uint8_t)((src[(x * depth) >> 3] >> shift) & ((1u << depth) - 1u));
+        }
+        if ((int)idx < plte_entries) {
+          r = plte[idx * 3u]; g = plte[idx * 3u + 1u]; b = plte[idx * 3u + 2u];
+        }
+        a = trns[idx];
+      }
+      dst[x * 4u + 0u] = r;
+      dst[x * 4u + 1u] = g;
+      dst[x * 4u + 2u] = b;
+      dst[x * 4u + 3u] = a;
+    }
+  }
+  free(raw);
+  *out_rgba = rgba;
+  *out_w = (int)w;
+  *out_h = (int)h;
+  return 1;
+}
+
+static inline int pb_png_decode_file_rgba(const char *path, uint8_t **out_rgba,
+                                          int *out_w, int *out_h) {
+  if (!path || path[0] == '\0')
+    return 0;
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    return 0;
+  }
+  long sz = ftell(f);
+  if (sz <= 32 || sz > 4 * 1024 * 1024) {
+    fclose(f);
+    return 0;
+  }
+  rewind(f);
+  uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+  if (!buf) {
+    fclose(f);
+    return 0;
+  }
+  size_t got = fread(buf, 1, (size_t)sz, f);
+  fclose(f);
+  int ok = (got == (size_t)sz) ? pb_png_decode_rgba(buf, got, out_rgba, out_w, out_h) : 0;
+  free(buf);
+  return ok;
+}
+
 #endif // PB_ZIP_H

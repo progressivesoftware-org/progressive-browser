@@ -155,7 +155,40 @@ int pb_engine_ext_list(pb_engine_ext_info *out_items, int max_count) {
   (void)max_count;
   return 0;
 }
+int pb_engine_ext_copy_icon_rgba(const char *uuid, uint8_t *dst_rgba,
+                                 size_t dst_bytes, int *out_w, int *out_h,
+                                 uint64_t *out_rev) {
+  (void)uuid;
+  (void)dst_rgba;
+  (void)dst_bytes;
+  (void)out_w;
+  (void)out_h;
+  (void)out_rev;
+  return 0;
+}
+int pb_engine_ext_list_menus(pb_engine_ext_menu_item *out_items,
+                             int max_count) {
+  (void)out_items;
+  (void)max_count;
+  return 0;
+}
+void pb_engine_ext_click_menu(const char *uuid, const char *menu_id,
+                              uint64_t tab_id, const char *page_url,
+                              const char *link_url, const char *selection) {
+  (void)uuid;
+  (void)menu_id;
+  (void)tab_id;
+  (void)page_url;
+  (void)link_url;
+  (void)selection;
+}
 void pb_engine_ext_sync_tabs(const char *tabs_json) { (void)tabs_json; }
+void pb_engine_ext_sync_bookmarks(const char *bookmarks_json) {
+  (void)bookmarks_json;
+}
+void pb_engine_ext_sync_history(const char *history_json) {
+  (void)history_json;
+}
 int pb_engine_ext_poll_action(char *out_json, size_t cap) {
   if (out_json && cap > 0) out_json[0] = '\0';
   return 0;

@@ -2514,8 +2514,38 @@ struct recent_activity_card : scene::Node {
   return out.empty() ? "EX" : out;
 }
 
+// Draws a decoded extension PNG icon bitmap when available.
+struct ext_bitmap_view : scene::Node {
+  skia::Sp<skia::SkImage> fImage;
+
+  void configure(skia::Sp<skia::SkImage> image, scene::Anchor anchor,
+                 scene::Anchor origin, float x, float y, float size,
+                 bool visible) {
+    if (fImage.get() != image.get()) {
+      fImage = std::move(image);
+      this->markDamaged();
+    }
+    this->apply({.anchor = anchor,
+                 .origin = origin,
+                 .x = x,
+                 .y = y,
+                 .width = size,
+                 .height = size,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = visible && (fImage != nullptr)});
+  }
+
+  template <class P> void drawSelf(P &p, float alpha) {
+    if (fImage)
+      p.image(fImage.get(), fState.fBounds, alpha);
+  }
+
+  void forEachChild(auto &&) {}
+};
+
 struct ext_toolbar_button : scene::Node {
   bordered_box fTile{};
+  ext_bitmap_view fIconImg{};
   nodes::Text fMono{"", 10.5f, 0u, true};
   nodes::Box<> fBadgeBg{0u};
   nodes::Text fBadgeTxt{"", 8.5f, 0u, true};
@@ -2532,7 +2562,8 @@ struct ext_toolbar_button : scene::Node {
 
   void configure(requests *sink, const chrome_palette &p,
                  const chrome_metrics &m, const extension_entry &ext,
-                 bool active_popup, float x, float y, float size) {
+                 skia::Sp<skia::SkImage> icon, bool active_popup, float x,
+                 float y, float size) {
     fSink = sink;
     fUuid = ext.uuid;
     this->apply({.anchor = scene::anchor::kTopLeft,
@@ -2546,6 +2577,9 @@ struct ext_toolbar_button : scene::Node {
                  .hoverBackground = p.button_hover_bg,
                  .visible = true});
     const colour accent_bg = parse_hex_colour(ext.badge_color, p.accent);
+    const bool has_icon = (icon != nullptr);
+    fIconImg.configure(std::move(icon), scene::anchor::kCentre,
+                       scene::anchor::kCentre, 0.0f, 0.0f, 18.0f, has_icon);
     fTile.apply({.anchor = scene::anchor::kCentre,
                  .origin = scene::anchor::kCentre,
                  .x = 0.0f,
@@ -2556,14 +2590,14 @@ struct ext_toolbar_button : scene::Node {
                  .cornerRadius = 5.0f,
                  .background = p.button_checked_bg,
                  .border = scene::Border{.colour = accent_bg, .width = 1.0f},
-                 .visible = true});
+                 .visible = !has_icon});
     fMono.setText(ext_monogram(ext.name));
     fMono.setColour(p.text);
     fMono.apply({.anchor = scene::anchor::kCentre,
                  .origin = scene::anchor::kCentre,
                  .x = 0.0f,
                  .y = 0.0f,
-                 .visible = true});
+                 .visible = !has_icon});
     const bool has_badge = !ext.badge_text.empty();
     const float bw =
         has_badge ? std::clamp(measure_ui_text(ext.badge_text, 8.5f) + 6.0f,
@@ -2595,6 +2629,7 @@ struct ext_toolbar_button : scene::Node {
 
   void forEachChild(auto &&f) {
     f(fTile);
+    f(fIconImg);
     f(fMono);
     f(fBadgeBg);
     f(fBadgeTxt);
@@ -2792,6 +2827,7 @@ struct ext_popup_panel : scene::Node {
 
 struct addon_card : scene::Node {
   bordered_box fIconTile{};
+  ext_bitmap_view fIconImg{};
   nodes::Text fIconMono{"", 14.0f, 0u, true};
   nodes::Text fName{"", 14.5f, 0u, true};
   nodes::Box<> fMvPill{0u};
@@ -2810,7 +2846,8 @@ struct addon_card : scene::Node {
   }
 
   void configure(requests *sink, const chrome_palette &p, bool dark,
-                 const extension_entry &ext, float x, float y, float width) {
+                 const extension_entry &ext, skia::Sp<skia::SkImage> icon,
+                 float x, float y, float width) {
     const float h = 114.0f;
     this->apply(
         {.anchor = scene::anchor::kTopLeft,
@@ -2827,6 +2864,7 @@ struct addon_card : scene::Node {
          .visible = true});
 
     const colour badge_col = parse_hex_colour(ext.badge_color, p.accent);
+    const bool has_icon = (icon != nullptr);
     fIconTile.apply({.anchor = scene::anchor::kTopLeft,
                      .x = 14.0f,
                      .y = 16.0f,
@@ -2840,14 +2878,16 @@ struct addon_card : scene::Node {
                                                            ? badge_col
                                                            : p.chrome_separator,
                                              .width = 1.0f},
-                     .visible = true});
+                     .visible = !has_icon});
+    fIconImg.configure(std::move(icon), scene::anchor::kTopLeft,
+                       scene::anchor::kTopLeft, 17.0f, 19.0f, 32.0f, has_icon);
     fIconMono.setText(ext_monogram(ext.name));
     fIconMono.setColour(ext.enabled ? p.text : p.text_muted);
     fIconMono.apply({.anchor = scene::anchor::kTopLeft,
                      .origin = scene::anchor::kCentre,
                      .x = 33.0f,
                      .y = 35.0f,
-                     .visible = true});
+                     .visible = !has_icon});
 
     const std::string title =
         ext.name + "  v" + (ext.version.empty() ? "1.0" : ext.version);
@@ -2901,8 +2941,14 @@ struct addon_card : scene::Node {
     std::string meta = "ID: " + ext.gecko_id + "  |  ";
     meta += ext.bg_running ? "BG: Active" : "BG: Idle";
     meta += "  |  CS: " + std::to_string(ext.content_script_count);
+    if (ext.dynamic_cs_count > 0)
+      meta += "+" + std::to_string(ext.dynamic_cs_count);
     meta += "  |  WR: " + std::to_string(ext.webrequest_hook_count);
     meta += "  |  DNR: " + std::to_string(ext.dnr_rule_count);
+    if (ext.menu_count > 0)
+      meta += "  |  Menus: " + std::to_string(ext.menu_count);
+    if (ext.filter_count > 0)
+      meta += "  |  Filtered: " + std::to_string(ext.filter_count);
     if (ext.blocked_count > 0)
       meta += "  |  Blocked: " + std::to_string(ext.blocked_count);
     fMeta.setText(std::move(meta));
@@ -2949,6 +2995,7 @@ struct addon_card : scene::Node {
 
   void forEachChild(auto &&f) {
     f(fIconTile);
+    f(fIconImg);
     f(fIconMono);
     f(fName);
     f(fMvPill);
@@ -3397,10 +3444,10 @@ struct about_scroll_body : scene::Node {
   bordered_box fAddonCompatCard{};
   nodes::Text fAddonCompatTitle{"PB-GeckoExt — Firefox WebExtension Translation Layer (MV2 + MV3)", 13.5f, 0u, true};
   nodes::Text fAddonCompatBody1{
-      "Active: moz-extension:// custom scheme, V8 background hosts, capability-scoped content scripts + CSS, blocking webRequest (RV_CONTINUE_ASYNC), MV3 DNR.",
+      "Active: moz-extension://, V8 BG hosts (MV2/MV3/importScripts), static+dynamic CS, blocking webRequest + Gecko filterResponseData, DNR, PNG icons.",
       11.5f, 0u, false};
   nodes::Text fAddonCompatBody2{
-      "Translated browser.* / chrome.* APIs: runtime, storage.local/sync, tabs, scripting, browserAction/action, contextualIdentities, menus, i18n, windows, privacy, alarms.",
+      "Translated browser.* / chrome.* APIs: runtime+Port, storage, tabs, scripting, contentScripts, cookies (per-container), native menus, bookmarks, history, privacy.",
       11.5f, 0u, false};
 
   nodes::Box<> fThumb{0u};
@@ -3716,10 +3763,13 @@ struct about_scroll_body : scene::Node {
     fAddonCompatBody2.apply({.visible = false});
   }
 
-  void configure(requests *sink, const browser_state &state,
-                 const chrome_palette &p, const chrome_metrics &m,
-                 std::string_view url, const std::string &find_query, float x,
-                 float y, float width, float height) {
+  void configure(
+      requests *sink, const browser_state &state, const chrome_palette &p,
+      const chrome_metrics &m, std::string_view url,
+      const std::string &find_query, float x, float y, float width,
+      float height,
+      const std::unordered_map<std::string, cached_favicon> *ext_icons =
+          nullptr) {
     fNewtabSink->asked = sink;
     fDownloadsSink->asked = sink;
     fHomepageSink->asked = sink;
@@ -5495,8 +5545,14 @@ struct about_scroll_body : scene::Node {
         const std::size_t n =
             std::min<std::size_t>(state.extensions.size(), fAddonCards.size());
         for (std::size_t i = 0; i < n; ++i) {
-          fAddonCards[i].configure(sink, p, dark, state.extensions[i], body_x,
-                                   cy + sy, body_w);
+          skia::Sp<skia::SkImage> ic;
+          if (ext_icons) {
+            if (auto it = ext_icons->find(state.extensions[i].uuid);
+                it != ext_icons->end())
+              ic = it->second.image;
+          }
+          fAddonCards[i].configure(sink, p, dark, state.extensions[i],
+                                   std::move(ic), body_x, cy + sy, body_w);
           cy += 124.0f;
         }
       }
@@ -7249,10 +7305,12 @@ struct about_page_node : scene::Node {
 
   about_page_node() { fFindInput.setSingleLine(true); }
 
-  void configure(requests *sink, const browser_state &state,
-                 const chrome_palette &p, const chrome_metrics &m,
-                 std::string_view url, float x, float y, float width,
-                 float height) {
+  void configure(
+      requests *sink, const browser_state &state, const chrome_palette &p,
+      const chrome_metrics &m, std::string_view url, float x, float y,
+      float width, float height,
+      const std::unordered_map<std::string, cached_favicon> *ext_icons =
+          nullptr) {
     const bool active = is_internal_page(url);
     this->apply({.anchor = scene::anchor::kTopLeft,
                  .x = x,
@@ -7362,7 +7420,7 @@ struct about_page_node : scene::Node {
     }
 
     fBody.configure(sink, state, p, m, url, find_q, nav_w, sticky_h, right_w,
-                    std::max(80.0f, height - sticky_h));
+                    std::max(80.0f, height - sticky_h), ext_icons);
     fSubDialog.configure(sink, state, p, width, height);
   }
 
@@ -8310,9 +8368,10 @@ struct scrollable_megabar_popup : scene::Node {
 
 struct scrollable_context_menu : scene::Node {
   scroll_controller fScroll{};
-  std::array<menu_row, 12> fRows{};
+  std::array<menu_row, 20> fRows{};
   nodes::Box<> fSep1{0u};
   nodes::Box<> fSep2{0u};
+  nodes::Box<> fSep3{0u};
   nodes::Box<> fThumb{0u};
 
   scrollable_context_menu() { this->fState.fMasking = true; }
@@ -8456,6 +8515,30 @@ struct scrollable_context_menu : scene::Node {
                          toggle_bookmark{}, true});
       entries.push_back(
           {false, "Find in Page", "Ctrl+F", toggle_find{}, true});
+
+      // Append matching Firefox WebExtension context menu items (browser.menus).
+      bool added_ext_sep = false;
+      const bool has_link = !state.context_menu.link_url.empty();
+      const bool has_sel = !state.context_menu.selection.empty();
+      const bool is_edit = state.context_menu.is_editable;
+      for (const auto &em : state.extension_menus) {
+        const std::string_view ctx = em.contexts;
+        const bool match =
+            ctx.find("all") != std::string_view::npos ||
+            ctx.find("page") != std::string_view::npos ||
+            (has_link && ctx.find("link") != std::string_view::npos) ||
+            (has_sel && ctx.find("selection") != std::string_view::npos) ||
+            (is_edit && ctx.find("editable") != std::string_view::npos);
+        if (!match)
+          continue;
+        if (!added_ext_sep) {
+          entries.push_back({true, "", "", std::nullopt, false});
+          added_ext_sep = true;
+        }
+        entries.push_back(
+            {false, em.title, em.ext_name,
+             click_extension_menu{em.ext_uuid, em.menu_id}, true});
+      }
     }
 
     const float cw = 244.0f;
@@ -8490,10 +8573,13 @@ struct scrollable_context_menu : scene::Node {
     int sep_idx = 0;
     fSep1.apply({.visible = false});
     fSep2.apply({.visible = false});
+    fSep3.apply({.visible = false});
     for (const auto &e : entries) {
       if (e.sep) {
         nodes::Box<> *sep_box =
-            sep_idx == 0 ? &fSep1 : (sep_idx == 1 ? &fSep2 : nullptr);
+            sep_idx == 0 ? &fSep1
+                         : (sep_idx == 1 ? &fSep2
+                                         : (sep_idx == 2 ? &fSep3 : nullptr));
         ++sep_idx;
         if (sep_box) {
           sep_box->setColour(p.popup_separator);
@@ -8522,6 +8608,7 @@ struct scrollable_context_menu : scene::Node {
   void forEachChild(auto &&f) {
     f(fSep1);
     f(fSep2);
+    f(fSep3);
     for (auto &r : fRows)
       f(r);
     f(fThumb);
@@ -9106,6 +9193,7 @@ struct browser_window : scene::Node {
   std::optional<bool> fAppliedNovaIcons;
   std::optional<bool> fAppliedLoadingIcon;
   std::unordered_map<std::uint64_t, cached_favicon> fFavicons;
+  std::unordered_map<std::string, cached_favicon> fExtIcons;
   std::vector<std::uint8_t> fFaviconScratch;
 
   browser_window() {
@@ -9232,6 +9320,11 @@ struct browser_window : scene::Node {
     return it == fFavicons.end() ? nullptr : it->second.image;
   }
 
+  skia::Sp<skia::SkImage> ext_icon_for(const std::string &uuid) const {
+    const auto it = fExtIcons.find(uuid);
+    return it == fExtIcons.end() ? nullptr : it->second.image;
+  }
+
   bool sync(const browser_state &state, engine::live_backend *eng, float width,
             float height, requests *sink) {
     fSink = sink;
@@ -9255,6 +9348,21 @@ struct browser_window : scene::Node {
                                        fh)) {
           slot.image = skia::imageFromRGBA(fw, fh, fFaviconScratch.data());
           any_visual_update = true;
+        }
+      }
+    }
+    if (eng) {
+      for (const extension_entry &ext : state.extensions) {
+        if (ext.icon_rev > 0 && ext.icon_w > 0 && ext.icon_h > 0) {
+          cached_favicon &slot = fExtIcons[ext.uuid];
+          int iw = 0, ih = 0;
+          if (eng->copy_extension_icon_if_newer(ext.uuid, ext.icon_rev,
+                                                ext.icon_w, ext.icon_h,
+                                                slot.rev, fFaviconScratch, iw,
+                                                ih)) {
+            slot.image = skia::imageFromRGBA(iw, ih, fFaviconScratch.data());
+            any_visual_update = true;
+          }
         }
       }
     }
@@ -9607,7 +9715,7 @@ struct browser_window : scene::Node {
       if (i < visible_exts.size() && width >= 620.0f) {
         const auto *e = visible_exts[visible_exts.size() - 1 - i];
         right_x -= m.button_size + btn_gap;
-        fExtBtns[i].configure(sink, p, m, *e,
+        fExtBtns[i].configure(sink, p, m, *e, ext_icon_for(e->uuid),
                               state.active_ext_popup_uuid == e->uuid, right_x,
                               btn_y, m.button_size);
       } else {
@@ -10003,7 +10111,7 @@ struct browser_window : scene::Node {
                                content_h);
     }
     fAboutPage.configure(sink, state, p, m, active_url, vp_x, content_y, vp_w,
-                         content_h);
+                         content_h, &fExtIcons);
     const bool show_placeholder = !internal_view && !fViewport.has_frame();
 
     const float card_w = std::min(620.0f, vp_w - 48.0f);

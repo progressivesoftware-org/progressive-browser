@@ -132,6 +132,10 @@ struct open_extension_options {
   std::string uuid;
 };
 struct close_extension_popup {};
+struct click_extension_menu {
+  std::string uuid;
+  std::string menu_id;
+};
 struct set_prefs_section {
   std::string section;
 };
@@ -370,6 +374,7 @@ using request = spl::variant<
     activate_extension_action,
     open_extension_options,
     close_extension_popup,
+    click_extension_menu,
     set_prefs_section,
     open_prefs_dialog,
     close_prefs_dialog,
