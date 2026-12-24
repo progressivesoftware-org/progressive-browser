@@ -74,13 +74,20 @@ typedef struct pb_engine_policy {
   char downloads_dir[1024];
   char default_font_family[64];
   int default_font_size;
+  char font_serif[64];
+  char font_sans[64];
+  char font_monospace[64];
+  int font_monospace_size;
+  int font_min_size;
   char accept_languages[128];
   int spellcheck_enabled;
   int caret_browsing;
   int smooth_scroll;
-  int proxy_mode; // 0=direct, 1=auto_detect, 2=system, 3=fixed_servers
-  char proxy_server[256];
-  int doh_mode; // 0=off, 1=automatic, 2=secure
+  int proxy_mode; // 0=direct, 1=auto_detect, 2=system, 3=fixed_servers, 4=pac_script
+  char proxy_server[512];
+  char proxy_pac_url[512];
+  char proxy_bypass_list[512];
+  int doh_mode; // 0=off, 1=default/automatic, 2=increased/automatic, 3=max/secure
   char doh_template[256];
   int perm_geolocation;   // 1=allow, 2=block, 3=ask
   int perm_camera;        // 1=allow, 2=block, 3=ask

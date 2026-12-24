@@ -77,12 +77,19 @@ struct engine_policy {
   std::string downloads_dir = "~/Downloads";
   std::string default_font_family = "Sans-serif";
   int default_font_size = 16;
+  std::string font_serif = "DejaVu Serif";
+  std::string font_sans = "DejaVu Sans";
+  std::string font_monospace = "DejaVu Sans Mono";
+  int font_monospace_size = 13;
+  int font_min_size = 0;
   std::string accept_languages = "en-US,en";
   bool spellcheck_enabled = true;
   bool caret_browsing = false;
   bool smooth_scroll = true;
   int proxy_mode = 0;
   std::string proxy_server;
+  std::string proxy_pac_url;
+  std::string proxy_bypass_list;
   int doh_mode = 1;
   std::string doh_template = "https://mozilla.cloudflare-dns.com/dns-query";
   int perm_geolocation = 3;
@@ -155,6 +162,12 @@ public:
     copy_str(raw.default_font_family, sizeof(raw.default_font_family),
              pol.default_font_family);
     raw.default_font_size = pol.default_font_size;
+    copy_str(raw.font_serif, sizeof(raw.font_serif), pol.font_serif);
+    copy_str(raw.font_sans, sizeof(raw.font_sans), pol.font_sans);
+    copy_str(raw.font_monospace, sizeof(raw.font_monospace),
+             pol.font_monospace);
+    raw.font_monospace_size = pol.font_monospace_size;
+    raw.font_min_size = pol.font_min_size;
     copy_str(raw.accept_languages, sizeof(raw.accept_languages),
              pol.accept_languages);
     raw.spellcheck_enabled = pol.spellcheck_enabled ? 1 : 0;
@@ -162,6 +175,9 @@ public:
     raw.smooth_scroll = pol.smooth_scroll ? 1 : 0;
     raw.proxy_mode = pol.proxy_mode;
     copy_str(raw.proxy_server, sizeof(raw.proxy_server), pol.proxy_server);
+    copy_str(raw.proxy_pac_url, sizeof(raw.proxy_pac_url), pol.proxy_pac_url);
+    copy_str(raw.proxy_bypass_list, sizeof(raw.proxy_bypass_list),
+             pol.proxy_bypass_list);
     raw.doh_mode = pol.doh_mode;
     copy_str(raw.doh_template, sizeof(raw.doh_template), pol.doh_template);
     raw.perm_geolocation = pol.perm_geolocation;

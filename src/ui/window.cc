@@ -218,7 +218,8 @@ struct click_catcher : scene::Node {
   }
 
   void configure(requests *sink, std::optional<request> action, float x,
-                 float y, float width, float height, bool shown) {
+                 float y, float width, float height, bool shown,
+                 colour bg = 0u) {
     fSink = sink;
     fAction = std::move(action);
     this->apply({.anchor = scene::anchor::kTopLeft,
@@ -227,7 +228,7 @@ struct click_catcher : scene::Node {
                  .width = width,
                  .height = height,
                  .relativeSize = scene::axes::kNone,
-                 .background = 0u,
+                 .background = bg,
                  .visible = shown});
   }
 
@@ -743,6 +744,84 @@ struct text_pill_button : scene::Node {
 
   void forEachChild(auto &&f) { f(fLabel); }
 };
+
+struct callback_pill_button : scene::Node {
+  nodes::Text fLabel{"", 12.0f, 0u, false};
+  std::function<void()> fOnClick;
+
+  [[nodiscard]] bool acceptsInput() const { return static_cast<bool>(fOnClick); }
+  [[nodiscard]] bool hoverChangesAppearance() const {
+    return static_cast<bool>(fOnClick);
+  }
+  [[nodiscard]] bool onClick(float, float) {
+    if (fOnClick)
+      fOnClick();
+    return true;
+  }
+
+  void configure(std::function<void()> cb, std::string label, float font_size,
+                 float x, float y, float width, float height, float radius,
+                 colour bg, colour hover_bg, colour fg,
+                 std::optional<scene::Border> border = std::nullopt,
+                 bool visible = true) {
+    fOnClick = std::move(cb);
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = radius,
+                 .background = bg,
+                 .hoverBackground = hover_bg,
+                 .border = border,
+                 .visible = visible});
+    fLabel.setText(std::move(label));
+    fLabel.setFontSize(font_size);
+    fLabel.setColour(fg);
+    fLabel.apply({.anchor = scene::anchor::kCentre,
+                  .origin = scene::anchor::kCentre,
+                  .visible = visible});
+  }
+
+  void forEachChild(auto &&f) { f(fLabel); }
+};
+
+// Swallows clicks inside modal SubDialog surface so the backdrop does not close it.
+struct dialog_surface : scene::Node {
+  [[nodiscard]] bool acceptsInput() const { return true; }
+  [[nodiscard]] bool onClick(float, float) { return true; }
+  void forEachChild(auto &&) {}
+};
+
+// Authentic Firefox in-content control contrast helpers (dark & light themes).
+[[nodiscard]] constexpr colour ff_ctrl_border(bool dark) noexcept {
+  return dark ? 0xFF8F8F9Du : 0xFF73737Fu;
+}
+[[nodiscard]] constexpr colour ff_input_border(bool dark) noexcept {
+  return dark ? 0xFF6B6B78u : 0xFF8F8F9Du;
+}
+[[nodiscard]] constexpr colour ff_input_bg(bool dark) noexcept {
+  return dark ? 0xFF2B2A33u : 0xFFFFFFFFu;
+}
+[[nodiscard]] constexpr colour ff_btn_bg(bool dark) noexcept {
+  return dark ? 0xFF383842u : 0xFFEAEAEFu;
+}
+[[nodiscard]] constexpr colour ff_btn_hover(bool dark) noexcept {
+  return dark ? 0xFF4A4A57u : 0xFFDCDCE2u;
+}
+[[nodiscard]] constexpr colour ff_primary_fg(bool dark) noexcept {
+  return dark ? 0xFF15141Au : 0xFFFFFFFFu;
+}
+[[nodiscard]] inline int parse_port_text(std::string_view text) noexcept {
+  while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+  while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+  int v = 0;
+  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+  if (ec != std::errc{} || end != text.data() + text.size() || v < 0)
+    return 0;
+  return std::clamp(v, 0, 65535);
+}
 
 struct tab_node : scene::Node {
   australis_tab_bg fCurveBg{};
@@ -1495,7 +1574,7 @@ struct ff_checkbox_row : scene::Node {
                  .background = 0u,
                  .hoverBackground = p.button_hover_bg,
                  .visible = true});
-    fBox.setColour(checked ? p.accent : p.urlbar_bg);
+    fBox.setColour(checked ? p.accent : ff_input_bg(dark_scheme));
     fBox.apply({.anchor = scene::anchor::kTopLeft,
                 .x = 4.0f,
                 .y = 6.0f,
@@ -1506,8 +1585,9 @@ struct ff_checkbox_row : scene::Node {
                 .border = checked
                               ? std::optional<scene::Border>{}
                               : std::optional<scene::Border>{
-                                    scene::Border{.colour = p.text_muted,
-                                                  .width = 1.5f}},
+                                    scene::Border{
+                                        .colour = ff_ctrl_border(dark_scheme),
+                                        .width = 1.5f}},
                 .visible = true});
     fCheck.setColour(dark_scheme ? 0xFF0C0C0Du : 0xFFFFFFFFu);
     fCheck.apply({.anchor = scene::anchor::kTopLeft,
@@ -1586,7 +1666,7 @@ struct ff_radio_row : scene::Node {
                  .background = 0u,
                  .hoverBackground = p.button_hover_bg,
                  .visible = true});
-    fOuter.setColour(selected ? p.accent : p.urlbar_bg);
+    fOuter.setColour(selected ? p.accent : ff_input_bg(dark_scheme));
     fOuter.apply({.anchor = scene::anchor::kTopLeft,
                   .x = 4.0f,
                   .y = 6.0f,
@@ -1597,8 +1677,9 @@ struct ff_radio_row : scene::Node {
                   .border = selected
                                 ? std::optional<scene::Border>{}
                                 : std::optional<scene::Border>{
-                                      scene::Border{.colour = p.text_muted,
-                                                    .width = 1.5f}},
+                                      scene::Border{
+                                          .colour = ff_ctrl_border(dark_scheme),
+                                          .width = 1.5f}},
                   .visible = true});
     fInner.setColour(dark_scheme ? 0xFF0C0C0Du : 0xFFFFFFFFu);
     fInner.apply({.anchor = scene::anchor::kTopLeft,
@@ -1660,6 +1741,7 @@ struct ff_dropdown_btn : scene::Node {
                  float height = 30.0f) {
     fSink = sink;
     fAction = std::move(action);
+    const bool dark = ((p.viewport_bg >> 16) & 0xFFu) < 0x80u;
     this->apply({.anchor = scene::anchor::kTopLeft,
                  .x = x,
                  .y = y,
@@ -1667,9 +1749,9 @@ struct ff_dropdown_btn : scene::Node {
                  .height = height,
                  .relativeSize = scene::axes::kNone,
                  .cornerRadius = 4.0f,
-                 .background = p.viewport_card_bg,
-                 .hoverBackground = p.button_hover_bg,
-                 .border = scene::Border{.colour = p.urlbar_border,
+                 .background = ff_btn_bg(dark),
+                 .hoverBackground = ff_btn_hover(dark),
+                 .border = scene::Border{.colour = ff_input_border(dark),
                                          .width = 1.0f},
                  .visible = true});
     fLabel.setText(std::move(value));
@@ -1742,7 +1824,7 @@ struct ff_etp_card : scene::Node {
              .colour = selected ? p.accent : p.viewport_card_border,
              .width = selected ? 2.0f : 1.0f},
          .visible = true});
-    fOuter.setColour(selected ? p.accent : p.urlbar_bg);
+    fOuter.setColour(selected ? p.accent : ff_input_bg(dark_scheme));
     fOuter.apply({.anchor = scene::anchor::kTopLeft,
                   .x = 14.0f,
                   .y = 14.0f,
@@ -1753,8 +1835,9 @@ struct ff_etp_card : scene::Node {
                   .border = selected
                                 ? std::optional<scene::Border>{}
                                 : std::optional<scene::Border>{
-                                      scene::Border{.colour = p.text_muted,
-                                                    .width = 1.5f}},
+                                      scene::Border{
+                                          .colour = ff_ctrl_border(dark_scheme),
+                                          .width = 1.5f}},
                   .visible = true});
     fInner.setColour(dark_scheme ? 0xFF0C0C0Du : 0xFFFFFFFFu);
     fInner.apply({.anchor = scene::anchor::kTopLeft,
@@ -1802,15 +1885,15 @@ struct ff_etp_card : scene::Node {
 struct ff_perm_row : scene::Node {
   nodes::Text fName{"", 13.5f, 0u, false};
   nodes::Text fSub{"", 11.5f, 0u, false};
-  ff_dropdown_btn fDropdown{};
+  text_pill_button fSettingsBtn{};
   nodes::Box<> fSep{0u};
 
   ff_perm_row() { fSub.setElided(true); }
 
-  void configure(requests *sink, const chrome_palette &p, std::string name,
-                 std::string sub, std::string val, request action, float x,
+  void configure(requests *sink, const chrome_palette &p, bool dark,
+                 std::string name, std::string sub, request action, float x,
                  float y, float width) {
-    constexpr float h = 44.0f;
+    constexpr float h = 46.0f;
     this->apply({.anchor = scene::anchor::kTopLeft,
                  .x = x,
                  .y = y,
@@ -1823,18 +1906,20 @@ struct ff_perm_row : scene::Node {
     fName.setColour(p.text);
     fName.apply({.anchor = scene::anchor::kTopLeft,
                  .x = 4.0f,
-                 .y = 5.0f,
-                 .maxWidth = std::max(80.0f, width - 200.0f),
+                 .y = 6.0f,
+                 .maxWidth = std::max(80.0f, width - 134.0f),
                  .visible = true});
     fSub.setText(std::move(sub));
     fSub.setColour(p.text_muted);
     fSub.apply({.anchor = scene::anchor::kTopLeft,
                 .x = 4.0f,
-                .y = 23.0f,
-                .maxWidth = std::max(80.0f, width - 200.0f),
+                .y = 24.0f,
+                .maxWidth = std::max(80.0f, width - 134.0f),
                 .visible = true});
-    fDropdown.configure(sink, p, std::move(val), std::move(action),
-                        width - 180.0f, 7.0f, 176.0f, 30.0f);
+    fSettingsBtn.configure(
+        sink, std::move(action), "Settings...", 12.5f, width - 112.0f, 8.0f,
+        108.0f, 30.0f, 4.0f, ff_btn_bg(dark), ff_btn_hover(dark), p.text,
+        scene::Border{.colour = ff_input_border(dark), .width = 1.0f}, true);
     fSep.setColour(p.chrome_separator);
     fSep.apply({.anchor = scene::anchor::kBottomLeft,
                 .origin = scene::anchor::kBottomLeft,
@@ -1851,7 +1936,7 @@ struct ff_perm_row : scene::Node {
   void forEachChild(auto &&f) {
     f(fName);
     f(fSub);
-    f(fDropdown);
+    f(fSettingsBtn);
     f(fSep);
   }
 };
@@ -2539,9 +2624,10 @@ struct about_scroll_body : scene::Node {
   // Common category heading.
   nodes::Text fHeading{"", 22.0f, 0u, false};
   nodes::Text fSubheading{"", 12.5f, 0u, false};
-  std::array<nodes::Box<>, 8> fDividers{
+  std::array<nodes::Box<>, 10> fDividers{
       nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u},
-      nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}};
+      nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u},
+      nodes::Box<>{0u}, nodes::Box<>{0u}};
 
   // ---- about:newtab (Firefox Home) ----
   nodes::Text fNewtabTitle{"Progressive Browser", 30.0f, 0u, true};
@@ -2597,6 +2683,7 @@ struct about_scroll_body : scene::Node {
   ff_dropdown_btn fFontFamilyDrop{};
   nodes::Text fFontSizeLbl{"Size", 13.0f, 0u, false};
   ff_dropdown_btn fFontSizeDrop{};
+  text_pill_button fFontsAdvancedBtn{};
   nodes::Text fZoomSub{"Zoom", 13.5f, 0u, true};
   nodes::Text fZoomLbl{"Default zoom", 13.0f, 0u, false};
   text_pill_button fZoomOutBtn{};
@@ -2604,8 +2691,9 @@ struct about_scroll_body : scene::Node {
   text_pill_button fZoomInBtn{};
   ff_checkbox_row fOptZoomTextOnly{};
   nodes::Text fLangSub{"Language", 13.5f, 0u, true};
-  nodes::Text fLangLbl{"Preferred language for displaying pages", 13.0f, 0u, false};
-  ff_dropdown_btn fLangDrop{};
+  nodes::Text fLangLbl{"Choose your preferred language for displaying pages", 13.0f, 0u, false};
+  nodes::Text fLangCurrentVal{"", 12.0f, 0u, false};
+  text_pill_button fLangChooseBtn{};
   ff_checkbox_row fOptSpellcheck{};
 
   // ---- GENERAL: Files and Applications (Downloads) ----
@@ -2623,6 +2711,11 @@ struct about_scroll_body : scene::Node {
   text_pill_button fDlPresetTmp{};
   ff_radio_row fRadDlAlwaysAsk{};
 
+  // ---- GENERAL: Performance ----
+  nodes::Text fGenPerfTitle{"Performance", 16.0f, 0u, true};
+  ff_checkbox_row fOptRecPerf{};
+  ff_checkbox_row fOptHwAccel{};
+
   // ---- GENERAL: Browsing ----
   nodes::Text fGenBrowsingTitle{"Browsing", 16.0f, 0u, true};
   ff_checkbox_row fOptAutoscroll{};
@@ -2630,26 +2723,11 @@ struct about_scroll_body : scene::Node {
   ff_checkbox_row fOptCaretBrowsing{};
   ff_checkbox_row fOptFindAsYouType{};
 
-  // ---- GENERAL: Network Settings (Proxy & DoH) ----
+  // ---- GENERAL: Network Settings (opens Firefox Connection Settings SubDialog) ----
   nodes::Text fGenNetworkTitle{"Network Settings", 16.0f, 0u, true};
-  nodes::Text fNetProxySub{"Configure Proxy Access to the Internet (live Chromium proxy)", 13.5f, 0u, true};
-  ff_radio_row fRadProxyNone{};
-  ff_radio_row fRadProxyAuto{};
-  ff_radio_row fRadProxySystem{};
-  ff_radio_row fRadProxyManual{};
-  nodes::Text fProxyInputLbl{"Manual proxy URL (http:// or socks5://, press Enter):", 12.5f, 0u, false};
-  nodes::Box<> fProxyInputBox{0u};
-  std::shared_ptr<text_sink> fProxySink = std::make_shared<text_sink>();
-  widgets::TextArea<proxy_server_submit> fProxyInput{
-      widgets::Theme{}, "socks5://127.0.0.1:9050 or http://127.0.0.1:8080",
-      proxy_server_submit{fProxySink}};
-  std::string fSyncedProxy;
-  nodes::Text fNetDohSub{"Enable DNS over HTTPS", 13.5f, 0u, true};
-  ff_radio_row fRadDohOff{};
-  ff_radio_row fRadDohIncreased{};
-  ff_radio_row fRadDohMax{};
-  nodes::Text fDohProvLbl{"Choose provider:", 13.0f, 0u, false};
-  ff_dropdown_btn fDohProviderDrop{};
+  nodes::Text fNetSettingsDesc{"Configure how Progressive Browser connects to the internet.", 13.0f, 0u, false};
+  nodes::Text fNetSettingsStatus{"", 12.0f, 0u, false};
+  text_pill_button fNetSettingsBtn{};
 
   // ---- HOME section ----
   nodes::Text fHomeWindowsTitle{"New Windows and Tabs", 16.0f, 0u, true};
@@ -2737,19 +2815,30 @@ struct about_scroll_body : scene::Node {
   ff_radio_row fRadHttpsAll{};
   ff_radio_row fRadHttpsOff{};
 
+  nodes::Text fPrivDohTitle{"DNS over HTTPS", 16.0f, 0u, true};
+  nodes::Text fPrivDohSub{"Domain Name System (DNS) over HTTPS sends your request for a domain name through an encrypted connection.", 12.5f, 0u, false};
+  nodes::Box<> fDohStatusCard{0u};
+  nodes::Text fDohStatusText{"", 12.5f, 0u, true};
+  ff_radio_row fRadDohDefault{};
+  ff_radio_row fRadDohIncreased{};
+  ff_radio_row fRadDohMax{};
+  ff_radio_row fRadDohOff{};
+  nodes::Text fDohProvLbl{"Choose provider:", 13.0f, 0u, false};
+  ff_dropdown_btn fDohProviderDrop{};
+
   // ---- CONTAINERS section ----
   text_pill_button fBackToGeneralBtn{};
   nodes::Text fContainersInfoText{"", 12.5f, 0u, false};
   std::array<container_manage_card, 4> fContainerCards{};
 
-  // ---- about:config section (42 live preferences) ----
+  // ---- about:config section (48 live preferences) ----
   nodes::Box<> fConfigSearchBox{0u};
   nodes::Icon fConfigSearchIcon{icons::search_glass(), 0u};
   widgets::TextArea<noop_submit> fConfigSearchInput{
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 42> fConfigRows{};
+  std::array<config_pref_row, 48> fConfigRows{};
 
   nodes::Box<> fThumb{0u};
 
@@ -2757,7 +2846,6 @@ struct about_scroll_body : scene::Node {
     this->fState.fMasking = true;
     fNewtabSearchInput.setSingleLine(true);
     fDownloadsDirInput.setSingleLine(true);
-    fProxyInput.setSingleLine(true);
     fHomepageInput.setSingleLine(true);
     fConfigSearchInput.setSingleLine(true);
     fProfilePathText.setElided(true);
@@ -2767,6 +2855,10 @@ struct about_scroll_body : scene::Node {
     fSubheading.setElided(true);
     fPrivEtpSub.setElided(true);
     fPrivHttpsSub.setElided(true);
+    fPrivDohSub.setElided(true);
+    fNetSettingsDesc.setElided(true);
+    fNetSettingsStatus.setElided(true);
+    fLangCurrentVal.setElided(true);
     fSearchEngineSub.setElided(true);
     fSearchShortcutsSub.setElided(true);
   }
@@ -2885,6 +2977,7 @@ struct about_scroll_body : scene::Node {
     fFontFamilyDrop.hide();
     fFontSizeLbl.apply({.visible = false});
     fFontSizeDrop.hide();
+    fFontsAdvancedBtn.apply({.visible = false});
     fZoomSub.apply({.visible = false});
     fZoomLbl.apply({.visible = false});
     fZoomOutBtn.apply({.visible = false});
@@ -2893,7 +2986,8 @@ struct about_scroll_body : scene::Node {
     fOptZoomTextOnly.hide();
     fLangSub.apply({.visible = false});
     fLangLbl.apply({.visible = false});
-    fLangDrop.hide();
+    fLangCurrentVal.apply({.visible = false});
+    fLangChooseBtn.apply({.visible = false});
     fOptSpellcheck.hide();
 
     fGenFilesTitle.apply({.visible = false});
@@ -2906,6 +3000,10 @@ struct about_scroll_body : scene::Node {
     fDlPresetTmp.apply({.visible = false});
     fRadDlAlwaysAsk.hide();
 
+    fGenPerfTitle.apply({.visible = false});
+    fOptRecPerf.hide();
+    fOptHwAccel.hide();
+
     fGenBrowsingTitle.apply({.visible = false});
     fOptAutoscroll.hide();
     fOptSmoothScroll.hide();
@@ -2913,20 +3011,9 @@ struct about_scroll_body : scene::Node {
     fOptFindAsYouType.hide();
 
     fGenNetworkTitle.apply({.visible = false});
-    fNetProxySub.apply({.visible = false});
-    fRadProxyNone.hide();
-    fRadProxyAuto.hide();
-    fRadProxySystem.hide();
-    fRadProxyManual.hide();
-    fProxyInputLbl.apply({.visible = false});
-    fProxyInputBox.apply({.visible = false});
-    fProxyInput.apply({.visible = false});
-    fNetDohSub.apply({.visible = false});
-    fRadDohOff.hide();
-    fRadDohIncreased.hide();
-    fRadDohMax.hide();
-    fDohProvLbl.apply({.visible = false});
-    fDohProviderDrop.hide();
+    fNetSettingsDesc.apply({.visible = false});
+    fNetSettingsStatus.apply({.visible = false});
+    fNetSettingsBtn.apply({.visible = false});
 
     fHomeWindowsTitle.apply({.visible = false});
     fHomepageLbl.apply({.visible = false});
@@ -3000,6 +3087,16 @@ struct about_scroll_body : scene::Node {
     fPrivHttpsSub.apply({.visible = false});
     fRadHttpsAll.hide();
     fRadHttpsOff.hide();
+    fPrivDohTitle.apply({.visible = false});
+    fPrivDohSub.apply({.visible = false});
+    fDohStatusCard.apply({.visible = false});
+    fDohStatusText.apply({.visible = false});
+    fRadDohDefault.hide();
+    fRadDohIncreased.hide();
+    fRadDohMax.hide();
+    fRadDohOff.hide();
+    fDohProvLbl.apply({.visible = false});
+    fDohProviderDrop.hide();
 
     fBackToGeneralBtn.apply({.visible = false});
     fContainersInfoText.apply({.visible = false});
@@ -3018,7 +3115,6 @@ struct about_scroll_body : scene::Node {
                  float y, float width, float height) {
     fNewtabSink->asked = sink;
     fDownloadsSink->asked = sink;
-    fProxySink->asked = sink;
     fHomepageSink->asked = sink;
     fSmoothScroll = state.prefs.browsing_smooth_scroll;
 
@@ -3254,14 +3350,14 @@ struct about_scroll_body : scene::Node {
                                   float bh = 30.0f, bool accent_sel = false) {
       btn.configure(
           sink, std::move(act), std::move(lbl), 12.5f, bx, by + sy, bw, bh,
-          4.0f, accent_sel ? p.button_checked_bg : p.viewport_card_bg,
-          p.button_hover_bg, accent_sel ? p.accent : p.text,
-          scene::Border{.colour = accent_sel ? p.accent : p.urlbar_border,
+          4.0f, accent_sel ? p.button_checked_bg : ff_btn_bg(dark),
+          ff_btn_hover(dark), accent_sel ? p.accent : p.text,
+          scene::Border{.colour = accent_sel ? p.accent : ff_input_border(dark),
                         .width = accent_sel ? 1.5f : 1.0f},
           true);
     };
     const auto style_input = [&](widgets::Theme &th) {
-      th.fSurface = p.urlbar_bg;
+      th.fSurface = ff_input_bg(dark);
       th.fText = p.text;
       th.fTextDim = p.text_dim;
       th.fTextFaint = p.text_muted;
@@ -3330,24 +3426,25 @@ struct about_scroll_body : scene::Node {
           {"General > Language & Appearance", "general", "Website appearance (Dark / Light)",
            "theme color scheme dark light", std::string(scheme_name(state.scheme)),
            "Toggle", toggle_scheme{}},
-          {"General > Language & Appearance", "general", "Default font family",
-           "fonts typography sans serif mono", state.prefs.default_font_family,
-           "Cycle", cycle_default_font_family{}},
-          {"General > Language & Appearance", "general", "Default font size",
-           "fonts size px text", std::to_string(state.prefs.default_font_size) + " px",
-           "Cycle", cycle_default_font_size{}},
+          {"General > Language & Appearance", "general", "Fonts (Advanced font settings)",
+           "fonts typography sans serif mono minimum size",
+           state.prefs.default_font_family + " " + std::to_string(state.prefs.default_font_size) + "px",
+           "Advanced...", open_prefs_dialog{prefs_dialog::fonts}},
           {"General > Language & Appearance", "general", "Default page zoom",
            "zoom scale magnification", std::to_string(state.prefs.default_zoom_percent) + "%",
            "+10%", set_default_zoom{+10}},
           {"General > Language & Appearance", "general", "Preferred language (Accept-Language)",
            "language locale russian english intl", state.prefs.accept_languages,
-           "Cycle", cycle_accept_languages{}},
+           "Choose...", open_prefs_dialog{prefs_dialog::languages}},
           {"General > Language & Appearance", "general", "Check your spelling as you type",
            "spellcheck spelling dictionary", onoff(state.prefs.spellcheck_enabled),
            "Toggle", toggle_pref_spellcheck{}},
           {"General > Downloads", "general", "Always ask where to save files",
            "downloads folder save ask", onoff(state.prefs.downloads_always_ask),
            "Toggle", set_downloads_always_ask{!state.prefs.downloads_always_ask}},
+          {"General > Performance", "general", "Use recommended performance settings",
+           "performance hardware acceleration gpu", onoff(state.prefs.use_recommended_performance),
+           "Toggle", toggle_pref_recommended_perf{}},
           {"General > Browsing", "general", "Use autoscrolling",
            "browsing autoscroll middle click", onoff(state.prefs.browsing_autoscroll),
            "Toggle", toggle_pref_autoscroll{}},
@@ -3357,12 +3454,13 @@ struct about_scroll_body : scene::Node {
           {"General > Browsing", "general", "Caret browsing (cursor keys navigate pages)",
            "browsing caret keyboard accessibility", onoff(state.prefs.caret_browsing),
            "Toggle", toggle_pref_caret_browsing{}},
-          {"General > Network Settings", "general", "Connection Proxy mode",
-           "network proxy socks5 http tor manual", std::string(proxy_mode_name(state.prefs.proxy_mode)),
-           "Cycle", set_proxy_mode{(state.prefs.proxy_mode + 1) % 4}},
-          {"General > Network Settings", "general", "DNS over HTTPS (DoH) protection",
-           "network dns doh cloudflare quad9 mullvad", std::string(doh_mode_name(state.prefs.doh_mode)),
-           "Cycle", set_doh_mode{(state.prefs.doh_mode + 1) % 3}},
+          {"General > Network Settings", "general", "Connection Settings (Proxy, SOCKS5, PAC, No proxy)",
+           "network proxy socks5 http https pac tor manual connection settings",
+           std::string(proxy_mode_name(state.prefs.proxy_mode)),
+           "Settings...", open_prefs_dialog{prefs_dialog::connection}},
+          {"Privacy & Security > DNS over HTTPS", "privacy", "DNS over HTTPS (DoH) protection",
+           "network dns doh cloudflare quad9 mullvad nextdns", std::string(doh_mode_name(state.prefs.doh_mode)),
+           "Cycle", set_doh_mode{(state.prefs.doh_mode + 1) % 4}},
           {"Home", "home", "New tabs open Firefox Home vs Blank Page",
            "home newtab blank startup", state.prefs.newtab_use_home ? "Firefox Home" : "Blank",
            "Toggle", toggle_pref_newtab_use_home{}},
@@ -3398,26 +3496,27 @@ struct about_scroll_body : scene::Node {
           {"Privacy & Security > Cookies", "privacy", "Delete cookies and site data on close",
            "cookies clear close exit", onoff(state.prefs.clear_cookies_on_close),
            "Toggle", toggle_pref_clear_cookies_on_close{}},
-          {"Privacy & Security > Cookies", "privacy", "Clear Cookies & Site Data now",
-           "cookies clear wipe delete data", "Action", "Clear", clear_all_site_data{}},
+          {"Privacy & Security > Cookies", "privacy", "Clear Cookies & Site Data",
+           "cookies clear wipe delete data cache", "SubDialog", "Clear Data...",
+           open_prefs_dialog{prefs_dialog::clear_data, false}},
           {"Privacy & Security > History", "privacy", "History mode (Remember / Never / Custom)",
            "history remember clear close", std::string(history_mode_name(state.prefs.history_mode)),
            "Cycle", cycle_history_mode{}},
           {"Privacy & Security > Permissions", "privacy", "Permission: Location (Geolocation)",
            "permissions location geolocation gps", std::string(permission_value_name(state.prefs.perm_geolocation)),
-           "Cycle", cycle_permission{0}},
+           "Settings...", open_prefs_dialog{prefs_dialog::perm_location}},
           {"Privacy & Security > Permissions", "privacy", "Permission: Camera",
            "permissions camera webcam video", std::string(permission_value_name(state.prefs.perm_camera)),
-           "Cycle", cycle_permission{1}},
+           "Settings...", open_prefs_dialog{prefs_dialog::perm_camera}},
           {"Privacy & Security > Permissions", "privacy", "Permission: Microphone",
            "permissions microphone mic audio", std::string(permission_value_name(state.prefs.perm_microphone)),
-           "Cycle", cycle_permission{2}},
+           "Settings...", open_prefs_dialog{prefs_dialog::perm_microphone}},
           {"Privacy & Security > Permissions", "privacy", "Permission: Notifications",
            "permissions notifications push", std::string(permission_value_name(state.prefs.perm_notifications)),
-           "Cycle", cycle_permission{3}},
+           "Settings...", open_prefs_dialog{prefs_dialog::perm_notifications}},
           {"Privacy & Security > Permissions", "privacy", "Permission: Autoplay media",
            "permissions autoplay sound video", std::string(autoplay_policy_name(state.prefs.perm_autoplay)),
-           "Cycle", cycle_permission{4}},
+           "Settings...", open_prefs_dialog{prefs_dialog::perm_autoplay}},
           {"Privacy & Security > Permissions", "privacy", "Block pop-up windows",
            "permissions popup window open", onoff(state.prefs.block_popups),
            "Toggle", toggle_pref_block_popups{}},
@@ -3586,13 +3685,16 @@ struct about_scroll_body : scene::Node {
                                 cy + sy, 180.0f, 30.0f);
       fFontSizeLbl.setColour(p.text_dim);
       fFontSizeLbl.apply({.anchor = scene::anchor::kTopLeft,
-                          .x = body_x + 296.0f,
+                          .x = body_x + 292.0f,
                           .y = cy + 7.0f + sy,
                           .visible = true});
       fFontSizeDrop.configure(sink, p,
                               std::to_string(state.prefs.default_font_size),
-                              cycle_default_font_size{}, body_x + 334.0f,
+                              cycle_default_font_size{}, body_x + 330.0f,
                               cy + sy, 76.0f, 30.0f);
+      place_ff_btn(fFontsAdvancedBtn, "Advanced...",
+                   open_prefs_dialog{prefs_dialog::fonts},
+                   body_x + body_w - 114.0f, cy, 114.0f, 30.0f);
       cy += 42.0f;
 
       fZoomSub.setColour(p.text);
@@ -3630,13 +3732,23 @@ struct about_scroll_body : scene::Node {
       fLangLbl.setColour(p.text_dim);
       fLangLbl.apply({.anchor = scene::anchor::kTopLeft,
                       .x = body_x,
-                      .y = cy + 7.0f + sy,
+                      .y = cy + 2.0f + sy,
+                      .maxWidth = std::max(120.0f, body_w - 124.0f),
                       .visible = true});
-      fLangDrop.configure(sink, p,
-                          std::string(language_label(state.prefs.accept_languages)),
-                          cycle_accept_languages{}, body_x + 270.0f, cy + sy,
-                          240.0f, 30.0f);
-      cy += 38.0f;
+      fLangCurrentVal.setText(
+          std::string("Current: ") +
+          std::string(language_label(state.prefs.accept_languages)) + "  [" +
+          state.prefs.accept_languages + "]");
+      fLangCurrentVal.setColour(p.text_muted);
+      fLangCurrentVal.apply({.anchor = scene::anchor::kTopLeft,
+                             .x = body_x,
+                             .y = cy + 20.0f + sy,
+                             .maxWidth = std::max(120.0f, body_w - 124.0f),
+                             .visible = true});
+      place_ff_btn(fLangChooseBtn, "Choose...",
+                   open_prefs_dialog{prefs_dialog::languages},
+                   body_x + body_w - 108.0f, cy + 4.0f, 108.0f, 30.0f);
+      cy += 44.0f;
       fOptSpellcheck.configure(sink, p, dark, "Check your spelling as you type",
                                "", state.prefs.spellcheck_enabled,
                                toggle_pref_spellcheck{}, body_x, cy + sy,
@@ -3663,7 +3775,7 @@ struct about_scroll_body : scene::Node {
       }
       const float dl_x = body_x + 136.0f;
       const float dl_w = std::max(140.0f, body_w - 136.0f);
-      fDownloadsInputBox.setColour(p.urlbar_bg);
+      fDownloadsInputBox.setColour(ff_input_bg(dark));
       fDownloadsInputBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = dl_x,
@@ -3672,7 +3784,8 @@ struct about_scroll_body : scene::Node {
            .height = 30.0f,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
-           .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
+           .border = scene::Border{.colour = ff_input_border(dark),
+                                   .width = 1.0f},
            .visible = true});
       widgets::Theme dl_th{};
       style_input(dl_th);
@@ -3705,7 +3818,26 @@ struct about_scroll_body : scene::Node {
       cy += 38.0f;
       place_divider();
 
-      // 3.6 Browsing
+      // 3.6 Performance (Authentic Firefox section)
+      place_h2(fGenPerfTitle);
+      fOptRecPerf.configure(
+          sink, p, dark, "Use recommended performance settings",
+          "These settings are tailored to your computer's hardware and operating system.",
+          state.prefs.use_recommended_performance,
+          toggle_pref_recommended_perf{}, body_x, cy + sy, body_w);
+      cy += 46.0f;
+      if (!state.prefs.use_recommended_performance) {
+        fOptHwAccel.configure(sink, p, dark,
+                              "Use hardware acceleration when available", "",
+                              state.prefs.hardware_acceleration,
+                              toggle_pref_hw_accel{}, body_x + 24.0f, cy + sy,
+                              body_w - 24.0f);
+        cy += 32.0f;
+      }
+      cy += 6.0f;
+      place_divider();
+
+      // 3.7 Browsing
       place_h2(fGenBrowsingTitle);
       fOptAutoscroll.configure(sink, p, dark, "Use autoscrolling", "",
                                state.prefs.browsing_autoscroll,
@@ -3731,97 +3863,25 @@ struct about_scroll_body : scene::Node {
       cy += 38.0f;
       place_divider();
 
-      // 3.7 Network Settings (Real live Chromium Proxy + DoH)
+      // 3.8 Network Settings (Authentic 1:1 Firefox summary + Settings... SubDialog button)
       place_h2(fGenNetworkTitle);
-      fNetProxySub.setColour(p.text);
-      fNetProxySub.apply({.anchor = scene::anchor::kTopLeft,
-                          .x = body_x,
-                          .y = cy + sy,
-                          .visible = true});
-      cy += 24.0f;
-      fRadProxyNone.configure(sink, p, dark, "No proxy", "",
-                              state.prefs.proxy_mode == 0, set_proxy_mode{0},
-                              body_x, cy + sy, body_w);
-      cy += 28.0f;
-      fRadProxyAuto.configure(sink, p, dark,
-                              "Auto-detect proxy settings for this network", "",
-                              state.prefs.proxy_mode == 1, set_proxy_mode{1},
-                              body_x, cy + sy, body_w);
-      cy += 28.0f;
-      fRadProxySystem.configure(sink, p, dark, "Use system proxy settings", "",
-                                state.prefs.proxy_mode == 2, set_proxy_mode{2},
-                                body_x, cy + sy, body_w);
-      cy += 28.0f;
-      fRadProxyManual.configure(sink, p, dark, "Manual proxy configuration", "",
-                                state.prefs.proxy_mode == 3, set_proxy_mode{3},
-                                body_x, cy + sy, body_w);
-      cy += 32.0f;
-      fProxyInputLbl.setColour(p.text_muted);
-      fProxyInputLbl.apply({.anchor = scene::anchor::kTopLeft,
-                            .x = body_x + 28.0f,
-                            .y = cy + sy,
-                            .visible = true});
-      cy += 20.0f;
-      if (fSyncedProxy != state.prefs.proxy_server &&
-          !fProxyInput.fState.focused()) {
-        fProxyInput.setText(state.prefs.proxy_server);
-        fSyncedProxy = state.prefs.proxy_server;
-      }
-      fProxyInputBox.setColour(p.urlbar_bg);
-      fProxyInputBox.apply(
-          {.anchor = scene::anchor::kTopLeft,
-           .x = body_x + 28.0f,
-           .y = cy + sy,
-           .width = body_w - 28.0f,
-           .height = 30.0f,
-           .relativeSize = scene::axes::kNone,
-           .cornerRadius = 4.0f,
-           .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
-           .visible = true});
-      widgets::Theme px_th{};
-      style_input(px_th);
-      fProxyInput.setTheme(px_th);
-      fProxyInput.setFontSize(13.0f);
-      fProxyInput.apply(
-          {.anchor = scene::anchor::kTopLeft,
-           .x = body_x + 32.0f,
-           .y = textarea_top_for_center(cy + 15.0f + sy, 13.0f),
-           .width = body_w - 36.0f,
-           .relativeSize = scene::axes::kNone,
-           .background = 0u,
-           .visible = true});
-      cy += 42.0f;
-
-      fNetDohSub.setColour(p.text);
-      fNetDohSub.apply({.anchor = scene::anchor::kTopLeft,
-                        .x = body_x,
-                        .y = cy + sy,
-                        .visible = true});
-      cy += 24.0f;
-      fRadDohOff.configure(sink, p, dark, "Off",
-                           "Use your default system DNS resolver.",
-                           state.prefs.doh_mode == 0, set_doh_mode{0}, body_x,
-                           cy + sy, body_w);
-      cy += 42.0f;
-      fRadDohIncreased.configure(
-          sink, p, dark, "Increased Protection (Automatic)",
-          "Use DNS over HTTPS when available, falling back to system DNS if unavailable.",
-          state.prefs.doh_mode == 1, set_doh_mode{1}, body_x, cy + sy, body_w);
-      cy += 42.0f;
-      fRadDohMax.configure(
-          sink, p, dark, "Max Protection (Strict DoH)",
-          "Always use encrypted DNS over HTTPS; never fall back to unencrypted DNS.",
-          state.prefs.doh_mode == 2, set_doh_mode{2}, body_x, cy + sy, body_w);
-      cy += 46.0f;
-      fDohProvLbl.setColour(p.text_dim);
-      fDohProvLbl.apply({.anchor = scene::anchor::kTopLeft,
-                         .x = body_x + 28.0f,
-                         .y = cy + 7.0f + sy,
-                         .visible = true});
-      fDohProviderDrop.configure(
-          sink, p, std::string(doh_provider_name(state.prefs.doh_provider)),
-          cycle_doh_provider{}, body_x + 152.0f, cy + sy, 220.0f, 30.0f);
-      content_bottom = cy + 60.0f;
+      fNetSettingsDesc.setColour(p.text);
+      fNetSettingsDesc.apply({.anchor = scene::anchor::kTopLeft,
+                              .x = body_x,
+                              .y = cy + 2.0f + sy,
+                              .maxWidth = std::max(120.0f, body_w - 124.0f),
+                              .visible = true});
+      fNetSettingsStatus.setText("Active: " + proxy_summary_line(state.prefs));
+      fNetSettingsStatus.setColour(p.text_muted);
+      fNetSettingsStatus.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = body_x,
+                                .y = cy + 22.0f + sy,
+                                .maxWidth = std::max(120.0f, body_w - 124.0f),
+                                .visible = true});
+      place_ff_btn(fNetSettingsBtn, "Settings...",
+                   open_prefs_dialog{prefs_dialog::connection},
+                   body_x + body_w - 110.0f, cy + 4.0f, 110.0f, 32.0f);
+      content_bottom = cy + 72.0f;
     }
 
     // ---- 4. HOME (Exact Classic Firefox Structure) ----
@@ -3839,7 +3899,7 @@ struct about_scroll_body : scene::Node {
       }
       const float hp_x = body_x + 210.0f;
       const float hp_w = std::max(180.0f, body_w - 210.0f);
-      fHomepageInputBox.setColour(p.urlbar_bg);
+      fHomepageInputBox.setColour(ff_input_bg(dark));
       fHomepageInputBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = hp_x,
@@ -3848,7 +3908,8 @@ struct about_scroll_body : scene::Node {
            .height = 30.0f,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
-           .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
+           .border = scene::Border{.colour = ff_input_border(dark),
+                                   .width = 1.0f},
            .visible = true});
       widgets::Theme hp_th{};
       style_input(hp_th);
@@ -4133,7 +4194,8 @@ struct about_scroll_body : scene::Node {
                                     .visible = true});
         cy += 22.0f;
       }
-      place_ff_btn(fClearAllBtn, "Clear Data...", clear_all_site_data{}, body_x,
+      place_ff_btn(fClearAllBtn, "Clear Data...",
+                   open_prefs_dialog{prefs_dialog::clear_data, false}, body_x,
                    cy, 118.0f, 30.0f);
       place_ff_btn(fClearCookiesBtn, "Clear Cookies", clear_cookies{"all"},
                    body_x + 126.0f, cy, 118.0f, 30.0f);
@@ -4150,7 +4212,7 @@ struct about_scroll_body : scene::Node {
       cy += 38.0f;
       place_divider();
 
-      // History
+      // History (Custom checkboxes only shown when "Use custom settings" is active!)
       place_h2(fPrivHistoryTitle);
       fHistoryModeLbl.setColour(p.text_dim);
       fHistoryModeLbl.apply({.anchor = scene::anchor::kTopLeft,
@@ -4160,55 +4222,76 @@ struct about_scroll_body : scene::Node {
       fHistoryModeDrop.configure(
           sink, p, std::string(history_mode_name(state.prefs.history_mode)),
           cycle_history_mode{}, body_x + 178.0f, cy + sy, 250.0f, 30.0f);
-      place_ff_btn(fClearHistBtn, "Clear History...", clear_history{},
-                   body_x + 440.0f, cy, 128.0f, 30.0f);
+      place_ff_btn(fClearHistBtn, "Clear History...",
+                   open_prefs_dialog{prefs_dialog::clear_data, true},
+                   body_x + body_w - 132.0f, cy, 132.0f, 30.0f);
       cy += 40.0f;
-      fOptSaveHistory.configure(sink, p, dark,
-                                "Remember browsing and download history", "",
-                                state.prefs.save_history,
-                                toggle_pref_save_history{}, body_x, cy + sy,
-                                body_w);
-      cy += 30.0f;
-      fOptClearHistOnClose.configure(
-          sink, p, dark, "Clear history when Progressive Browser closes", "",
-          state.prefs.clear_history_on_close,
-          toggle_pref_clear_history_on_close{}, body_x, cy + sy, body_w);
-      cy += 30.0f;
-      fOptEphemeralCache.configure(
-          sink, p, dark,
-          "RAM-only Chromium engine cache (takes effect on restart)", "",
-          state.prefs.ephemeral_engine_cache, toggle_pref_ephemeral_cache{},
-          body_x, cy + sy, body_w);
-      cy += 38.0f;
+      if (state.prefs.history_mode == 2) {
+        fOptSaveHistory.configure(sink, p, dark,
+                                  "Remember browsing and download history", "",
+                                  state.prefs.save_history,
+                                  toggle_pref_save_history{}, body_x + 16.0f,
+                                  cy + sy, body_w - 16.0f);
+        cy += 30.0f;
+        fOptClearHistOnClose.configure(
+            sink, p, dark, "Clear history when Progressive Browser closes", "",
+            state.prefs.clear_history_on_close,
+            toggle_pref_clear_history_on_close{}, body_x + 16.0f, cy + sy,
+            body_w - 16.0f);
+        cy += 30.0f;
+        fOptEphemeralCache.configure(
+            sink, p, dark,
+            "RAM-only Chromium engine cache (takes effect on restart)", "",
+            state.prefs.ephemeral_engine_cache, toggle_pref_ephemeral_cache{},
+            body_x + 16.0f, cy + sy, body_w - 16.0f);
+        cy += 36.0f;
+      }
       place_divider();
 
-      // Permissions (Real live Chromium content settings!)
+      // Permissions (Authentic Firefox Settings... SubDialog per permission!)
       place_h2(fPrivPermTitle);
       struct perm_def {
         const char *name;
-        const char *sub;
-        std::string val;
-        int which;
+        std::string sub;
+        prefs_dialog dlg;
       };
       const std::array<perm_def, 6> pdefs{{
-          {"Location", "Access your physical geolocation",
-           std::string(permission_value_name(state.prefs.perm_geolocation)), 0},
-          {"Camera", "Access video capture devices",
-           std::string(permission_value_name(state.prefs.perm_camera)), 1},
-          {"Microphone", "Access audio input devices",
-           std::string(permission_value_name(state.prefs.perm_microphone)), 2},
-          {"Notifications", "Send desktop notifications",
-           std::string(permission_value_name(state.prefs.perm_notifications)), 3},
-          {"Autoplay", "Automatic audio and video playback",
-           std::string(autoplay_policy_name(state.prefs.perm_autoplay)), 4},
-          {"Clipboard", "Read or write system clipboard",
-           std::string(permission_value_name(state.prefs.perm_clipboard)), 5},
+          {"Location",
+           "Default: " +
+               std::string(permission_value_name(state.prefs.perm_geolocation)) +
+               "  —  Access your physical geolocation",
+           prefs_dialog::perm_location},
+          {"Camera",
+           "Default: " +
+               std::string(permission_value_name(state.prefs.perm_camera)) +
+               "  —  Access video capture devices",
+           prefs_dialog::perm_camera},
+          {"Microphone",
+           "Default: " +
+               std::string(permission_value_name(state.prefs.perm_microphone)) +
+               "  —  Access audio input devices",
+           prefs_dialog::perm_microphone},
+          {"Notifications",
+           "Default: " +
+               std::string(permission_value_name(state.prefs.perm_notifications)) +
+               "  —  Send desktop notifications",
+           prefs_dialog::perm_notifications},
+          {"Autoplay",
+           "Default: " +
+               std::string(autoplay_policy_name(state.prefs.perm_autoplay)) +
+               "  —  Automatic audio and video playback",
+           prefs_dialog::perm_autoplay},
+          {"Clipboard",
+           "Default: " +
+               std::string(permission_value_name(state.prefs.perm_clipboard)) +
+               "  —  Read or write system clipboard",
+           prefs_dialog::perm_clipboard},
       }};
       for (std::size_t i = 0; i < pdefs.size(); ++i) {
-        fPermRows[i].configure(sink, p, pdefs[i].name, pdefs[i].sub,
-                               pdefs[i].val, cycle_permission{pdefs[i].which},
-                               body_x, cy + sy, body_w);
-        cy += 46.0f;
+        fPermRows[i].configure(sink, p, dark, pdefs[i].name, pdefs[i].sub,
+                               open_prefs_dialog{pdefs[i].dlg}, body_x, cy + sy,
+                               body_w);
+        cy += 48.0f;
       }
       cy += 8.0f;
       fOptBlockPopups.configure(sink, p, dark, "Block pop-up windows", "",
@@ -4240,7 +4323,81 @@ struct about_scroll_body : scene::Node {
       fRadHttpsOff.configure(sink, p, dark, "Don't enable HTTPS-Only Mode", "",
                              !state.prefs.https_only, set_https_only{false},
                              body_x, cy + sy, body_w);
-      content_bottom = cy + 56.0f;
+      cy += 38.0f;
+      place_divider();
+
+      // DNS over HTTPS (Authentic Firefox Privacy & Security location!)
+      place_h2(fPrivDohTitle);
+      fPrivDohSub.setColour(p.text_muted);
+      fPrivDohSub.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = body_x,
+                         .y = cy + sy,
+                         .maxWidth = body_w,
+                         .visible = true});
+      cy += 24.0f;
+      const std::string doh_status =
+          state.prefs.doh_mode == 0
+              ? "Status: Off  (Using system DNS resolver)"
+              : (state.prefs.doh_mode == 1
+                     ? "Status: Active  —  Default Protection (Automatic)"
+                     : ("Status: Active  —  " +
+                        std::string(doh_mode_name(state.prefs.doh_mode)) +
+                        "  (" +
+                        std::string(doh_provider_name(state.prefs.doh_provider)) +
+                        ")"));
+      fDohStatusCard.setColour(p.viewport_card_bg);
+      fDohStatusCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = body_x,
+           .y = cy + sy,
+           .width = body_w,
+           .height = 36.0f,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = 6.0f,
+           .border = scene::Border{.colour = p.viewport_card_border,
+                                   .width = 1.0f},
+           .visible = true});
+      fDohStatusText.setText(doh_status);
+      fDohStatusText.setColour(state.prefs.doh_mode == 0 ? p.text_muted
+                                                         : p.accent);
+      fDohStatusText.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = body_x + 14.0f,
+                            .y = cy + 10.0f + sy,
+                            .maxWidth = body_w - 28.0f,
+                            .visible = true});
+      cy += 46.0f;
+
+      fRadDohDefault.configure(
+          sink, p, dark, "Default Protection",
+          "Progressive Browser decides when to use secure DNS to protect your privacy.",
+          state.prefs.doh_mode == 1, set_doh_mode{1}, body_x, cy + sy, body_w);
+      cy += 44.0f;
+      fRadDohIncreased.configure(
+          sink, p, dark, "Increased Protection",
+          "You choose your DNS provider. Falls back to system DNS if unavailable.",
+          state.prefs.doh_mode == 2, set_doh_mode{2}, body_x, cy + sy, body_w);
+      cy += 44.0f;
+      fRadDohMax.configure(
+          sink, p, dark, "Max Protection",
+          "Always use encrypted DNS over HTTPS; never fall back to unencrypted DNS.",
+          state.prefs.doh_mode == 3, set_doh_mode{3}, body_x, cy + sy, body_w);
+      cy += 44.0f;
+      if (state.prefs.doh_mode == 2 || state.prefs.doh_mode == 3) {
+        fDohProvLbl.setColour(p.text_dim);
+        fDohProvLbl.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = body_x + 28.0f,
+                           .y = cy + 7.0f + sy,
+                           .visible = true});
+        fDohProviderDrop.configure(
+            sink, p, std::string(doh_provider_name(state.prefs.doh_provider)),
+            cycle_doh_provider{}, body_x + 152.0f, cy + sy, 230.0f, 30.0f);
+        cy += 42.0f;
+      }
+      fRadDohOff.configure(sink, p, dark, "Off",
+                           "Use your default DNS resolver.",
+                           state.prefs.doh_mode == 0, set_doh_mode{0}, body_x,
+                           cy + sy, body_w);
+      content_bottom = cy + 64.0f;
     }
 
     // ---- 7. CONTAINERS ----
@@ -4280,10 +4437,10 @@ struct about_scroll_body : scene::Node {
       content_bottom = cy + 24.0f;
     }
 
-    // ---- 8. about:config (Searchable 42 real preferences) ----
+    // ---- 8. about:config (Searchable 48 real preferences) ----
     if (is_config) {
       fSubheading.setText(
-          "All 42 typed Progressive Browser preferences — live-applied to UI & Chromium and saved atomically to prefs.json.");
+          "All 48 typed Progressive Browser preferences — live-applied to UI & Chromium and saved atomically to prefs.json.");
       fSubheading.setColour(p.text_muted);
       fSubheading.apply({.anchor = scene::anchor::kTopLeft,
                          .x = body_x,
@@ -4295,7 +4452,7 @@ struct about_scroll_body : scene::Node {
       const float sb_h = 34.0f;
       const float sb_y = cy + sy;
       const float sb_cy = sb_y + sb_h * 0.5f;
-      fConfigSearchBox.setColour(p.urlbar_bg);
+      fConfigSearchBox.setColour(ff_input_bg(dark));
       fConfigSearchBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = body_x,
@@ -4304,7 +4461,8 @@ struct about_scroll_body : scene::Node {
            .height = sb_h,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
-           .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
+           .border = scene::Border{.colour = ff_input_border(dark),
+                                   .width = 1.0f},
            .visible = true});
       fConfigSearchIcon.setColour(p.icon_dim);
       fConfigSearchIcon.apply({.anchor = scene::anchor::kTopLeft,
@@ -4352,7 +4510,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 42> defs{{
+      const std::array<row_def, 48> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -4365,18 +4523,27 @@ struct about_scroll_body : scene::Node {
           {"privacy.userContext.enabled", btxt(state.prefs.enable_container_tabs), "Toggle", toggle_pref_container_tabs{}},
           {"font.default.standard", state.prefs.default_font_family, "Cycle", cycle_default_font_family{}},
           {"font.size.variable", std::to_string(state.prefs.default_font_size), "Cycle", cycle_default_font_size{}},
+          {"font.name.monospace", state.prefs.font_monospace, "Cycle", cycle_font_monospace{}},
+          {"font.minimum-size", state.prefs.font_min_size == 0 ? "None" : std::to_string(state.prefs.font_min_size), "Cycle", cycle_font_min_size{}},
           {"browser.zoom.default_percent", std::to_string(state.prefs.default_zoom_percent), "+10%", set_default_zoom{+10}},
           {"browser.zoom.full.text_only", btxt(state.prefs.zoom_text_only), "Toggle", toggle_pref_zoom_text_only{}},
           {"intl.accept_languages", state.prefs.accept_languages, "Cycle", cycle_accept_languages{}},
           {"layout.spellcheckDefault", btxt(state.prefs.spellcheck_enabled), "Toggle", toggle_pref_spellcheck{}},
           {"browser.download.useDownloadDir", btxt(!state.prefs.downloads_always_ask), "Toggle", set_downloads_always_ask{!state.prefs.downloads_always_ask}},
           {"browser.download.dir", state.prefs.downloads_dir, "Reset", set_downloads_dir{"~/Downloads"}},
+          {"browser.preferences.defaultPerformanceSettings.enabled", btxt(state.prefs.use_recommended_performance), "Toggle", toggle_pref_recommended_perf{}},
+          {"layers.acceleration.disabled", btxt(!state.prefs.hardware_acceleration), "Toggle", toggle_pref_hw_accel{}},
           {"general.autoScroll", btxt(state.prefs.browsing_autoscroll), "Toggle", toggle_pref_autoscroll{}},
           {"general.smoothScroll", btxt(state.prefs.browsing_smooth_scroll), "Toggle", toggle_pref_smooth_scroll{}},
           {"accessibility.browsewithcaret", btxt(state.prefs.caret_browsing), "Toggle", toggle_pref_caret_browsing{}},
           {"accessibility.typeaheadfind", btxt(state.prefs.find_as_you_type), "Toggle", toggle_pref_find_as_you_type{}},
-          {"network.proxy.type", std::string(proxy_mode_name(state.prefs.proxy_mode)), "Cycle", set_proxy_mode{(state.prefs.proxy_mode + 1) % 4}},
-          {"network.trr.mode", std::string(doh_mode_name(state.prefs.doh_mode)), "Cycle", set_doh_mode{(state.prefs.doh_mode + 1) % 3}},
+          {"network.proxy.type", std::string(proxy_mode_name(state.prefs.proxy_mode)), "Cycle", set_proxy_mode{(state.prefs.proxy_mode + 1) % 5}},
+          {"network.proxy.http", state.prefs.proxy_http_host.empty() ? "(none)" : (state.prefs.proxy_http_host + ":" + std::to_string(state.prefs.proxy_http_port)), "Edit...", open_prefs_dialog{prefs_dialog::connection}},
+          {"network.proxy.socks", state.prefs.proxy_socks_host.empty() ? "(none)" : (state.prefs.proxy_socks_host + ":" + std::to_string(state.prefs.proxy_socks_port)), "Edit...", open_prefs_dialog{prefs_dialog::connection}},
+          {"network.proxy.autoconfig_url", state.prefs.proxy_pac_url.empty() ? "(none)" : state.prefs.proxy_pac_url, "Edit...", open_prefs_dialog{prefs_dialog::connection}},
+          {"network.proxy.no_proxies_on", state.prefs.proxy_bypass_list.empty() ? "(none)" : state.prefs.proxy_bypass_list, "Edit...", open_prefs_dialog{prefs_dialog::connection}},
+          {"network.proxy.socks_remote_dns", btxt(state.prefs.proxy_socks_remote_dns), "Edit...", open_prefs_dialog{prefs_dialog::connection}},
+          {"network.trr.mode", std::string(doh_mode_name(state.prefs.doh_mode)), "Cycle", set_doh_mode{(state.prefs.doh_mode + 1) % 4}},
           {"network.trr.uri", std::string(doh_provider_name(state.prefs.doh_provider)), "Cycle", cycle_doh_provider{}},
           {"browser.startup.homepage", state.prefs.homepage_url, "Reset", set_homepage_url{"about:newtab"}},
           {"browser.newtabpage.enabled", btxt(state.prefs.newtab_use_home), "Toggle", toggle_pref_newtab_use_home{}},
@@ -4391,9 +4558,6 @@ struct about_scroll_body : scene::Node {
           {"privacy.globalprivacycontrol.enabled", btxt(state.prefs.send_gpc), "Toggle", toggle_pref_send_gpc{}},
           {"privacy.donottrackheader.enabled", btxt(state.prefs.send_dnt), "Toggle", toggle_pref_send_dnt{}},
           {"network.http.referer.XOriginPolicy", std::string(referer_policy_name(state.prefs.trim_referer)), "Cycle", set_referer_policy{(state.prefs.trim_referer + 1) % 3}},
-          {"network.cookie.cookieBehavior.block3p", btxt(state.prefs.block_third_party_cookies), "Toggle", toggle_pref_block_3p_cookies{}},
-          {"browser.send_pings.block", btxt(state.prefs.block_hyperlink_auditing), "Toggle", toggle_pref_block_pings{}},
-          {"javascript.enabled", btxt(state.prefs.javascript_enabled), "Toggle", toggle_pref_javascript{}},
           {"media.peerconnection.ice.no_host", btxt(state.prefs.webrtc_disable_non_proxied_udp), "Toggle", toggle_pref_webrtc_leak{}},
       }};
 
@@ -4476,6 +4640,7 @@ struct about_scroll_body : scene::Node {
     f(fFontFamilyDrop);
     f(fFontSizeLbl);
     f(fFontSizeDrop);
+    f(fFontsAdvancedBtn);
     f(fZoomSub);
     f(fZoomLbl);
     f(fZoomOutBtn);
@@ -4484,7 +4649,8 @@ struct about_scroll_body : scene::Node {
     f(fOptZoomTextOnly);
     f(fLangSub);
     f(fLangLbl);
-    f(fLangDrop);
+    f(fLangCurrentVal);
+    f(fLangChooseBtn);
     f(fOptSpellcheck);
 
     f(fGenFilesTitle);
@@ -4497,6 +4663,10 @@ struct about_scroll_body : scene::Node {
     f(fDlPresetTmp);
     f(fRadDlAlwaysAsk);
 
+    f(fGenPerfTitle);
+    f(fOptRecPerf);
+    f(fOptHwAccel);
+
     f(fGenBrowsingTitle);
     f(fOptAutoscroll);
     f(fOptSmoothScroll);
@@ -4504,20 +4674,9 @@ struct about_scroll_body : scene::Node {
     f(fOptFindAsYouType);
 
     f(fGenNetworkTitle);
-    f(fNetProxySub);
-    f(fRadProxyNone);
-    f(fRadProxyAuto);
-    f(fRadProxySystem);
-    f(fRadProxyManual);
-    f(fProxyInputLbl);
-    f(fProxyInputBox);
-    f(fProxyInput);
-    f(fNetDohSub);
-    f(fRadDohOff);
-    f(fRadDohIncreased);
-    f(fRadDohMax);
-    f(fDohProvLbl);
-    f(fDohProviderDrop);
+    f(fNetSettingsDesc);
+    f(fNetSettingsStatus);
+    f(fNetSettingsBtn);
 
     f(fHomeWindowsTitle);
     f(fHomepageLbl);
@@ -4591,6 +4750,16 @@ struct about_scroll_body : scene::Node {
     f(fPrivHttpsSub);
     f(fRadHttpsAll);
     f(fRadHttpsOff);
+    f(fPrivDohTitle);
+    f(fPrivDohSub);
+    f(fDohStatusCard);
+    f(fDohStatusText);
+    f(fRadDohDefault);
+    f(fRadDohIncreased);
+    f(fRadDohMax);
+    f(fRadDohOff);
+    f(fDohProvLbl);
+    f(fDohProviderDrop);
 
     f(fBackToGeneralBtn);
     f(fContainersInfoText);
@@ -4606,8 +4775,1044 @@ struct about_scroll_body : scene::Node {
   }
 };
 
+// Scrollable body inside a classic Firefox about:preferences SubDialog modal.
+struct ff_subdialog_body : scene::Node {
+  scroll_controller fScroll{};
+  std::uint64_t fSyncedRev = 0;
+  std::string fLastDraftLang;
+
+  // ---- Connection Settings (1:1 Firefox connection.xhtml) ----
+  nodes::Text fConnHeading{"Configure Proxy Access to the Internet", 13.5f, 0u, true};
+  ff_radio_row fConnNoProxy{};
+  ff_radio_row fConnAutoDetect{};
+  ff_radio_row fConnSystem{};
+  ff_radio_row fConnManual{};
+
+  nodes::Text fHttpLbl{"HTTP Proxy", 12.5f, 0u, false};
+  nodes::Box<> fHttpHostBox{0u};
+  widgets::TextArea<noop_submit> fHttpHostInput{widgets::Theme{}, "127.0.0.1", noop_submit{}};
+  nodes::Text fHttpPortLbl{"Port", 12.5f, 0u, false};
+  nodes::Box<> fHttpPortBox{0u};
+  widgets::TextArea<noop_submit> fHttpPortInput{widgets::Theme{}, "8080", noop_submit{}};
+
+  ff_checkbox_row fHttpsShareOpt{};
+
+  nodes::Text fHttpsLbl{"HTTPS Proxy", 12.5f, 0u, false};
+  nodes::Box<> fHttpsHostBox{0u};
+  widgets::TextArea<noop_submit> fHttpsHostInput{widgets::Theme{}, "127.0.0.1", noop_submit{}};
+  nodes::Text fHttpsPortLbl{"Port", 12.5f, 0u, false};
+  nodes::Box<> fHttpsPortBox{0u};
+  widgets::TextArea<noop_submit> fHttpsPortInput{widgets::Theme{}, "8080", noop_submit{}};
+
+  nodes::Text fSocksLbl{"SOCKS Host", 12.5f, 0u, false};
+  nodes::Box<> fSocksHostBox{0u};
+  widgets::TextArea<noop_submit> fSocksHostInput{widgets::Theme{}, "127.0.0.1", noop_submit{}};
+  nodes::Text fSocksPortLbl{"Port", 12.5f, 0u, false};
+  nodes::Box<> fSocksPortBox{0u};
+  widgets::TextArea<noop_submit> fSocksPortInput{widgets::Theme{}, "9050", noop_submit{}};
+
+  ff_radio_row fSocksV4Rad{};
+  ff_radio_row fSocksV5Rad{};
+
+  ff_radio_row fConnPac{};
+  nodes::Box<> fPacBox{0u};
+  widgets::TextArea<noop_submit> fPacInput{
+      widgets::Theme{}, "https://example.org/proxy.pac", noop_submit{}};
+  callback_pill_button fPacReloadBtn{};
+
+  nodes::Box<> fConnDiv{0u};
+  nodes::Text fNoProxyLbl{"No proxy for", 13.0f, 0u, true};
+  nodes::Box<> fNoProxyBox{0u};
+  widgets::TextArea<noop_submit> fNoProxyInput{
+      widgets::Theme{}, ".mozilla.org, .net.nz, 192.168.1.0/24", noop_submit{}};
+  nodes::Text fNoProxyEx1{"Example: .mozilla.org, .net.nz, 192.168.1.0/24", 11.5f, 0u, false};
+  nodes::Text fNoProxyEx2{"Connections to localhost, 127.0.0.1/8, and ::1 are never proxied.", 11.5f, 0u, false};
+
+  ff_checkbox_row fAutologinOpt{};
+  ff_checkbox_row fSocksDnsOpt{};
+
+  // ---- Fonts SubDialog (1:1 Firefox fonts.xhtml) ----
+  nodes::Text fFontPropLbl{"Proportional", 13.0f, 0u, false};
+  ff_dropdown_btn fFontPropDrop{};
+  nodes::Text fFontPropSzLbl{"Size", 13.0f, 0u, false};
+  ff_dropdown_btn fFontPropSzDrop{};
+  nodes::Text fFontSerifLbl{"Serif", 13.0f, 0u, false};
+  ff_dropdown_btn fFontSerifDrop{};
+  nodes::Text fFontSansLbl{"Sans-serif", 13.0f, 0u, false};
+  ff_dropdown_btn fFontSansDrop{};
+  nodes::Text fFontMonoLbl{"Monospace", 13.0f, 0u, false};
+  ff_dropdown_btn fFontMonoDrop{};
+  nodes::Text fFontMonoSzLbl{"Size", 13.0f, 0u, false};
+  ff_dropdown_btn fFontMonoSzDrop{};
+  nodes::Text fFontMinLbl{"Minimum font size", 13.0f, 0u, false};
+  ff_dropdown_btn fFontMinDrop{};
+  ff_checkbox_row fFontAllowPagesOpt{};
+
+  // ---- Languages SubDialog ----
+  nodes::Text fLangDesc{"Choose languages for displaying web pages, in order of preference.", 12.5f, 0u, false};
+  std::array<ff_radio_row, 6> fLangPresetRads{};
+  nodes::Text fLangCustomLbl{"Custom Accept-Language header:", 12.5f, 0u, true};
+  nodes::Box<> fLangCustomBox{0u};
+  widgets::TextArea<noop_submit> fLangCustomInput{
+      widgets::Theme{}, "en-US,en", noop_submit{}};
+
+  // ---- Clear Data SubDialog ----
+  nodes::Text fClearDesc{"Clearing cookies and site data may sign you out of websites and remove offline web content.", 12.5f, 0u, false};
+  ff_checkbox_row fClearCookiesOpt{};
+  ff_checkbox_row fClearCacheOpt{};
+  ff_checkbox_row fClearHistoryOpt{};
+
+  // ---- Permissions SubDialog ----
+  nodes::Text fPermDesc{"", 12.5f, 0u, false};
+  ff_radio_row fPermRad0{};
+  ff_radio_row fPermRad1{};
+  ff_radio_row fPermRad2{};
+
+  nodes::Box<> fThumb{0u};
+
+  ff_subdialog_body() {
+    this->fState.fMasking = true;
+    fHttpHostInput.setSingleLine(true);
+    fHttpPortInput.setSingleLine(true);
+    fHttpsHostInput.setSingleLine(true);
+    fHttpsPortInput.setSingleLine(true);
+    fSocksHostInput.setSingleLine(true);
+    fSocksPortInput.setSingleLine(true);
+    fPacInput.setSingleLine(true);
+    fNoProxyInput.setSingleLine(true);
+    fLangCustomInput.setSingleLine(true);
+    fNoProxyEx1.setElided(true);
+    fNoProxyEx2.setElided(true);
+    fLangDesc.setElided(true);
+    fClearDesc.setElided(true);
+    fPermDesc.setElided(true);
+  }
+
+  [[nodiscard]] bool acceptsInput() const { return true; }
+
+  using Node::onPointer;
+  void onPointer(scene::phase::target, const scene::pointer::scroll &at,
+                 scene::PointerReply &reply) {
+    if (fScroll.wheel(at.dy, 44.0f))
+      this->markDamaged();
+    reply.handle();
+  }
+  void onPointer(scene::phase::bubble, const scene::pointer::scroll &at,
+                 scene::PointerReply &reply) {
+    if (fScroll.wheel(at.dy, 44.0f))
+      this->markDamaged();
+    reply.handle();
+  }
+  template <class Phase>
+  void onPointer(const Phase &, const scene::pointer::down &at,
+                 scene::PointerReply &reply)
+    requires(std::same_as<Phase, scene::phase::capture> ||
+             std::same_as<Phase, scene::phase::target>)
+  {
+    if (at.button == 1 && fScroll.begin_bar_drag(fState.fBounds, at.x, at.y)) {
+      reply.capturePointer();
+      this->markDamaged();
+      reply.handle();
+    }
+  }
+  template <class Phase>
+  void onPointer(const Phase &, const scene::pointer::move &at,
+                 scene::PointerReply &reply)
+    requires(std::same_as<Phase, scene::phase::capture> ||
+             std::same_as<Phase, scene::phase::target>)
+  {
+    if (fScroll.update_bar_drag(at.y)) {
+      this->markDamaged();
+      reply.handle();
+    }
+  }
+  template <class Phase>
+  void onPointer(const Phase &, const scene::pointer::up &at,
+                 scene::PointerReply &reply)
+    requires(std::same_as<Phase, scene::phase::capture> ||
+             std::same_as<Phase, scene::phase::target>)
+  {
+    if (at.button == 1 && fScroll.dragging) {
+      fScroll.dragging = false;
+      reply.releasePointer();
+      reply.handle();
+    }
+  }
+  template <class Phase>
+  void onPointer(const Phase &, const scene::pointer::cancel &,
+                 scene::PointerReply &reply)
+    requires(std::same_as<Phase, scene::phase::capture> ||
+             std::same_as<Phase, scene::phase::target>)
+  {
+    if (fScroll.dragging) {
+      fScroll.dragging = false;
+      reply.releasePointer();
+      reply.handle();
+    }
+  }
+
+  [[nodiscard]] commit_connection_settings
+  build_connection_commit(int mode, bool https_sharing, int socks_ver,
+                          bool autologin, bool socks_remote_dns,
+                          bool close_dialog) const {
+    return commit_connection_settings{
+        .mode = mode,
+        .http_host = fHttpHostInput.plainText(),
+        .http_port = parse_port_text(fHttpPortInput.plainText()),
+        .https_sharing = https_sharing,
+        .https_host = fHttpsHostInput.plainText(),
+        .https_port = parse_port_text(fHttpsPortInput.plainText()),
+        .socks_host = fSocksHostInput.plainText(),
+        .socks_port = parse_port_text(fSocksPortInput.plainText()),
+        .socks_version = socks_ver,
+        .pac_url = fPacInput.plainText(),
+        .bypass_list = fNoProxyInput.plainText(),
+        .autologin = autologin,
+        .socks_remote_dns = socks_remote_dns,
+        .close_dialog = close_dialog,
+    };
+  }
+
+  [[nodiscard]] std::string current_languages_text() const {
+    return fLangCustomInput.plainText();
+  }
+
+  void hide_all() {
+    fConnHeading.apply({.visible = false});
+    fConnNoProxy.hide();
+    fConnAutoDetect.hide();
+    fConnSystem.hide();
+    fConnManual.hide();
+    fHttpLbl.apply({.visible = false});
+    fHttpHostBox.apply({.visible = false});
+    fHttpHostInput.apply({.visible = false});
+    fHttpPortLbl.apply({.visible = false});
+    fHttpPortBox.apply({.visible = false});
+    fHttpPortInput.apply({.visible = false});
+    fHttpsShareOpt.hide();
+    fHttpsLbl.apply({.visible = false});
+    fHttpsHostBox.apply({.visible = false});
+    fHttpsHostInput.apply({.visible = false});
+    fHttpsPortLbl.apply({.visible = false});
+    fHttpsPortBox.apply({.visible = false});
+    fHttpsPortInput.apply({.visible = false});
+    fSocksLbl.apply({.visible = false});
+    fSocksHostBox.apply({.visible = false});
+    fSocksHostInput.apply({.visible = false});
+    fSocksPortLbl.apply({.visible = false});
+    fSocksPortBox.apply({.visible = false});
+    fSocksPortInput.apply({.visible = false});
+    fSocksV4Rad.hide();
+    fSocksV5Rad.hide();
+    fConnPac.hide();
+    fPacBox.apply({.visible = false});
+    fPacInput.apply({.visible = false});
+    fPacReloadBtn.apply({.visible = false});
+    fConnDiv.apply({.visible = false});
+    fNoProxyLbl.apply({.visible = false});
+    fNoProxyBox.apply({.visible = false});
+    fNoProxyInput.apply({.visible = false});
+    fNoProxyEx1.apply({.visible = false});
+    fNoProxyEx2.apply({.visible = false});
+    fAutologinOpt.hide();
+    fSocksDnsOpt.hide();
+
+    fFontPropLbl.apply({.visible = false});
+    fFontPropDrop.hide();
+    fFontPropSzLbl.apply({.visible = false});
+    fFontPropSzDrop.hide();
+    fFontSerifLbl.apply({.visible = false});
+    fFontSerifDrop.hide();
+    fFontSansLbl.apply({.visible = false});
+    fFontSansDrop.hide();
+    fFontMonoLbl.apply({.visible = false});
+    fFontMonoDrop.hide();
+    fFontMonoSzLbl.apply({.visible = false});
+    fFontMonoSzDrop.hide();
+    fFontMinLbl.apply({.visible = false});
+    fFontMinDrop.hide();
+    fFontAllowPagesOpt.hide();
+
+    fLangDesc.apply({.visible = false});
+    for (auto &r : fLangPresetRads) r.hide();
+    fLangCustomLbl.apply({.visible = false});
+    fLangCustomBox.apply({.visible = false});
+    fLangCustomInput.apply({.visible = false});
+
+    fClearDesc.apply({.visible = false});
+    fClearCookiesOpt.hide();
+    fClearCacheOpt.hide();
+    fClearHistoryOpt.hide();
+
+    fPermDesc.apply({.visible = false});
+    fPermRad0.hide();
+    fPermRad1.hide();
+    fPermRad2.hide();
+  }
+
+  void configure(requests *sink, const browser_state &state,
+                 const chrome_palette &p, float x, float y, float width,
+                 float height) {
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .background = 0u,
+                 .visible = true});
+
+    if (fSyncedRev != state.prefs_dialog_rev) {
+      fSyncedRev = state.prefs_dialog_rev;
+      fScroll.reset();
+      fHttpHostInput.setText(state.prefs.proxy_http_host);
+      fHttpPortInput.setText(state.prefs.proxy_http_port > 0
+                                 ? std::to_string(state.prefs.proxy_http_port)
+                                 : std::string{});
+      fHttpsHostInput.setText(state.prefs.proxy_https_host);
+      fHttpsPortInput.setText(state.prefs.proxy_https_port > 0
+                                  ? std::to_string(state.prefs.proxy_https_port)
+                                  : std::string{});
+      fSocksHostInput.setText(state.prefs.proxy_socks_host);
+      fSocksPortInput.setText(state.prefs.proxy_socks_port > 0
+                                  ? std::to_string(state.prefs.proxy_socks_port)
+                                  : std::string{});
+      fPacInput.setText(state.prefs.proxy_pac_url);
+      fNoProxyInput.setText(state.prefs.proxy_bypass_list);
+      fLangCustomInput.setText(state.draft_accept_languages);
+      fLastDraftLang = state.draft_accept_languages;
+    }
+
+    hide_all();
+
+    const bool dark = (state.scheme == color_scheme::dark);
+    const float sy = -fScroll.offset;
+    const float pad = 20.0f;
+    const float bw = std::max(200.0f, width - pad * 2.0f - 8.0f);
+    float cy = 14.0f;
+
+    const auto place_input = [&](nodes::Box<> &box,
+                                 widgets::TextArea<noop_submit> &inp, float ix,
+                                 float iy, float iw, bool enabled = true) {
+      const colour bg = enabled ? ff_input_bg(dark)
+                                : (dark ? 0xFF23222Bu : 0xFFF2F2F5u);
+      const colour bd = enabled ? ff_input_border(dark) : p.chrome_separator;
+      box.setColour(bg);
+      box.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = ix,
+                 .y = iy + sy,
+                 .width = iw,
+                 .height = 28.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = 4.0f,
+                 .border = scene::Border{.colour = bd, .width = 1.0f},
+                 .visible = true});
+      widgets::Theme th{};
+      th.fSurface = bg;
+      th.fText = enabled ? p.text : p.text_muted;
+      th.fTextDim = p.text_dim;
+      th.fTextFaint = p.text_muted;
+      th.fAccent = p.accent;
+      th.fCorner = 0.0f;
+      th.fFontSize = 12.5f;
+      th.fPaddingX = 6.0f;
+      inp.setTheme(th);
+      inp.setFontSize(12.5f);
+      inp.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = ix + 4.0f,
+                 .y = textarea_top_for_center(iy + 14.0f + sy, 12.5f),
+                 .width = std::max(20.0f, iw - 8.0f),
+                 .relativeSize = scene::axes::kNone,
+                 .background = 0u,
+                 .visible = true});
+    };
+
+    const prefs_dialog dlg = state.active_prefs_dialog;
+
+    // ---- 1. Connection Settings (1:1 Firefox connection.xhtml) ----
+    if (dlg == prefs_dialog::connection) {
+      fConnHeading.setColour(p.text);
+      fConnHeading.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = pad,
+                          .y = cy + sy,
+                          .visible = true});
+      cy += 24.0f;
+
+      fConnNoProxy.configure(sink, p, dark, "No proxy", "",
+                             state.draft_proxy_mode == 0,
+                             set_draft_proxy_mode{0}, pad, cy + sy, bw);
+      cy += 28.0f;
+      fConnAutoDetect.configure(
+          sink, p, dark, "Auto-detect proxy settings for this network", "",
+          state.draft_proxy_mode == 1, set_draft_proxy_mode{1}, pad, cy + sy,
+          bw);
+      cy += 28.0f;
+      fConnSystem.configure(sink, p, dark, "Use system proxy settings", "",
+                            state.draft_proxy_mode == 2,
+                            set_draft_proxy_mode{2}, pad, cy + sy, bw);
+      cy += 28.0f;
+      fConnManual.configure(sink, p, dark, "Manual proxy configuration", "",
+                            state.draft_proxy_mode == 3,
+                            set_draft_proxy_mode{3}, pad, cy + sy, bw);
+      cy += 32.0f;
+
+      const bool man_on = (state.draft_proxy_mode == 3);
+      const bool https_on = man_on && !state.draft_proxy_https_sharing;
+      const float ix = pad + 26.0f;
+      const float lbl_w = 88.0f;
+      const float port_lbl_w = 34.0f;
+      const float port_w = 68.0f;
+      const float host_w =
+          std::max(100.0f, bw - 26.0f - lbl_w - port_lbl_w - port_w - 22.0f);
+      const float host_x = ix + lbl_w;
+      const float plbl_x = host_x + host_w + 10.0f;
+      const float port_x = plbl_x + port_lbl_w + 4.0f;
+
+      // HTTP Proxy + Port
+      fHttpLbl.setColour(man_on ? p.text : p.text_muted);
+      fHttpLbl.apply({.anchor = scene::anchor::kTopLeft,
+                      .x = ix,
+                      .y = cy + 6.0f + sy,
+                      .visible = true});
+      place_input(fHttpHostBox, fHttpHostInput, host_x, cy, host_w, man_on);
+      fHttpPortLbl.setColour(man_on ? p.text : p.text_muted);
+      fHttpPortLbl.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = plbl_x,
+                          .y = cy + 6.0f + sy,
+                          .visible = true});
+      place_input(fHttpPortBox, fHttpPortInput, port_x, cy, port_w, man_on);
+      cy += 34.0f;
+
+      // Also use this proxy for HTTPS
+      fHttpsShareOpt.configure(
+          sink, p, dark, "Also use this proxy for HTTPS", "",
+          state.draft_proxy_https_sharing, toggle_draft_proxy_https_sharing{},
+          host_x - 4.0f, cy + sy, bw - (host_x - pad) + 4.0f);
+      cy += 30.0f;
+
+      // HTTPS Proxy + Port
+      fHttpsLbl.setColour(https_on ? p.text : p.text_muted);
+      fHttpsLbl.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = ix,
+                       .y = cy + 6.0f + sy,
+                       .visible = true});
+      place_input(fHttpsHostBox, fHttpsHostInput, host_x, cy, host_w, https_on);
+      fHttpsPortLbl.setColour(https_on ? p.text : p.text_muted);
+      fHttpsPortLbl.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = plbl_x,
+                           .y = cy + 6.0f + sy,
+                           .visible = true});
+      place_input(fHttpsPortBox, fHttpsPortInput, port_x, cy, port_w, https_on);
+      cy += 36.0f;
+
+      // SOCKS Host + Port
+      fSocksLbl.setColour(man_on ? p.text : p.text_muted);
+      fSocksLbl.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = ix,
+                       .y = cy + 6.0f + sy,
+                       .visible = true});
+      place_input(fSocksHostBox, fSocksHostInput, host_x, cy, host_w, man_on);
+      fSocksPortLbl.setColour(man_on ? p.text : p.text_muted);
+      fSocksPortLbl.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = plbl_x,
+                           .y = cy + 6.0f + sy,
+                           .visible = true});
+      place_input(fSocksPortBox, fSocksPortInput, port_x, cy, port_w, man_on);
+      cy += 32.0f;
+
+      // SOCKS v4 / SOCKS v5
+      fSocksV4Rad.configure(sink, p, dark, "SOCKS v4", "",
+                            state.draft_proxy_socks_version == 4,
+                            set_draft_proxy_socks_version{4}, host_x - 4.0f,
+                            cy + sy, 112.0f);
+      fSocksV5Rad.configure(sink, p, dark, "SOCKS v5", "",
+                            state.draft_proxy_socks_version != 4,
+                            set_draft_proxy_socks_version{5}, host_x + 116.0f,
+                            cy + sy, 112.0f);
+      cy += 34.0f;
+
+      // Automatic proxy configuration URL + Reload
+      fConnPac.configure(sink, p, dark, "Automatic proxy configuration URL", "",
+                         state.draft_proxy_mode == 4, set_draft_proxy_mode{4},
+                         pad, cy + sy, bw);
+      cy += 30.0f;
+      const bool pac_on = (state.draft_proxy_mode == 4);
+      const float reload_w = 78.0f;
+      const float pac_w = std::max(120.0f, bw - 26.0f - reload_w - 8.0f);
+      place_input(fPacBox, fPacInput, ix, cy, pac_w, pac_on);
+      const int d_mode = state.draft_proxy_mode;
+      const bool d_share = state.draft_proxy_https_sharing;
+      const int d_sver = state.draft_proxy_socks_version;
+      const bool d_auto = state.draft_proxy_autologin;
+      const bool d_rdns = state.draft_proxy_socks_remote_dns;
+      fPacReloadBtn.configure(
+          [this, sink, d_mode, d_share, d_sver, d_auto, d_rdns]() {
+            if (sink)
+              sink->ask(build_connection_commit(d_mode, d_share, d_sver, d_auto,
+                                                d_rdns, false));
+          },
+          "Reload", 12.0f, ix + pac_w + 8.0f, cy + sy, reload_w, 28.0f, 4.0f,
+          ff_btn_bg(dark), ff_btn_hover(dark), pac_on ? p.text : p.text_muted,
+          scene::Border{.colour = ff_input_border(dark), .width = 1.0f}, true);
+      cy += 40.0f;
+
+      fConnDiv.setColour(p.chrome_separator);
+      fConnDiv.apply({.anchor = scene::anchor::kTopLeft,
+                      .x = pad,
+                      .y = cy + sy,
+                      .width = bw,
+                      .height = 1.0f,
+                      .relativeSize = scene::axes::kNone,
+                      .visible = true});
+      cy += 12.0f;
+
+      // No proxy for
+      fNoProxyLbl.setColour(p.text);
+      fNoProxyLbl.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = pad,
+                         .y = cy + sy,
+                         .visible = true});
+      cy += 20.0f;
+      place_input(fNoProxyBox, fNoProxyInput, pad, cy, bw, true);
+      cy += 34.0f;
+      fNoProxyEx1.setColour(p.text_muted);
+      fNoProxyEx1.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = pad,
+                         .y = cy + sy,
+                         .maxWidth = bw,
+                         .visible = true});
+      cy += 17.0f;
+      fNoProxyEx2.setColour(p.text_muted);
+      fNoProxyEx2.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = pad,
+                         .y = cy + sy,
+                         .maxWidth = bw,
+                         .visible = true});
+      cy += 24.0f;
+
+      fAutologinOpt.configure(
+          sink, p, dark, "Do not prompt for authentication if password is saved",
+          "", state.draft_proxy_autologin, toggle_draft_proxy_autologin{}, pad,
+          cy + sy, bw);
+      cy += 30.0f;
+      fSocksDnsOpt.configure(
+          sink, p, dark, "Proxy DNS when using SOCKS v5", "",
+          state.draft_proxy_socks_remote_dns,
+          toggle_draft_proxy_socks_remote_dns{}, pad, cy + sy, bw);
+      cy += 38.0f;
+    }
+
+    // ---- 2. Fonts SubDialog (1:1 Firefox fonts.xhtml) ----
+    if (dlg == prefs_dialog::fonts) {
+      const float lbl_w = 136.0f;
+      const float drop_w = std::max(140.0f, bw - lbl_w - 118.0f);
+      const float sz_lbl_x = pad + lbl_w + drop_w + 12.0f;
+      const float sz_drop_x = sz_lbl_x + 36.0f;
+      const float sz_drop_w = 68.0f;
+
+      fFontPropLbl.setColour(p.text);
+      fFontPropLbl.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = pad,
+                          .y = cy + 6.0f + sy,
+                          .visible = true});
+      fFontPropDrop.configure(sink, p, state.prefs.default_font_family,
+                              cycle_default_font_family{}, pad + lbl_w, cy + sy,
+                              drop_w, 30.0f);
+      fFontPropSzLbl.setColour(p.text_dim);
+      fFontPropSzLbl.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = sz_lbl_x,
+                            .y = cy + 6.0f + sy,
+                            .visible = true});
+      fFontPropSzDrop.configure(sink, p,
+                                std::to_string(state.prefs.default_font_size),
+                                cycle_default_font_size{}, sz_drop_x, cy + sy,
+                                sz_drop_w, 30.0f);
+      cy += 40.0f;
+
+      fFontSerifLbl.setColour(p.text);
+      fFontSerifLbl.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = pad,
+                           .y = cy + 6.0f + sy,
+                           .visible = true});
+      fFontSerifDrop.configure(sink, p, state.prefs.font_serif,
+                               cycle_font_serif{}, pad + lbl_w, cy + sy,
+                               bw - lbl_w, 30.0f);
+      cy += 40.0f;
+
+      fFontSansLbl.setColour(p.text);
+      fFontSansLbl.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = pad,
+                          .y = cy + 6.0f + sy,
+                          .visible = true});
+      fFontSansDrop.configure(sink, p, state.prefs.font_sans, cycle_font_sans{},
+                              pad + lbl_w, cy + sy, bw - lbl_w, 30.0f);
+      cy += 40.0f;
+
+      fFontMonoLbl.setColour(p.text);
+      fFontMonoLbl.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = pad,
+                          .y = cy + 6.0f + sy,
+                          .visible = true});
+      fFontMonoDrop.configure(sink, p, state.prefs.font_monospace,
+                              cycle_font_monospace{}, pad + lbl_w, cy + sy,
+                              drop_w, 30.0f);
+      fFontMonoSzLbl.setColour(p.text_dim);
+      fFontMonoSzLbl.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = sz_lbl_x,
+                            .y = cy + 6.0f + sy,
+                            .visible = true});
+      fFontMonoSzDrop.configure(sink, p,
+                                std::to_string(state.prefs.font_monospace_size),
+                                cycle_font_monospace_size{}, sz_drop_x, cy + sy,
+                                sz_drop_w, 30.0f);
+      cy += 40.0f;
+
+      fFontMinLbl.setColour(p.text);
+      fFontMinLbl.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = pad,
+                         .y = cy + 6.0f + sy,
+                         .visible = true});
+      fFontMinDrop.configure(
+          sink, p,
+          state.prefs.font_min_size == 0
+              ? "None"
+              : (std::to_string(state.prefs.font_min_size) + " px"),
+          cycle_font_min_size{}, pad + lbl_w, cy + sy, 140.0f, 30.0f);
+      cy += 44.0f;
+
+      fFontAllowPagesOpt.configure(
+          sink, p, dark,
+          "Allow pages to choose their own fonts, instead of your selections above",
+          "", state.prefs.fonts_allow_pages, toggle_pref_fonts_allow_pages{},
+          pad, cy + sy, bw);
+      cy += 38.0f;
+    }
+
+    // ---- 3. Webpage Language Settings SubDialog ----
+    if (dlg == prefs_dialog::languages) {
+      if (fLastDraftLang != state.draft_accept_languages) {
+        fLastDraftLang = state.draft_accept_languages;
+        fLangCustomInput.setText(state.draft_accept_languages);
+      }
+      fLangDesc.setColour(p.text_dim);
+      fLangDesc.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = pad,
+                       .y = cy + sy,
+                       .maxWidth = bw,
+                       .visible = true});
+      cy += 28.0f;
+
+      struct lang_preset {
+        const char *label;
+        const char *code;
+      };
+      static constexpr std::array<lang_preset, 6> kPresets{{
+          {"English (United States)  [en-US, en]", "en-US,en"},
+          {"Russian  [ru-RU, ru, en-US, en]", "ru-RU,ru,en-US,en"},
+          {"German  [de-DE, de, en]", "de-DE,de,en"},
+          {"French  [fr-FR, fr, en]", "fr-FR,fr,en"},
+          {"Japanese  [ja-JP, ja, en]", "ja-JP,ja,en"},
+          {"Spanish  [es-ES, es, en]", "es-ES,es,en"},
+      }};
+      for (std::size_t i = 0; i < kPresets.size(); ++i) {
+        fLangPresetRads[i].configure(
+            sink, p, dark, kPresets[i].label, "",
+            state.draft_accept_languages == kPresets[i].code,
+            set_draft_languages{kPresets[i].code}, pad, cy + sy, bw);
+        cy += 30.0f;
+      }
+      cy += 10.0f;
+      fLangCustomLbl.setColour(p.text);
+      fLangCustomLbl.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = pad,
+                            .y = cy + sy,
+                            .visible = true});
+      cy += 20.0f;
+      place_input(fLangCustomBox, fLangCustomInput, pad, cy, bw, true);
+      cy += 42.0f;
+    }
+
+    // ---- 4. Clear Data SubDialog (1:1 Firefox clearSiteData) ----
+    if (dlg == prefs_dialog::clear_data) {
+      fClearDesc.setColour(p.text_dim);
+      fClearDesc.apply({.anchor = scene::anchor::kTopLeft,
+                        .x = pad,
+                        .y = cy + sy,
+                        .maxWidth = bw,
+                        .visible = true});
+      cy += 30.0f;
+      fClearCookiesOpt.configure(
+          sink, p, dark, "Cookies and Site Data",
+          "Clears cookies across Default and all Multi-Account Containers.",
+          state.clear_data_cookies, toggle_clear_data_opt{0}, pad, cy + sy, bw);
+      cy += 48.0f;
+      fClearCacheOpt.configure(
+          sink, p, dark, "Cached Web Content",
+          "Clears temporary cached web pages and files.",
+          state.clear_data_cache, toggle_clear_data_opt{1}, pad, cy + sy, bw);
+      cy += 48.0f;
+      fClearHistoryOpt.configure(
+          sink, p, dark, "Browsing & download history",
+          "Clears saved history.json and recent activity tiles.",
+          state.clear_data_history, toggle_clear_data_opt{2}, pad, cy + sy, bw);
+      cy += 52.0f;
+    }
+
+    // ---- 5. Permissions SubDialog (1:1 Firefox sitePermissions) ----
+    if (dlg == prefs_dialog::perm_location || dlg == prefs_dialog::perm_camera ||
+        dlg == prefs_dialog::perm_microphone ||
+        dlg == prefs_dialog::perm_notifications ||
+        dlg == prefs_dialog::perm_autoplay ||
+        dlg == prefs_dialog::perm_clipboard) {
+      const bool is_autoplay = (dlg == prefs_dialog::perm_autoplay);
+      fPermDesc.setText(
+          is_autoplay
+              ? "Default setting for all websites with automatic media playback (live Chromium policy):"
+              : "Default policy for websites requesting access to this device or API (live Chromium policy):");
+      fPermDesc.setColour(p.text_dim);
+      fPermDesc.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = pad,
+                       .y = cy + sy,
+                       .maxWidth = bw,
+                       .visible = true});
+      cy += 30.0f;
+
+      if (is_autoplay) {
+        fPermRad0.configure(sink, p, dark, "Allow Audio and Video",
+                            "Websites can autoplay media with sound.",
+                            state.draft_perm_value == 0,
+                            set_draft_perm_value{0}, pad, cy + sy, bw);
+        cy += 46.0f;
+        fPermRad1.configure(sink, p, dark, "Block Audio",
+                            "Mute or block automatic audio playback by default.",
+                            state.draft_perm_value == 1,
+                            set_draft_perm_value{1}, pad, cy + sy, bw);
+        cy += 46.0f;
+        fPermRad2.configure(sink, p, dark, "Block Audio and Video",
+                            "Prevent websites from automatically playing media.",
+                            state.draft_perm_value == 2,
+                            set_draft_perm_value{2}, pad, cy + sy, bw);
+        cy += 48.0f;
+      } else {
+        fPermRad0.configure(sink, p, dark, "Always Ask",
+                            "Prompt before granting websites access.",
+                            state.draft_perm_value == 3,
+                            set_draft_perm_value{3}, pad, cy + sy, bw);
+        cy += 46.0f;
+        fPermRad1.configure(sink, p, dark, "Block new requests",
+                            "Automatically deny new websites requesting access.",
+                            state.draft_perm_value == 2,
+                            set_draft_perm_value{2}, pad, cy + sy, bw);
+        cy += 46.0f;
+        fPermRad2.configure(sink, p, dark, "Allow",
+                            "Allow websites to access without prompting.",
+                            state.draft_perm_value == 1,
+                            set_draft_perm_value{1}, pad, cy + sy, bw);
+        cy += 48.0f;
+      }
+    }
+
+    if (fScroll.update_extents(height, cy))
+      this->markDamaged();
+    fScroll.configure_thumb(fThumb, p.text_muted, width, true);
+  }
+
+  void forEachChild(auto &&f) {
+    f(fConnHeading);
+    f(fConnNoProxy);
+    f(fConnAutoDetect);
+    f(fConnSystem);
+    f(fConnManual);
+    f(fHttpLbl);
+    f(fHttpHostBox);
+    f(fHttpHostInput);
+    f(fHttpPortLbl);
+    f(fHttpPortBox);
+    f(fHttpPortInput);
+    f(fHttpsShareOpt);
+    f(fHttpsLbl);
+    f(fHttpsHostBox);
+    f(fHttpsHostInput);
+    f(fHttpsPortLbl);
+    f(fHttpsPortBox);
+    f(fHttpsPortInput);
+    f(fSocksLbl);
+    f(fSocksHostBox);
+    f(fSocksHostInput);
+    f(fSocksPortLbl);
+    f(fSocksPortBox);
+    f(fSocksPortInput);
+    f(fSocksV4Rad);
+    f(fSocksV5Rad);
+    f(fConnPac);
+    f(fPacBox);
+    f(fPacInput);
+    f(fPacReloadBtn);
+    f(fConnDiv);
+    f(fNoProxyLbl);
+    f(fNoProxyBox);
+    f(fNoProxyInput);
+    f(fNoProxyEx1);
+    f(fNoProxyEx2);
+    f(fAutologinOpt);
+    f(fSocksDnsOpt);
+
+    f(fFontPropLbl);
+    f(fFontPropDrop);
+    f(fFontPropSzLbl);
+    f(fFontPropSzDrop);
+    f(fFontSerifLbl);
+    f(fFontSerifDrop);
+    f(fFontSansLbl);
+    f(fFontSansDrop);
+    f(fFontMonoLbl);
+    f(fFontMonoDrop);
+    f(fFontMonoSzLbl);
+    f(fFontMonoSzDrop);
+    f(fFontMinLbl);
+    f(fFontMinDrop);
+    f(fFontAllowPagesOpt);
+
+    f(fLangDesc);
+    for (auto &r : fLangPresetRads) f(r);
+    f(fLangCustomLbl);
+    f(fLangCustomBox);
+    f(fLangCustomInput);
+
+    f(fClearDesc);
+    f(fClearCookiesOpt);
+    f(fClearCacheOpt);
+    f(fClearHistoryOpt);
+
+    f(fPermDesc);
+    f(fPermRad0);
+    f(fPermRad1);
+    f(fPermRad2);
+
+    f(fThumb);
+  }
+};
+
+// Authentic Firefox #dialogStack modal SubDialog overlay for about:preferences.
+struct ff_prefs_subdialog : scene::Node {
+  click_catcher fBackdrop{};
+  dialog_surface fDialogBg{};
+  nodes::Text fTitle{"", 15.5f, 0u, true};
+  chrome_button fCloseBtn{icons::close_small()};
+  nodes::Box<> fHeaderSep{0u};
+  ff_subdialog_body fBody{};
+  nodes::Box<> fFooterSep{0u};
+  text_pill_button fCancelBtn{};
+  callback_pill_button fPrimaryBtn{};
+
+  void configure(requests *sink, const browser_state &state,
+                 const chrome_palette &p, float width, float height) {
+    const prefs_dialog dlg = state.active_prefs_dialog;
+    const bool open = (dlg != prefs_dialog::none);
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 0.0f,
+                 .y = 0.0f,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = open});
+    if (!open)
+      return;
+
+    const bool dark = (state.scheme == color_scheme::dark);
+    fBackdrop.configure(sink, close_prefs_dialog{}, 0.0f, 0.0f, width, height,
+                        true, dark ? 0x94000000u : 0x5A000000u);
+
+    std::string title = "Settings";
+    std::string primary_lbl = "OK";
+    float desired_w = 500.0f;
+    float desired_h = 340.0f;
+    switch (dlg) {
+    case prefs_dialog::connection:
+      title = "Connection Settings";
+      primary_lbl = "OK";
+      desired_w = 600.0f;
+      desired_h = 668.0f;
+      break;
+    case prefs_dialog::fonts:
+      title = "Fonts";
+      primary_lbl = "OK";
+      desired_w = 520.0f;
+      desired_h = 372.0f;
+      break;
+    case prefs_dialog::languages:
+      title = "Webpage Language Settings";
+      primary_lbl = "OK";
+      desired_w = 500.0f;
+      desired_h = 418.0f;
+      break;
+    case prefs_dialog::clear_data:
+      title = "Clear Data";
+      primary_lbl = "Clear";
+      desired_w = 480.0f;
+      desired_h = 324.0f;
+      break;
+    case prefs_dialog::perm_location:
+      title = "Settings — Location Permissions";
+      primary_lbl = "Save Changes";
+      desired_w = 480.0f;
+      desired_h = 316.0f;
+      break;
+    case prefs_dialog::perm_camera:
+      title = "Settings — Camera Permissions";
+      primary_lbl = "Save Changes";
+      desired_w = 480.0f;
+      desired_h = 316.0f;
+      break;
+    case prefs_dialog::perm_microphone:
+      title = "Settings — Microphone Permissions";
+      primary_lbl = "Save Changes";
+      desired_w = 480.0f;
+      desired_h = 316.0f;
+      break;
+    case prefs_dialog::perm_notifications:
+      title = "Settings — Notification Permissions";
+      primary_lbl = "Save Changes";
+      desired_w = 480.0f;
+      desired_h = 316.0f;
+      break;
+    case prefs_dialog::perm_autoplay:
+      title = "Settings — Autoplay";
+      primary_lbl = "Save Changes";
+      desired_w = 480.0f;
+      desired_h = 316.0f;
+      break;
+    case prefs_dialog::perm_clipboard:
+      title = "Settings — Clipboard Permissions";
+      primary_lbl = "Save Changes";
+      desired_w = 480.0f;
+      desired_h = 316.0f;
+      break;
+    default:
+      break;
+    }
+
+    const float dw = std::min(desired_w, std::max(300.0f, width - 48.0f));
+    const float dh = std::min(desired_h, std::max(260.0f, height - 36.0f));
+    const float dx = std::round((width - dw) * 0.5f);
+    const float dy = std::round((height - dh) * 0.5f);
+    const float header_h = 46.0f;
+    const float footer_h = 54.0f;
+
+    fDialogBg.apply(
+        {.anchor = scene::anchor::kTopLeft,
+         .x = dx,
+         .y = dy,
+         .width = dw,
+         .height = dh,
+         .relativeSize = scene::axes::kNone,
+         .cornerRadius = 8.0f,
+         .background = dark ? 0xFF2B2A33u : 0xFFFFFFFFu,
+         .border = scene::Border{.colour = dark ? 0xFF5B5B66u : 0xFFCECED6u,
+                                 .width = 1.0f},
+         .shadow = scene::Shadow{.colour = 0x7A000000u, .offsetY = 8.0f},
+         .visible = true});
+
+    fTitle.setText(std::move(title));
+    fTitle.setColour(p.text);
+    fTitle.apply({.anchor = scene::anchor::kTopLeft,
+                  .x = dx + 20.0f,
+                  .y = dy + 14.0f,
+                  .maxWidth = dw - 64.0f,
+                  .visible = true});
+    fCloseBtn.configure(sink, close_prefs_dialog{}, dx + dw - 38.0f, dy + 9.0f,
+                        28.0f, 28.0f, 4.0f, 11.0f, 0u, ff_btn_hover(dark),
+                        p.icon_dim, true, true);
+    fHeaderSep.setColour(p.chrome_separator);
+    fHeaderSep.apply({.anchor = scene::anchor::kTopLeft,
+                      .x = dx + 1.0f,
+                      .y = dy + header_h,
+                      .width = dw - 2.0f,
+                      .height = 1.0f,
+                      .relativeSize = scene::axes::kNone,
+                      .visible = true});
+
+    const float body_h = std::max(80.0f, dh - header_h - footer_h - 2.0f);
+    fBody.configure(sink, state, p, dx + 1.0f, dy + header_h + 1.0f, dw - 2.0f,
+                    body_h);
+
+    const float foot_y = dy + dh - footer_h;
+    fFooterSep.setColour(p.chrome_separator);
+    fFooterSep.apply({.anchor = scene::anchor::kTopLeft,
+                      .x = dx + 1.0f,
+                      .y = foot_y,
+                      .width = dw - 2.0f,
+                      .height = 1.0f,
+                      .relativeSize = scene::axes::kNone,
+                      .visible = true});
+
+    const float btn_y = foot_y + 12.0f;
+    const float prim_w =
+        std::max(84.0f, measure_ui_text(primary_lbl, 13.0f) + 32.0f);
+    const float cancel_w = 88.0f;
+    const float prim_x = dx + dw - 18.0f - prim_w;
+    const float cancel_x = prim_x - 10.0f - cancel_w;
+
+    fCancelBtn.configure(
+        sink, close_prefs_dialog{}, "Cancel", 13.0f, cancel_x, btn_y, cancel_w,
+        32.0f, 4.0f, ff_btn_bg(dark), ff_btn_hover(dark), p.text,
+        scene::Border{.colour = ff_input_border(dark), .width = 1.0f}, true);
+
+    std::function<void()> on_primary;
+    if (dlg == prefs_dialog::connection) {
+      const int d_mode = state.draft_proxy_mode;
+      const bool d_share = state.draft_proxy_https_sharing;
+      const int d_sver = state.draft_proxy_socks_version;
+      const bool d_auto = state.draft_proxy_autologin;
+      const bool d_rdns = state.draft_proxy_socks_remote_dns;
+      on_primary = [this, sink, d_mode, d_share, d_sver, d_auto, d_rdns]() {
+        if (sink)
+          sink->ask(fBody.build_connection_commit(d_mode, d_share, d_sver,
+                                                  d_auto, d_rdns, true));
+      };
+    } else if (dlg == prefs_dialog::fonts) {
+      on_primary = [sink]() {
+        if (sink)
+          sink->ask(close_prefs_dialog{});
+      };
+    } else if (dlg == prefs_dialog::languages) {
+      on_primary = [this, sink]() {
+        if (sink)
+          sink->ask(commit_languages{fBody.current_languages_text()});
+      };
+    } else if (dlg == prefs_dialog::clear_data) {
+      on_primary = [sink]() {
+        if (sink)
+          sink->ask(commit_clear_data{});
+      };
+    } else {
+      on_primary = [sink]() {
+        if (sink)
+          sink->ask(commit_permission_dialog{});
+      };
+    }
+
+    fPrimaryBtn.configure(
+        std::move(on_primary), std::move(primary_lbl), 13.0f, prim_x, btn_y,
+        prim_w, 32.0f, 4.0f, p.accent, p.accent, ff_primary_fg(dark),
+        std::nullopt, true);
+  }
+
+  void forEachChild(auto &&f) {
+    f(fBackdrop);
+    f(fDialogBg);
+    f(fTitle);
+    f(fCloseBtn);
+    f(fHeaderSep);
+    f(fBody);
+    f(fFooterSep);
+    f(fCancelBtn);
+    f(fPrimaryBtn);
+  }
+};
+
 // Native skiff internal pages container: about:newtab, classic 1:1 Firefox
-// about:preferences (with sticky Find in Settings bar), and about:config.
+// about:preferences (with sticky Find in Settings bar & modal SubDialogs), and about:config.
 struct about_page_node : scene::Node {
   nodes::Box<> fBg{0u};
   about_nav_rail fNavRail{};
@@ -4619,6 +5824,7 @@ struct about_page_node : scene::Node {
       widgets::Theme{}, "Find in Settings", noop_submit{}};
   std::uint64_t fLastSectionRev = 0;
   about_scroll_body fBody{};
+  ff_prefs_subdialog fSubDialog{};
 
   about_page_node() { fFindInput.setSingleLine(true); }
 
@@ -4640,6 +5846,7 @@ struct about_page_node : scene::Node {
     const bool is_newtab = (url == "about:newtab");
     const bool is_config = (url == "about:config");
     const bool is_prefs = !is_newtab && !is_config;
+    const bool dark = (state.scheme == color_scheme::dark);
 
     fBg.setColour(p.viewport_bg);
     fBg.apply({.anchor = scene::anchor::kTopLeft,
@@ -4685,7 +5892,7 @@ struct about_page_node : scene::Node {
       const float fb_x = nav_w + 32.0f + col_w - fb_w;
       const float fb_y = 16.0f;
       const float fb_h = 32.0f;
-      fFindBox.setColour(p.urlbar_bg);
+      fFindBox.setColour(ff_input_bg(dark));
       fFindBox.apply(
           {.anchor = scene::anchor::kTopLeft,
            .x = fb_x,
@@ -4694,7 +5901,8 @@ struct about_page_node : scene::Node {
            .height = fb_h,
            .relativeSize = scene::axes::kNone,
            .cornerRadius = 4.0f,
-           .border = scene::Border{.colour = p.urlbar_border, .width = 1.0f},
+           .border = scene::Border{.colour = ff_input_border(dark),
+                                   .width = 1.0f},
            .visible = true});
       fFindIcon.setColour(p.icon_dim);
       fFindIcon.apply({.anchor = scene::anchor::kTopLeft,
@@ -4706,7 +5914,7 @@ struct about_page_node : scene::Node {
                        .relativeSize = scene::axes::kNone,
                        .visible = true});
       widgets::Theme f_th{};
-      f_th.fSurface = p.urlbar_bg;
+      f_th.fSurface = ff_input_bg(dark);
       f_th.fText = p.text;
       f_th.fTextDim = p.text_dim;
       f_th.fTextFaint = p.text_muted;
@@ -4733,6 +5941,7 @@ struct about_page_node : scene::Node {
 
     fBody.configure(sink, state, p, m, url, find_q, nav_w, sticky_h, right_w,
                     std::max(80.0f, height - sticky_h));
+    fSubDialog.configure(sink, state, p, width, height);
   }
 
   void forEachChild(auto &&f) {
@@ -4744,6 +5953,7 @@ struct about_page_node : scene::Node {
     f(fFindBox);
     f(fFindIcon);
     f(fFindInput);
+    f(fSubDialog);
   }
 };
 

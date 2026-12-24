@@ -75,6 +75,8 @@ namespace {
       opts.pin_first = true;
     } else if (arg.starts_with("--prefs-section=")) {
       opts.prefs_section = std::string(arg.substr(16));
+    } else if (arg.starts_with("--prefs-dialog=")) {
+      opts.prefs_dialog_init = pb::prefs_dialog_of(arg.substr(15));
     } else if (arg.starts_with("--sidebar-panel=")) {
       const std::string_view p = arg.substr(16);
       if (p == "bookmarks")

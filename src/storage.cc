@@ -370,11 +370,32 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     if (const auto *v = root->get("default_font_size"); v && v->as_int())
       state.prefs.default_font_size =
           static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 10, 32));
+    if (const auto *v = root->get("font_serif");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.font_serif = *v->as_string();
+    if (const auto *v = root->get("font_sans");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.font_sans = *v->as_string();
+    if (const auto *v = root->get("font_monospace");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.font_monospace = *v->as_string();
+    if (const auto *v = root->get("font_monospace_size"); v && v->as_int())
+      state.prefs.font_monospace_size =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 9, 28));
+    if (const auto *v = root->get("font_min_size"); v && v->as_int())
+      state.prefs.font_min_size =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 24));
+    if (const auto *v = root->get("fonts_allow_pages"); v && v->as_bool())
+      state.prefs.fonts_allow_pages = *v->as_bool();
     if (const auto *v = root->get("accept_languages");
         v && v->as_string() && !v->as_string()->empty())
       state.prefs.accept_languages = *v->as_string();
     if (const auto *v = root->get("spellcheck_enabled"); v && v->as_bool())
       state.prefs.spellcheck_enabled = *v->as_bool();
+    if (const auto *v = root->get("use_recommended_performance"); v && v->as_bool())
+      state.prefs.use_recommended_performance = *v->as_bool();
+    if (const auto *v = root->get("hardware_acceleration"); v && v->as_bool())
+      state.prefs.hardware_acceleration = *v->as_bool();
     if (const auto *v = root->get("browsing_autoscroll"); v && v->as_bool())
       state.prefs.browsing_autoscroll = *v->as_bool();
     if (const auto *v = root->get("browsing_smooth_scroll"); v && v->as_bool())
@@ -385,12 +406,39 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.find_as_you_type = *v->as_bool();
     if (const auto *v = root->get("proxy_mode"); v && v->as_int())
       state.prefs.proxy_mode =
-          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 3));
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 4));
     if (const auto *v = root->get("proxy_server"); v && v->as_string())
       state.prefs.proxy_server = *v->as_string();
+    if (const auto *v = root->get("proxy_http_host"); v && v->as_string())
+      state.prefs.proxy_http_host = *v->as_string();
+    if (const auto *v = root->get("proxy_http_port"); v && v->as_int())
+      state.prefs.proxy_http_port =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 65535));
+    if (const auto *v = root->get("proxy_https_sharing"); v && v->as_bool())
+      state.prefs.proxy_https_sharing = *v->as_bool();
+    if (const auto *v = root->get("proxy_https_host"); v && v->as_string())
+      state.prefs.proxy_https_host = *v->as_string();
+    if (const auto *v = root->get("proxy_https_port"); v && v->as_int())
+      state.prefs.proxy_https_port =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 65535));
+    if (const auto *v = root->get("proxy_socks_host"); v && v->as_string())
+      state.prefs.proxy_socks_host = *v->as_string();
+    if (const auto *v = root->get("proxy_socks_port"); v && v->as_int())
+      state.prefs.proxy_socks_port =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 65535));
+    if (const auto *v = root->get("proxy_socks_version"); v && v->as_int())
+      state.prefs.proxy_socks_version = (*v->as_int() == 4) ? 4 : 5;
+    if (const auto *v = root->get("proxy_pac_url"); v && v->as_string())
+      state.prefs.proxy_pac_url = *v->as_string();
+    if (const auto *v = root->get("proxy_bypass_list"); v && v->as_string())
+      state.prefs.proxy_bypass_list = *v->as_string();
+    if (const auto *v = root->get("proxy_autologin"); v && v->as_bool())
+      state.prefs.proxy_autologin = *v->as_bool();
+    if (const auto *v = root->get("proxy_socks_remote_dns"); v && v->as_bool())
+      state.prefs.proxy_socks_remote_dns = *v->as_bool();
     if (const auto *v = root->get("doh_mode"); v && v->as_int())
       state.prefs.doh_mode =
-          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 3));
     if (const auto *v = root->get("doh_provider");
         v && v->as_string() && !v->as_string()->empty())
       state.prefs.doh_provider = *v->as_string();
@@ -643,14 +691,34 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"downloads_dir\": " + detail::escape_json(state.prefs.downloads_dir) + ",\n";
   prefs_json += "  \"default_font_family\": " + detail::escape_json(state.prefs.default_font_family) + ",\n";
   prefs_json += "  \"default_font_size\": " + std::to_string(state.prefs.default_font_size) + ",\n";
+  prefs_json += "  \"font_serif\": " + detail::escape_json(state.prefs.font_serif) + ",\n";
+  prefs_json += "  \"font_sans\": " + detail::escape_json(state.prefs.font_sans) + ",\n";
+  prefs_json += "  \"font_monospace\": " + detail::escape_json(state.prefs.font_monospace) + ",\n";
+  prefs_json += "  \"font_monospace_size\": " + std::to_string(state.prefs.font_monospace_size) + ",\n";
+  prefs_json += "  \"font_min_size\": " + std::to_string(state.prefs.font_min_size) + ",\n";
+  prefs_json += "  \"fonts_allow_pages\": " + bstr(state.prefs.fonts_allow_pages) + ",\n";
   prefs_json += "  \"accept_languages\": " + detail::escape_json(state.prefs.accept_languages) + ",\n";
   prefs_json += "  \"spellcheck_enabled\": " + bstr(state.prefs.spellcheck_enabled) + ",\n";
+  prefs_json += "  \"use_recommended_performance\": " + bstr(state.prefs.use_recommended_performance) + ",\n";
+  prefs_json += "  \"hardware_acceleration\": " + bstr(state.prefs.hardware_acceleration) + ",\n";
   prefs_json += "  \"browsing_autoscroll\": " + bstr(state.prefs.browsing_autoscroll) + ",\n";
   prefs_json += "  \"browsing_smooth_scroll\": " + bstr(state.prefs.browsing_smooth_scroll) + ",\n";
   prefs_json += "  \"caret_browsing\": " + bstr(state.prefs.caret_browsing) + ",\n";
   prefs_json += "  \"find_as_you_type\": " + bstr(state.prefs.find_as_you_type) + ",\n";
   prefs_json += "  \"proxy_mode\": " + std::to_string(state.prefs.proxy_mode) + ",\n";
   prefs_json += "  \"proxy_server\": " + detail::escape_json(state.prefs.proxy_server) + ",\n";
+  prefs_json += "  \"proxy_http_host\": " + detail::escape_json(state.prefs.proxy_http_host) + ",\n";
+  prefs_json += "  \"proxy_http_port\": " + std::to_string(state.prefs.proxy_http_port) + ",\n";
+  prefs_json += "  \"proxy_https_sharing\": " + bstr(state.prefs.proxy_https_sharing) + ",\n";
+  prefs_json += "  \"proxy_https_host\": " + detail::escape_json(state.prefs.proxy_https_host) + ",\n";
+  prefs_json += "  \"proxy_https_port\": " + std::to_string(state.prefs.proxy_https_port) + ",\n";
+  prefs_json += "  \"proxy_socks_host\": " + detail::escape_json(state.prefs.proxy_socks_host) + ",\n";
+  prefs_json += "  \"proxy_socks_port\": " + std::to_string(state.prefs.proxy_socks_port) + ",\n";
+  prefs_json += "  \"proxy_socks_version\": " + std::to_string(state.prefs.proxy_socks_version) + ",\n";
+  prefs_json += "  \"proxy_pac_url\": " + detail::escape_json(state.prefs.proxy_pac_url) + ",\n";
+  prefs_json += "  \"proxy_bypass_list\": " + detail::escape_json(state.prefs.proxy_bypass_list) + ",\n";
+  prefs_json += "  \"proxy_autologin\": " + bstr(state.prefs.proxy_autologin) + ",\n";
+  prefs_json += "  \"proxy_socks_remote_dns\": " + bstr(state.prefs.proxy_socks_remote_dns) + ",\n";
   prefs_json += "  \"doh_mode\": " + std::to_string(state.prefs.doh_mode) + ",\n";
   prefs_json += "  \"doh_provider\": " + detail::escape_json(state.prefs.doh_provider) + ",\n";
   prefs_json += "  \"homepage_url\": " + detail::escape_json(state.prefs.homepage_url) + ",\n";

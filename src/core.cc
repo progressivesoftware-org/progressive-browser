@@ -52,6 +52,21 @@ enum class tab_container {
   shopping,
 };
 
+// Classic Firefox about:preferences modal SubDialogs.
+enum class prefs_dialog {
+  none,
+  connection,
+  fonts,
+  languages,
+  clear_data,
+  perm_location,
+  perm_camera,
+  perm_microphone,
+  perm_notifications,
+  perm_autoplay,
+  perm_clipboard,
+};
+
 struct tab_id {
   std::uint64_t value = 0;
   friend constexpr bool operator==(tab_id, tab_id) = default;
@@ -145,20 +160,42 @@ struct browser_prefs {
   bool downloads_always_ask = false;
   std::string downloads_dir = "~/Downloads";
 
-  // Language, Fonts & Browsing
+  // Language, Fonts, Performance & Browsing
   std::string default_font_family = "Sans-serif";
   int default_font_size = 16;
+  std::string font_serif = "DejaVu Serif";
+  std::string font_sans = "DejaVu Sans";
+  std::string font_monospace = "DejaVu Sans Mono";
+  int font_monospace_size = 13;
+  int font_min_size = 0; // 0 = None
+  bool fonts_allow_pages = true;
   std::string accept_languages = "en-US,en";
   bool spellcheck_enabled = true;
+  bool use_recommended_performance = true;
+  bool hardware_acceleration = true;
   bool browsing_autoscroll = true;
   bool browsing_smooth_scroll = true;
   bool caret_browsing = false;
   bool find_as_you_type = false;
 
-  // Network Settings (Proxy & DNS over HTTPS)
-  int proxy_mode = 0; // 0=No proxy, 1=Auto-detect, 2=System, 3=Manual
-  std::string proxy_server;
-  int doh_mode = 1; // 0=Off, 1=Increased Protection, 2=Max Protection
+  // Network Settings (Connection Settings SubDialog — exact Firefox fields)
+  int proxy_mode = 0; // 0=No proxy, 1=Auto-detect, 2=System, 3=Manual, 4=PAC URL
+  std::string proxy_server; // computed/legacy manual proxy rule
+  std::string proxy_http_host;
+  int proxy_http_port = 0;
+  bool proxy_https_sharing = true;
+  std::string proxy_https_host;
+  int proxy_https_port = 0;
+  std::string proxy_socks_host;
+  int proxy_socks_port = 0;
+  int proxy_socks_version = 5; // 4 or 5
+  std::string proxy_pac_url;
+  std::string proxy_bypass_list = ".local, 192.168.0.0/16";
+  bool proxy_autologin = false;
+  bool proxy_socks_remote_dns = true;
+
+  // DNS over HTTPS (Privacy & Security — exact Firefox 4-mode model)
+  int doh_mode = 1; // 0=Off, 1=Default Protection, 2=Increased Protection, 3=Max Protection
   std::string doh_provider = "cloudflare";
 
   // Home (about:newtab)
@@ -218,6 +255,19 @@ struct browser_state {
   std::string last_saved_status = "Unsaved";
   std::string prefs_section = "general"; // general|home|search|privacy|containers
   std::uint64_t prefs_section_rev = 0;
+  prefs_dialog active_prefs_dialog = prefs_dialog::none;
+  std::uint64_t prefs_dialog_rev = 0;
+  // Draft state for modal Firefox SubDialogs (committed on OK / Save / Clear).
+  int draft_proxy_mode = 0;
+  bool draft_proxy_https_sharing = true;
+  int draft_proxy_socks_version = 5;
+  bool draft_proxy_autologin = false;
+  bool draft_proxy_socks_remote_dns = true;
+  std::string draft_accept_languages = "en-US,en";
+  int draft_perm_value = 3;
+  bool clear_data_cookies = true;
+  bool clear_data_cache = true;
+  bool clear_data_history = false;
   std::string config_filter;
   std::string privacy_feedback;
 
@@ -535,20 +585,101 @@ referer_policy_name(int level) noexcept {
   return "Origin Only (Cross-Site)";
 }
 
+[[nodiscard]] inline prefs_dialog prefs_dialog_of(std::string_view text) noexcept {
+  if (text == "connection") return prefs_dialog::connection;
+  if (text == "fonts") return prefs_dialog::fonts;
+  if (text == "languages") return prefs_dialog::languages;
+  if (text == "clear_data") return prefs_dialog::clear_data;
+  if (text == "perm_location") return prefs_dialog::perm_location;
+  if (text == "perm_camera") return prefs_dialog::perm_camera;
+  if (text == "perm_microphone") return prefs_dialog::perm_microphone;
+  if (text == "perm_notifications") return prefs_dialog::perm_notifications;
+  if (text == "perm_autoplay") return prefs_dialog::perm_autoplay;
+  if (text == "perm_clipboard") return prefs_dialog::perm_clipboard;
+  return prefs_dialog::none;
+}
+
 [[nodiscard]] constexpr std::string_view proxy_mode_name(int mode) noexcept {
   switch (mode) {
-  case 1: return "Auto-detect proxy";
-  case 2: return "Use system proxy";
-  case 3: return "Manual proxy";
+  case 1: return "Auto-detect proxy settings for this network";
+  case 2: return "Use system proxy settings";
+  case 3: return "Manual proxy configuration";
+  case 4: return "Automatic proxy configuration URL";
   default: return "No proxy";
+  }
+}
+
+[[nodiscard]] inline std::string
+build_chromium_proxy_rules(const browser_prefs &prefs) {
+  const auto host_port = [](const std::string &h, int port) {
+    if (h.empty())
+      return std::string{};
+    if (port > 0 && port <= 65535 && h.find(':') == std::string::npos)
+      return h + ":" + std::to_string(port);
+    return h;
+  };
+  const std::string http_ep = host_port(prefs.proxy_http_host, prefs.proxy_http_port);
+  const std::string https_ep =
+      prefs.proxy_https_sharing
+          ? http_ep
+          : host_port(prefs.proxy_https_host, prefs.proxy_https_port);
+  const std::string socks_ep =
+      host_port(prefs.proxy_socks_host, prefs.proxy_socks_port);
+  const std::string socks_scheme =
+      prefs.proxy_socks_version == 4 ? "socks4://" : "socks5://";
+
+  if (http_ep.empty() && https_ep.empty() && !socks_ep.empty()) {
+    if (socks_ep.find("://") != std::string::npos)
+      return socks_ep;
+    return socks_scheme + socks_ep;
+  }
+  std::string rules;
+  if (!http_ep.empty())
+    rules += "http=" + http_ep;
+  if (!https_ep.empty()) {
+    if (!rules.empty()) rules += ';';
+    rules += "https=" + https_ep;
+  }
+  if (!socks_ep.empty()) {
+    if (!rules.empty()) rules += ';';
+    rules += "socks=";
+    rules += (socks_ep.find("://") != std::string::npos)
+                 ? socks_ep
+                 : (socks_scheme + socks_ep);
+  }
+  if (!rules.empty())
+    return rules;
+  return prefs.proxy_server;
+}
+
+[[nodiscard]] inline std::string
+proxy_summary_line(const browser_prefs &prefs) {
+  switch (prefs.proxy_mode) {
+  case 1:
+    return "Auto-detect proxy settings for this network";
+  case 2:
+    return "Use system proxy settings";
+  case 3: {
+    const std::string rules = build_chromium_proxy_rules(prefs);
+    return rules.empty() ? "Manual proxy configuration (no host set)"
+                         : ("Manual proxy: " + rules);
+  }
+  case 4:
+    return prefs.proxy_pac_url.empty()
+               ? "Automatic proxy configuration URL (not set)"
+               : ("PAC URL: " + prefs.proxy_pac_url);
+  default:
+    return "No proxy";
   }
 }
 
 [[nodiscard]] constexpr std::string_view doh_mode_name(int mode) noexcept {
   switch (mode) {
   case 0: return "Off";
-  case 2: return "Max Protection";
-  default: return "Increased Protection";
+  case 1: return "Default Protection";
+  case 2: return "Increased Protection";
+  case 3: return "Max Protection";
+  default: return "Default Protection";
   }
 }
 

@@ -73,12 +73,19 @@ static pb_engine_policy g_policy = {
     .downloads_dir = "~/Downloads",
     .default_font_family = "Sans-serif",
     .default_font_size = 16,
+    .font_serif = "DejaVu Serif",
+    .font_sans = "DejaVu Sans",
+    .font_monospace = "DejaVu Sans Mono",
+    .font_monospace_size = 13,
+    .font_min_size = 0,
     .accept_languages = "en-US,en",
     .spellcheck_enabled = 1,
     .caret_browsing = 0,
     .smooth_scroll = 1,
     .proxy_mode = 0,
     .proxy_server = "",
+    .proxy_pac_url = "",
+    .proxy_bypass_list = ".local, 192.168.0.0/16",
     .doh_mode = 1,
     .doh_template = "https://mozilla.cloudflare-dns.com/dns-query",
     .perm_geolocation = 3,
@@ -1340,7 +1347,8 @@ static void set_pref_str(cef_preference_manager_t *pm, const char *key,
 }
 
 static void set_pref_proxy(cef_preference_manager_t *pm, int mode,
-                           const char *server) {
+                           const char *server, const char *pac_url,
+                           const char *bypass_list) {
   if (!pm)
     return;
   cef_dictionary_value_t *dict = cef_dictionary_value_create();
@@ -1353,6 +1361,8 @@ static void set_pref_proxy(cef_preference_manager_t *pm, int mode,
     mode_str = "system";
   else if (mode == 3 && server && server[0] != '\0')
     mode_str = "fixed_servers";
+  else if (mode == 4 && pac_url && pac_url[0] != '\0')
+    mode_str = "pac_script";
 
   cef_string_t mk = {0}, mv = {0};
   set_cef_string(&mk, "mode");
@@ -1368,6 +1378,21 @@ static void set_pref_proxy(cef_preference_manager_t *pm, int mode,
     dict->set_string(dict, &sk, &sv);
     cef_string_clear(&sk);
     cef_string_clear(&sv);
+    if (bypass_list && bypass_list[0] != '\0') {
+      cef_string_t bk = {0}, bv = {0};
+      set_cef_string(&bk, "bypass_list");
+      set_cef_string(&bv, bypass_list);
+      dict->set_string(dict, &bk, &bv);
+      cef_string_clear(&bk);
+      cef_string_clear(&bv);
+    }
+  } else if (mode == 4 && pac_url && pac_url[0] != '\0') {
+    cef_string_t pk = {0}, pv = {0};
+    set_cef_string(&pk, "pac_url");
+    set_cef_string(&pv, pac_url);
+    dict->set_string(dict, &pk, &pv);
+    cef_string_clear(&pk);
+    cef_string_clear(&pv);
   }
 
   cef_value_t *v = cef_value_create();
@@ -1416,20 +1441,34 @@ static void apply_prefs_to_context(cef_request_context_t *ctx,
   if (pol->default_font_size >= 10 && pol->default_font_size <= 32)
     set_pref_int(pm, "webkit.webprefs.default_font_size",
                  pol->default_font_size);
+  if (pol->font_monospace_size >= 9 && pol->font_monospace_size <= 28)
+    set_pref_int(pm, "webkit.webprefs.default_fixed_font_size",
+                 pol->font_monospace_size);
+  if (pol->font_min_size >= 0 && pol->font_min_size <= 24)
+    set_pref_int(pm, "webkit.webprefs.minimum_font_size", pol->font_min_size);
   if (pol->default_font_family[0] != '\0')
     set_pref_str(pm, "webkit.webprefs.fonts.standard.Zyyy",
                  pol->default_font_family);
+  if (pol->font_serif[0] != '\0')
+    set_pref_str(pm, "webkit.webprefs.fonts.serif.Zyyy", pol->font_serif);
+  if (pol->font_sans[0] != '\0')
+    set_pref_str(pm, "webkit.webprefs.fonts.sansserif.Zyyy", pol->font_sans);
+  if (pol->font_monospace[0] != '\0')
+    set_pref_str(pm, "webkit.webprefs.fonts.fixed.Zyyy", pol->font_monospace);
   if (pol->accept_languages[0] != '\0')
     set_pref_str(pm, "intl.accept_languages", pol->accept_languages);
   set_pref_bool(pm, "browser.enable_spellchecking", pol->spellcheck_enabled);
   set_pref_bool(pm, "settings.a11y.enable_caret_browsing", pol->caret_browsing);
   // Network Settings: live Proxy & DNS-over-HTTPS
-  set_pref_proxy(pm, pol->proxy_mode, pol->proxy_server);
+  set_pref_proxy(pm, pol->proxy_mode, pol->proxy_server, pol->proxy_pac_url,
+                 pol->proxy_bypass_list);
   const char *doh_str =
-      pol->doh_mode == 2 ? "secure" : (pol->doh_mode == 1 ? "automatic" : "off");
+      pol->doh_mode == 3 ? "secure" : (pol->doh_mode >= 1 ? "automatic" : "off");
   set_pref_str(pm, "dns_over_https.mode", doh_str);
-  if (pol->doh_mode > 0 && pol->doh_template[0] != '\0')
+  if (pol->doh_mode >= 2 && pol->doh_template[0] != '\0')
     set_pref_str(pm, "dns_over_https.templates", pol->doh_template);
+  else
+    set_pref_str(pm, "dns_over_https.templates", "");
 }
 
 void pb_engine_apply_policy(const pb_engine_policy *policy) {
@@ -1697,8 +1736,18 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
       pol.javascript_enabled ? STATE_ENABLED : STATE_DISABLED;
   if (pol.default_font_size >= 10 && pol.default_font_size <= 32)
     bsettings.default_font_size = pol.default_font_size;
+  if (pol.font_monospace_size >= 9 && pol.font_monospace_size <= 28)
+    bsettings.default_fixed_font_size = pol.font_monospace_size;
+  if (pol.font_min_size >= 0 && pol.font_min_size <= 24)
+    bsettings.minimum_font_size = pol.font_min_size;
   if (pol.default_font_family[0] != '\0')
     set_cef_string(&bsettings.standard_font_family, pol.default_font_family);
+  if (pol.font_serif[0] != '\0')
+    set_cef_string(&bsettings.serif_font_family, pol.font_serif);
+  if (pol.font_sans[0] != '\0')
+    set_cef_string(&bsettings.sans_serif_font_family, pol.font_sans);
+  if (pol.font_monospace[0] != '\0')
+    set_cef_string(&bsettings.fixed_font_family, pol.font_monospace);
 
   cef_string_t cef_url = {0};
   set_cef_string(&cef_url, url && url[0] ? url : "about:blank");
@@ -1709,6 +1758,9 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
       &win_info, &tab->client.base, &cef_url, &bsettings, NULL, req_ctx);
   cef_string_clear(&cef_url);
   cef_string_clear(&bsettings.standard_font_family);
+  cef_string_clear(&bsettings.serif_font_family);
+  cef_string_clear(&bsettings.sans_serif_font_family);
+  cef_string_clear(&bsettings.fixed_font_family);
 
   if (!created) {
     tab_release(tab);

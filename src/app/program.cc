@@ -44,6 +44,7 @@ struct launch_options {
   int preview_tab_index = 0;
   sidebar_panel sidebar_panel_init = sidebar_panel::none;
   std::string prefs_section;
+  prefs_dialog prefs_dialog_init = prefs_dialog::none;
   std::string initial_url;
 };
 
@@ -91,6 +92,8 @@ struct program {
       state.sidebar_expanded = *opts.sidebar_expanded;
     if (!opts.prefs_section.empty())
       state.prefs_section = opts.prefs_section;
+    if (opts.prefs_dialog_init != prefs_dialog::none)
+      seed_dialog_draft(opts.prefs_dialog_init, false);
 
     state.app_menu_open = opts.open_menu;
     state.identity_popup_open = opts.open_identity;
@@ -183,6 +186,36 @@ struct program {
     }
   }
 
+  void seed_dialog_draft(prefs_dialog d, bool preset_history = false) {
+    state.active_prefs_dialog = d;
+    ++state.prefs_dialog_rev;
+    if (d == prefs_dialog::connection) {
+      state.draft_proxy_mode = state.prefs.proxy_mode;
+      state.draft_proxy_https_sharing = state.prefs.proxy_https_sharing;
+      state.draft_proxy_socks_version = state.prefs.proxy_socks_version;
+      state.draft_proxy_autologin = state.prefs.proxy_autologin;
+      state.draft_proxy_socks_remote_dns = state.prefs.proxy_socks_remote_dns;
+    } else if (d == prefs_dialog::languages) {
+      state.draft_accept_languages = state.prefs.accept_languages;
+    } else if (d == prefs_dialog::clear_data) {
+      state.clear_data_cookies = !preset_history;
+      state.clear_data_cache = !preset_history;
+      state.clear_data_history = preset_history;
+    } else if (d == prefs_dialog::perm_location) {
+      state.draft_perm_value = state.prefs.perm_geolocation;
+    } else if (d == prefs_dialog::perm_camera) {
+      state.draft_perm_value = state.prefs.perm_camera;
+    } else if (d == prefs_dialog::perm_microphone) {
+      state.draft_perm_value = state.prefs.perm_microphone;
+    } else if (d == prefs_dialog::perm_notifications) {
+      state.draft_perm_value = state.prefs.perm_notifications;
+    } else if (d == prefs_dialog::perm_autoplay) {
+      state.draft_perm_value = state.prefs.perm_autoplay;
+    } else if (d == prefs_dialog::perm_clipboard) {
+      state.draft_perm_value = state.prefs.perm_clipboard;
+    }
+  }
+
   void sync_engine_policy() {
     engine::engine_policy pol{
         .tracking_protection = state.prefs.tracking_protection,
@@ -201,12 +234,19 @@ struct program {
         .downloads_dir = state.prefs.downloads_dir,
         .default_font_family = state.prefs.default_font_family,
         .default_font_size = state.prefs.default_font_size,
+        .font_serif = state.prefs.font_serif,
+        .font_sans = state.prefs.font_sans,
+        .font_monospace = state.prefs.font_monospace,
+        .font_monospace_size = state.prefs.font_monospace_size,
+        .font_min_size = state.prefs.font_min_size,
         .accept_languages = state.prefs.accept_languages,
         .spellcheck_enabled = state.prefs.spellcheck_enabled,
         .caret_browsing = state.prefs.caret_browsing,
         .smooth_scroll = state.prefs.browsing_smooth_scroll,
         .proxy_mode = state.prefs.proxy_mode,
-        .proxy_server = state.prefs.proxy_server,
+        .proxy_server = build_chromium_proxy_rules(state.prefs),
+        .proxy_pac_url = state.prefs.proxy_pac_url,
+        .proxy_bypass_list = state.prefs.proxy_bypass_list,
         .doh_mode = state.prefs.doh_mode,
         .doh_template =
             std::string(doh_provider_template(state.prefs.doh_provider)),
@@ -253,6 +293,7 @@ struct program {
     state.urlbar_open = false;
     state.context_menu = {};
     state.forced_preview_tab.reset();
+    state.active_prefs_dialog = prefs_dialog::none;
   }
 
   void normalize_tab_order() {
@@ -829,10 +870,215 @@ struct program {
             [&](const set_prefs_section &r) {
               state.prefs_section = r.section;
               ++state.prefs_section_rev;
+              state.active_prefs_dialog = prefs_dialog::none;
               if (const tab *active = state.current_tab();
                   active && active->url != "about:preferences") {
                 open_or_focus_internal("about:preferences", "Settings");
               }
+            },
+            [&](const open_prefs_dialog &r) {
+              dismiss_overlays();
+              seed_dialog_draft(r.dialog, r.preset_history);
+            },
+            [&](const close_prefs_dialog &) {
+              state.active_prefs_dialog = prefs_dialog::none;
+              scene.clearFocus();
+            },
+            [&](const set_draft_proxy_mode &r) {
+              state.draft_proxy_mode = std::clamp(r.mode, 0, 4);
+            },
+            [&](const toggle_draft_proxy_https_sharing &) {
+              state.draft_proxy_https_sharing = !state.draft_proxy_https_sharing;
+            },
+            [&](const set_draft_proxy_socks_version &r) {
+              state.draft_proxy_socks_version = (r.version == 4) ? 4 : 5;
+            },
+            [&](const toggle_draft_proxy_autologin &) {
+              state.draft_proxy_autologin = !state.draft_proxy_autologin;
+            },
+            [&](const toggle_draft_proxy_socks_remote_dns &) {
+              state.draft_proxy_socks_remote_dns =
+                  !state.draft_proxy_socks_remote_dns;
+            },
+            [&](const commit_connection_settings &r) {
+              state.prefs.proxy_mode = std::clamp(r.mode, 0, 4);
+              state.prefs.proxy_http_host = r.http_host;
+              state.prefs.proxy_http_port = std::clamp(r.http_port, 0, 65535);
+              state.prefs.proxy_https_sharing = r.https_sharing;
+              state.prefs.proxy_https_host = r.https_host;
+              state.prefs.proxy_https_port = std::clamp(r.https_port, 0, 65535);
+              state.prefs.proxy_socks_host = r.socks_host;
+              state.prefs.proxy_socks_port = std::clamp(r.socks_port, 0, 65535);
+              state.prefs.proxy_socks_version = (r.socks_version == 4) ? 4 : 5;
+              state.prefs.proxy_pac_url = r.pac_url;
+              state.prefs.proxy_bypass_list = r.bypass_list;
+              state.prefs.proxy_autologin = r.autologin;
+              state.prefs.proxy_socks_remote_dns = r.socks_remote_dns;
+              state.prefs.proxy_server = build_chromium_proxy_rules(state.prefs);
+              sync_engine_policy();
+              state.privacy_feedback =
+                  "Connection Settings applied: " +
+                  proxy_summary_line(state.prefs);
+              if (r.close_dialog) {
+                state.active_prefs_dialog = prefs_dialog::none;
+                scene.clearFocus();
+              }
+              mark_dirty();
+            },
+            [&](const cycle_font_serif &) {
+              static constexpr std::array<const char *, 5> kFonts{
+                  "DejaVu Serif", "Liberation Serif", "Noto Serif", "Georgia",
+                  "Times New Roman"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kFonts.size(); ++i)
+                if (state.prefs.font_serif == kFonts[i])
+                  idx = (i + 1) % kFonts.size();
+              state.prefs.font_serif = kFonts[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_font_sans &) {
+              static constexpr std::array<const char *, 5> kFonts{
+                  "DejaVu Sans", "Inter", "Noto Sans", "Liberation Sans",
+                  "Ubuntu"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kFonts.size(); ++i)
+                if (state.prefs.font_sans == kFonts[i])
+                  idx = (i + 1) % kFonts.size();
+              state.prefs.font_sans = kFonts[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_font_monospace &) {
+              static constexpr std::array<const char *, 5> kFonts{
+                  "DejaVu Sans Mono", "JetBrains Mono", "Liberation Mono",
+                  "Fira Code", "Noto Sans Mono"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kFonts.size(); ++i)
+                if (state.prefs.font_monospace == kFonts[i])
+                  idx = (i + 1) % kFonts.size();
+              state.prefs.font_monospace = kFonts[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_font_monospace_size &) {
+              static constexpr std::array<int, 7> kSizes{11, 12, 13, 14,
+                                                         16, 18, 20};
+              std::size_t idx = 2;
+              for (std::size_t i = 0; i < kSizes.size(); ++i)
+                if (state.prefs.font_monospace_size == kSizes[i])
+                  idx = (i + 1) % kSizes.size();
+              state.prefs.font_monospace_size = kSizes[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_font_min_size &) {
+              static constexpr std::array<int, 7> kSizes{0,  9,  10, 12,
+                                                         14, 16, 18};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kSizes.size(); ++i)
+                if (state.prefs.font_min_size == kSizes[i])
+                  idx = (i + 1) % kSizes.size();
+              state.prefs.font_min_size = kSizes[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_fonts_allow_pages &) {
+              state.prefs.fonts_allow_pages = !state.prefs.fonts_allow_pages;
+              mark_dirty();
+            },
+            [&](const set_draft_languages &r) {
+              if (!r.langs.empty())
+                state.draft_accept_languages = r.langs;
+            },
+            [&](const commit_languages &r) {
+              const std::string chosen =
+                  r.langs.empty() ? state.draft_accept_languages : r.langs;
+              if (!chosen.empty()) {
+                state.prefs.accept_languages = chosen;
+                sync_engine_policy();
+                mark_dirty();
+              }
+              state.active_prefs_dialog = prefs_dialog::none;
+              scene.clearFocus();
+            },
+            [&](const toggle_pref_recommended_perf &) {
+              state.prefs.use_recommended_performance =
+                  !state.prefs.use_recommended_performance;
+              mark_dirty();
+            },
+            [&](const toggle_pref_hw_accel &) {
+              state.prefs.hardware_acceleration =
+                  !state.prefs.hardware_acceleration;
+              mark_dirty();
+            },
+            [&](const toggle_clear_data_opt &r) {
+              if (r.which == 0)
+                state.clear_data_cookies = !state.clear_data_cookies;
+              else if (r.which == 1)
+                state.clear_data_cache = !state.clear_data_cache;
+              else if (r.which == 2)
+                state.clear_data_history = !state.clear_data_history;
+            },
+            [&](const commit_clear_data &) {
+              std::string cleared;
+              if (state.clear_data_cookies || state.clear_data_cache) {
+                engine.clear_cookies("all");
+                if (state.clear_data_cookies)
+                  cleared += "cookies";
+                if (state.clear_data_cache) {
+                  if (!cleared.empty()) cleared += ", ";
+                  cleared += "cached content";
+                }
+              }
+              if (state.clear_data_history) {
+                state.history_log.clear();
+                if (!cleared.empty()) cleared += ", ";
+                cleared += "history";
+              }
+              if (!cleared.empty()) {
+                state.privacy_feedback = "Cleared: " + cleared;
+                flush_profile();
+              }
+              state.active_prefs_dialog = prefs_dialog::none;
+              scene.clearFocus();
+            },
+            [&](const set_draft_perm_value &r) {
+              state.draft_perm_value = r.value;
+            },
+            [&](const commit_permission_dialog &) {
+              switch (state.active_prefs_dialog) {
+              case prefs_dialog::perm_location:
+                state.prefs.perm_geolocation =
+                    std::clamp(state.draft_perm_value, 1, 3);
+                break;
+              case prefs_dialog::perm_camera:
+                state.prefs.perm_camera =
+                    std::clamp(state.draft_perm_value, 1, 3);
+                break;
+              case prefs_dialog::perm_microphone:
+                state.prefs.perm_microphone =
+                    std::clamp(state.draft_perm_value, 1, 3);
+                break;
+              case prefs_dialog::perm_notifications:
+                state.prefs.perm_notifications =
+                    std::clamp(state.draft_perm_value, 1, 3);
+                break;
+              case prefs_dialog::perm_autoplay:
+                state.prefs.perm_autoplay =
+                    std::clamp(state.draft_perm_value, 0, 2);
+                break;
+              case prefs_dialog::perm_clipboard:
+                state.prefs.perm_clipboard =
+                    std::clamp(state.draft_perm_value, 1, 3);
+                break;
+              default:
+                break;
+              }
+              sync_engine_policy();
+              mark_dirty();
+              state.active_prefs_dialog = prefs_dialog::none;
+              scene.clearFocus();
             },
             [&](const toggle_pref_restore_session &) {
               state.prefs.restore_session = !state.prefs.restore_session;
@@ -947,7 +1193,7 @@ struct program {
               mark_dirty();
             },
             [&](const set_proxy_mode &r) {
-              state.prefs.proxy_mode = std::clamp(r.mode, 0, 3);
+              state.prefs.proxy_mode = std::clamp(r.mode, 0, 4);
               sync_engine_policy();
               state.privacy_feedback =
                   "Proxy updated: " +
@@ -965,7 +1211,7 @@ struct program {
               mark_dirty();
             },
             [&](const set_doh_mode &r) {
-              state.prefs.doh_mode = std::clamp(r.mode, 0, 2);
+              state.prefs.doh_mode = std::clamp(r.mode, 0, 3);
               sync_engine_policy();
               mark_dirty();
             },

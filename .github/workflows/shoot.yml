@@ -74,12 +74,17 @@ jobs:
             tail -n 15 "${out}.log" || true
           }
 
-          # 1. Native internal pages (about:newtab Firefox Home, full about:preferences sections, about:config)
+          # 1. Native internal pages (about:newtab Firefox Home, full about:preferences sections + SubDialogs, about:config)
           capture live_about_newtab --ephemeral --era=proton --dark --url=about:newtab
           capture live_about_preferences_general --ephemeral --era=proton --dark --prefs-section=general --url=about:preferences
+          capture live_prefs_dialog_connection --ephemeral --era=proton --dark --prefs-section=general --prefs-dialog=connection --url=about:preferences
+          capture live_prefs_dialog_connection_light --ephemeral --era=proton --light --prefs-section=general --prefs-dialog=connection --url=about:preferences
+          capture live_prefs_dialog_fonts --ephemeral --era=proton --dark --prefs-section=general --prefs-dialog=fonts --url=about:preferences
           capture live_about_preferences_home --ephemeral --era=proton --dark --prefs-section=home --url=about:preferences
           capture live_about_preferences_search --ephemeral --era=nova --dark --prefs-section=search --url=about:preferences
           capture live_about_preferences_privacy --ephemeral --era=proton --dark --prefs-section=privacy --url=about:preferences
+          capture live_prefs_dialog_clear_data --ephemeral --era=proton --dark --prefs-section=privacy --prefs-dialog=clear_data --url=about:preferences
+          capture live_prefs_dialog_perm_location --ephemeral --era=proton --dark --prefs-section=privacy --prefs-dialog=perm_location --url=about:preferences
           capture live_about_preferences_containers --ephemeral --era=proton --dark --prefs-section=containers --url=about:preferences
           capture live_about_config --ephemeral --era=nova --light --url=about:config
 

@@ -116,6 +116,58 @@ struct open_about_config {};
 struct set_prefs_section {
   std::string section;
 };
+struct open_prefs_dialog {
+  prefs_dialog dialog = prefs_dialog::none;
+  bool preset_history = false;
+};
+struct close_prefs_dialog {};
+struct set_draft_proxy_mode {
+  int mode = 0;
+};
+struct toggle_draft_proxy_https_sharing {};
+struct set_draft_proxy_socks_version {
+  int version = 5;
+};
+struct toggle_draft_proxy_autologin {};
+struct toggle_draft_proxy_socks_remote_dns {};
+struct commit_connection_settings {
+  int mode = 0;
+  std::string http_host;
+  int http_port = 0;
+  bool https_sharing = true;
+  std::string https_host;
+  int https_port = 0;
+  std::string socks_host;
+  int socks_port = 0;
+  int socks_version = 5;
+  std::string pac_url;
+  std::string bypass_list;
+  bool autologin = false;
+  bool socks_remote_dns = true;
+  bool close_dialog = true;
+};
+struct cycle_font_serif {};
+struct cycle_font_sans {};
+struct cycle_font_monospace {};
+struct cycle_font_monospace_size {};
+struct cycle_font_min_size {};
+struct toggle_pref_fonts_allow_pages {};
+struct set_draft_languages {
+  std::string langs;
+};
+struct commit_languages {
+  std::string langs;
+};
+struct toggle_pref_recommended_perf {};
+struct toggle_pref_hw_accel {};
+struct toggle_clear_data_opt {
+  int which = 0; // 0=cookies, 1=cache, 2=history
+};
+struct commit_clear_data {};
+struct set_draft_perm_value {
+  int value = 3;
+};
+struct commit_permission_dialog {};
 struct toggle_pref_restore_session {};
 struct set_default_zoom {
   int delta = 0; // 0 resets to 100%, +/-10 steps
@@ -263,6 +315,28 @@ using request = spl::variant<
     open_settings,
     open_about_config,
     set_prefs_section,
+    open_prefs_dialog,
+    close_prefs_dialog,
+    set_draft_proxy_mode,
+    toggle_draft_proxy_https_sharing,
+    set_draft_proxy_socks_version,
+    toggle_draft_proxy_autologin,
+    toggle_draft_proxy_socks_remote_dns,
+    commit_connection_settings,
+    cycle_font_serif,
+    cycle_font_sans,
+    cycle_font_monospace,
+    cycle_font_monospace_size,
+    cycle_font_min_size,
+    toggle_pref_fonts_allow_pages,
+    set_draft_languages,
+    commit_languages,
+    toggle_pref_recommended_perf,
+    toggle_pref_hw_accel,
+    toggle_clear_data_opt,
+    commit_clear_data,
+    set_draft_perm_value,
+    commit_permission_dialog,
     toggle_pref_restore_session,
     set_default_zoom,
     toggle_pref_zoom_text_only,
