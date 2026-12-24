@@ -38,9 +38,9 @@ SRC_DIR="$(cd "${OUT_DIR}/../.." && pwd)"
 if [ "${PB_TARGET:-}" = "android-content" ]; then
   CLANG_REAL="$(readlink -f "${CC}")"
   CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
-  MANDK_ROOT="${PB_ANDROID_NDK_ROOT:-${HOME}/.cache/pb-android-arm64-v8a}"
+  MANDK_ROOT="${PB_ANDROID_NDK_ROOT:-${HOME}/.cache/pb-android-arm64-v8a-api28}"
   chmod +x "${SCRIPT_DIR}/setup_foss_android_ndk.sh"
-  "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${MANDK_ROOT}" "${CLANG_PREFIX}" 29
+  "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${MANDK_ROOT}" "${CLANG_PREFIX}" 28
 fi
 
 echo "=== Progressive Browser Stage 1b Build Chunk ==="

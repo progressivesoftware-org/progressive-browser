@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Decouple AHardwareBuffer wrappers (Android API 26+) from build_info_aidl_native
+# (Android API 29+ libbinder_ndk) in base/BUILD.gn so `android_ndk_api_level = 28`
+# builds full Chromium //content/ + //gpu with zero libbinder_ndk / aidl --lang=ndk
+# dependency while retaining ScopedHardwareBufferHandle.
+
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1391,6 +1391,8 @@ component("base") {
+ 
+     if (android_ndk_api_level >= 29) {
+       deps += [ ":build_info_aidl_native" ]
++    }
++    if (android_ndk_api_level >= 26) {
+       sources += [
+         # Cronet uses lower NDK API level than is required for these files,
+         # but it doesn't need AHardwareBuffer anyway.

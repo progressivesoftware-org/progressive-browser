@@ -115,25 +115,31 @@ jobs:
         if: ${{ inputs.target == 'android-content' }}
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pb-android-arm64-v8a
-          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
-      - name: Build pure-FOSS minimal-android-ndk on cache miss (android-content only)
+          path: ~/.cache/pb-android-arm64-v8a-api28
+          key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
+      - name: Build pure-FOSS minimal-android-ndk (API 28 + Chromium NDK stubs) on cache miss
         if: ${{ inputs.target == 'android-content' && steps.android-ndk-cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends cmake libc++-23-dev libc++abi-23-dev
           sudo mkdir -p /lib/share/libc++
           sudo ln -sfn /usr/lib/llvm-23/share/libc++/v1 /lib/share/libc++/v1
-          python3 tools/android_manifest.py --abi arm64-v8a --out android-toolchain.json
+          python3 tools/android_manifest.py --abi arm64-v8a --api 28 --chromium-ndk --out android-toolchain.json
           cmake -S ndk-tool -B ndk-tool/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=clang++-23 \
             -DCMAKE_CXX_FLAGS='-stdlib=libc++ -fno-experimental-new-constant-interpreter'
           cmake --build ndk-tool/build -j4
           ndk-tool/build/minimal-android-ndk \
-            --root "$HOME/.cache/pb-android-arm64-v8a" \
+            --root "$HOME/.cache/pb-android-arm64-v8a-api28" \
             --manifest "$PWD/android-toolchain.json" \
             --clang clang-23 --llvm-bin /usr/lib/llvm-23/bin --jobs 4 \
             build runtimes toolchain-file
+      - name: Save pure-FOSS minimal-android-ndk API 28 cache
+        if: ${{ inputs.target == 'android-content' && steps.android-ndk-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pb-android-arm64-v8a-api28
+          key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - name: Prepare FSDG-audited ungoogled Chromium tree & run gn gen
         run: |
           set -euo pipefail
@@ -150,7 +156,7 @@ jobs:
           fi
           ndk_args=()
           if [ "${target}" = "android-content" ]; then
-            ndk_args+=(--android-ndk-root="$HOME/.cache/pb-android-arm64-v8a")
+            ndk_args+=(--android-ndk-root="$HOME/.cache/pb-android-arm64-v8a-api28")
           fi
           ./engine/ungoogled/scripts/prep.sh \
             --mode=full \
@@ -179,8 +185,13 @@ jobs:
           ninja -C "${OUT_DIR}" -j4 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
           file "${OUT_DIR}/obj/third_party/abseil-cpp/absl/base/base/cycleclock.o" || true
           if [ "${target}" = "android-content" ]; then
-            echo "=== Android FOSS aidl + jni_zero(javap/android.jar) smoke-test ==="
-            ninja -C "${OUT_DIR}" -j4 gen/base/build_info_aidl.srcjar base:base_jni
+            echo "=== Verify all Android system -l libs referenced by libpb_content.so ==="
+            grep -E '^\s*libs\s*=' "${OUT_DIR}/obj/pb_content/pb_content.ninja" || true
+            ls -la "$HOME/.cache/pb-android-arm64-v8a-api28/sysroot/usr/lib/aarch64-linux-android/28/" || true
+            echo "=== Android FOSS jni_zero(javap/android.jar) + API28 base smoke-test ==="
+            ninja -C "${OUT_DIR}" -j4 base:base_jni \
+              obj/base/base/android_info.o \
+              obj/base/base/scoped_hardware_buffer_handle.o
           fi
           if [ "${target}" != "linux-cef" ]; then
             echo "=== Compiling pb_content embedder objects (${target}, ${profile}) ==="
@@ -256,8 +267,8 @@ jobs:
         if: ${{ inputs.target == 'android-content' }}
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pb-android-arm64-v8a
-          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
+          path: ~/.cache/pb-android-arm64-v8a-api28
+          key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -340,8 +351,8 @@ jobs:
         if: ${{ inputs.target == 'android-content' }}
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pb-android-arm64-v8a
-          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
+          path: ~/.cache/pb-android-arm64-v8a-api28
+          key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -424,8 +435,8 @@ jobs:
         if: ${{ inputs.target == 'android-content' }}
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pb-android-arm64-v8a
-          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
+          path: ~/.cache/pb-android-arm64-v8a-api28
+          key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
@@ -508,8 +519,8 @@ jobs:
         if: ${{ inputs.target == 'android-content' }}
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pb-android-arm64-v8a
-          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
+          path: ~/.cache/pb-android-arm64-v8a-api28
+          key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}

@@ -586,10 +586,10 @@ echo "Using system Clang: ${CLANG_BIN} (real=${CLANG_REAL}, prefix=${CLANG_PREFI
 
 if [ "${TARGET}" = "android-content" ]; then
   if [ -z "${ANDROID_NDK_ROOT}" ]; then
-    ANDROID_NDK_ROOT="${HOME}/.cache/pb-android-arm64-v8a"
+    ANDROID_NDK_ROOT="${HOME}/.cache/pb-android-arm64-v8a-api28"
   fi
   chmod +x "${SCRIPT_DIR}/setup_foss_android_ndk.sh"
-  "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${ANDROID_NDK_ROOT}" "${CLANG_PREFIX}" 29
+  "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${ANDROID_NDK_ROOT}" "${CLANG_PREFIX}" 28
 fi
 
 {
