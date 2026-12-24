@@ -21,6 +21,7 @@ enable_precompiled_headers = false
 treat_warnings_as_errors = false
 fatal_linker_warnings = false
 use_lld = true
+use_mold = false
 is_cfi = false
 enable_iterator_debugging = false
 blink_enable_generated_code_formatting = false
