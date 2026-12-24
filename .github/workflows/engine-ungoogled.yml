@@ -81,7 +81,7 @@ jobs:
           ./engine/ungoogled/scripts/prep.sh --mode=full --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/work"
           echo "=== Ninja build graph dry-run check ==="
           ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" build.ninja
-          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n libcef | tail -n 10
+          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n -k 0 libcef | tail -n 20
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
         run: |
