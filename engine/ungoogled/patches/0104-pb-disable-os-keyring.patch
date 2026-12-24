@@ -1,0 +1,74 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable external Linux OS keyring & Secret Portal probing by default
+
+Keep browser profiles self-contained and autonomous from host desktop
+environments (matching Firefox profile portability):
+  1. In FreedesktopSecretKeyProvider::GetKey, treat empty/default/unknown
+     password_store_ values as disabled (falling back to autonomous
+     PosixKeyProvider) instead of probing KWallet or org.freedesktop.secrets
+     via D-Bus. Explicit opt-in values (gnome-libsecret, kwallet*) remain
+     available only when deliberately requested.
+  2. In SecretPortalKeyProvider::GetKey, immediately report kNoService without
+     querying org.freedesktop.portal.Secret over D-Bus.
+
+--- a/components/os_crypt/async/browser/freedesktop_secret_key_provider.cc
++++ b/components/os_crypt/async/browser/freedesktop_secret_key_provider.cc
+@@ -203,7 +203,7 @@ void FreedesktopSecretKeyProvider::GetKey(KeyCallback callback) {
+   session_proxy_ = nullptr;
+   default_collection_proxy_ = nullptr;
+ 
+-  if (password_store_ == "basic") {
++  if (password_store_.empty() || password_store_ == "basic") {
+     // Use PosixKeyProvider.
+     FinalizeFailure(InitStatus::kDisabled);
+   } else if (password_store_ == "gnome-libsecret") {
+@@ -218,31 +218,8 @@ void FreedesktopSecretKeyProvider::GetKey(KeyCallback callback) {
+     if (!password_store_.empty()) {
+       LOG(ERROR) << "Unknown password store: " << password_store_;
+     }
+-    auto env = base::Environment::Create();
+-    switch (base::nix::GetDesktopEnvironment(env.get())) {
+-      case base::nix::DESKTOP_ENVIRONMENT_KDE3:
+-      case base::nix::DESKTOP_ENVIRONMENT_KDE4:
+-        InitializeKWallet(kKWalletDService, kKWalletDPath);
+-        break;
+-      case base::nix::DESKTOP_ENVIRONMENT_KDE5:
+-        InitializeKWallet(kKWalletD5Service, kKWalletD5Path);
+-        break;
+-      case base::nix::DESKTOP_ENVIRONMENT_KDE6:
+-        InitializeKWallet(kKWalletD6Service, kKWalletD6Path);
+-        break;
+-      case base::nix::DESKTOP_ENVIRONMENT_OTHER:
+-      case base::nix::DESKTOP_ENVIRONMENT_CINNAMON:
+-      case base::nix::DESKTOP_ENVIRONMENT_DEEPIN:
+-      case base::nix::DESKTOP_ENVIRONMENT_GNOME:
+-      case base::nix::DESKTOP_ENVIRONMENT_PANTHEON:
+-      case base::nix::DESKTOP_ENVIRONMENT_UKUI:
+-      case base::nix::DESKTOP_ENVIRONMENT_UNITY:
+-      case base::nix::DESKTOP_ENVIRONMENT_XFCE:
+-      case base::nix::DESKTOP_ENVIRONMENT_LXQT:
+-      case base::nix::DESKTOP_ENVIRONMENT_COSMIC:
+-        InitializeFreedesktopSecretService();
+-        break;
+-    }
++    // Progressive Browser: never auto-probe KWallet or GNOME Keyring.
++    FinalizeFailure(InitStatus::kDisabled);
+   }
+ }
+ 
+--- a/components/os_crypt/async/browser/secret_portal_key_provider.cc
++++ b/components/os_crypt/async/browser/secret_portal_key_provider.cc
+@@ -70,10 +70,9 @@ void SecretPortalKeyProvider::GetKey(KeyCallback callback) {
+   CHECK(callback);
+   key_callback_ = std::move(callback);
+ 
+-  dbus_xdg::RequestXdgDesktopPortal(
+-      bus_.get(), kInterfaceSecret,
+-      base::BindOnce(&SecretPortalKeyProvider::OnPortalServiceStarted,
+-                     weak_ptr_factory_.GetWeakPtr()));
++  // Progressive Browser: never query org.freedesktop.portal.Secret over D-Bus
++  // so profiles stay self-contained and portable across host systems.
++  Finalize(InitStatus::kNoService);
+ }
+ 
+ bool SecretPortalKeyProvider::UseForEncryption() {

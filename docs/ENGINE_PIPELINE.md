@@ -35,6 +35,7 @@ Guidelines (FSDG) standards:
 | **4. FSDG source & blob pruning** | [`fsdg_denied_paths.txt`](../engine/ungoogled/fsdg_denied_paths.txt) + [`prune_fsdg.py`](../engine/ungoogled/scripts/prune_fsdg.py) purge GNU Guix's `%denied-files` (`third_party/blink/perf_tests` incl. non-free `HarveyRayner.svg`, `esbuild`, `oak/mcp`, `tflite` models), Widevine CDM stubs, `third_party/unrar`, Google `llvm-build`/`rust-toolchain`/`node`/`sysroot`/`pgo_profiles`, and any stray ELF/PE/WASM/JAR blobs | [`audit_fsdg_sources.py`](../engine/ungoogled/scripts/audit_fsdg_sources.py) scans both extensions and magic bytes (`\x7fELF`, `MZ`, `\x00asm`, `\xca\xfe\xba\xbe`) pre-build and runs a negative+positive `--self-test` on every `patch-audit` CI run |
 | **5. Zero DRM / CDM / Google endpoints / Web Store** | `enable_widevine = false`, `bundle_widevine_cdm = false`, `enable_library_cdms = false`, `enable_cdm_host_verification = false`, `enable_cdm_storage_id = false`, `safe_browsing_mode = 0`, `safe_browsing_use_unrar = false`, `proprietary_codecs = false`, `webnn_use_tflite = false`, `webnn_use_litert = false` | [`audit_domains.sh`](../engine/ungoogled/scripts/audit_domains.sh) (`PB_AUDIT_STRICT=1`) fails the build on any residual Google, Chrome Web Store, Widevine, or analytics domain |
 | **6. Declarative GNU Guix definition** | [`contrib/guix/progressive-browser.scm`](../contrib/guix/progressive-browser.scm) provides a reproducible GNU Guix package & `guix shell -D` environment using pure FOSS inputs | Ready for FSDG distributions (GNU Guix, Parabola, Trisquel) |
+| **7. OS autonomy & portable profiles (Firefox parity)** | Zero external keyring probing (`0104-pb-disable-os-keyring.patch` disables KWallet, GNOME Keyring, and XDG Secret Portal auto-probing; `--password-store=basic` & `UseSecretPortal` disabled in runtime); `use_mpris = false`, `use_gio = false`, `use_bluez = false`, `use_kerberos = false`; all state/cache/containers stay inside one self-contained profile directory | Live hunk verification + 34 GN invariants in `audit_fsdg_sources.py` |
 
 ## Progressive Browser Patch Series (`engine/ungoogled/patches/series`)
 
@@ -45,6 +46,7 @@ Applied cleanly on top of pinned Chromium `158.0.8127.108` + `ungoogled-chromium
 - `0101-pb-disable-hyperlink-auditing.patch` — disables `<a ping>` in Blink
 - `0102-pb-disable-legacy-client-hints.patch` — disables legacy fingerprinting Client Hints (`dpr`, `device-memory`, `width`, `viewport-width`)
 - `0103-pb-disable-beacon-api-by-default.patch` — default-denies `navigator.sendBeacon()` unless `--pb-allow-beacon` is passed
+- `0104-pb-disable-os-keyring.patch` — disables Linux KWallet, GNOME Keyring (`org.freedesktop.secrets`), and XDG Secret Portal D-Bus probing by default so profiles remain self-contained and portable across desktop environments
 
 ## Free GitHub Actions Runner Engineering Budget
 

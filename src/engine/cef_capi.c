@@ -268,7 +268,11 @@ static void CEF_CALLBACK app_on_before_command_line(
   (void)process_type;
   if (!command_line)
     return;
-  // Privacy-aligned baseline switches: suppress unsolicited background traffic.
+  // Privacy & OS-autonomy baseline switches:
+  // - Suppress unsolicited Google background traffic.
+  // - Never query external OS keyrings (KWallet, GNOME Keyring, Secret Portal)
+  //   so profiles remain self-contained and portable like Firefox.
+  // - Suppress MPRIS / MediaSession D-Bus leakage of open tab titles.
   append_switch(command_line, "disable-background-networking");
   append_switch(command_line, "disable-component-update");
   append_switch(command_line, "disable-domain-reliability");
@@ -277,9 +281,20 @@ static void CEF_CALLBACK app_on_before_command_line(
   append_switch(command_line, "no-first-run");
   append_switch(command_line, "no-pings");
   append_switch(command_line, "disable-dev-shm-usage");
+  append_switch(command_line, "disable-speech-api");
+  append_switch_value(command_line, "password-store", "basic");
+  append_switch(command_line, "use-mock-keychain");
   if (getenv("WAYLAND_DISPLAY") != NULL) {
     append_switch(command_line, "disable-vulkan");
-    append_switch_value(command_line, "disable-features", "Vulkan");
+    append_switch_value(
+        command_line, "disable-features",
+        "Vulkan,HardwareMediaKeyHandling,MediaSessionService,"
+        "GlobalMediaControls,UseSecretPortal");
+  } else {
+    append_switch_value(
+        command_line, "disable-features",
+        "HardwareMediaKeyHandling,MediaSessionService,"
+        "GlobalMediaControls,UseSecretPortal");
   }
   if (g_software_mode) {
     append_switch(command_line, "disable-gpu");

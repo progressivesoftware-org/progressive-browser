@@ -59,6 +59,10 @@ REQUIRED_GN_FLAGS: dict[str, str] = {
     "webnn_use_tflite": "false",
     "webnn_use_litert": "false",
     "build_tflite_with_xnnpack": "false",
+    "use_mpris": "false",
+    "use_gio": "false",
+    "use_bluez": "false",
+    "use_kerberos": "false",
 }
 
 

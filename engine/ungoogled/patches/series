@@ -6,3 +6,4 @@
 0101-pb-disable-hyperlink-auditing.patch
 0102-pb-disable-legacy-client-hints.patch
 0103-pb-disable-beacon-api-by-default.patch
+0104-pb-disable-os-keyring.patch
