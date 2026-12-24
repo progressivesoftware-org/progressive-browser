@@ -73,6 +73,7 @@ jobs:
           ./engine/ungoogled/scripts/install_foss_deps.sh
       - name: Prepare FSDG-audited ungoogled Chromium + CEF tree & run gn gen
         run: |
+          set -euo pipefail
           export PATH="${HOME}/.cargo/bin:${PATH}"
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           ./engine/ungoogled/scripts/prep.sh --mode=full --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/work"
