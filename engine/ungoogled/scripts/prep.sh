@@ -397,9 +397,42 @@ python3 "${UC_DIR}/utils/domain_substitution.py" apply \
   -c "${WORK_DIR}/domsubcache.tar.gz" \
   "${SRC_DIR}"
 
+# Resolve pure FOSS system Clang toolchain early so CEF tools/clang_util.py
+# and Chromium gn gen both use distro/upstream LLVM (zero third_party/llvm-build).
+CLANG_BIN="${CC:-}"
+if [ -z "${CLANG_BIN}" ]; then
+  for cand in clang-22 clang-21 clang-20 clang-19 clang; do
+    if command -v "${cand}" >/dev/null 2>&1; then
+      CLANG_BIN="$(command -v "${cand}")"
+      break
+    fi
+  done
+fi
+CLANG_VER_SUFFIX="${CLANG_BIN##*/clang}"
+CLANGXX_BIN="${CXX:-$(command -v "clang++${CLANG_VER_SUFFIX}" || command -v clang++)}"
+LLVM_AR_BIN="${AR:-$(command -v "llvm-ar${CLANG_VER_SUFFIX}" || command -v llvm-ar || command -v ar)}"
+LLVM_NM_BIN="${NM:-$(command -v "llvm-nm${CLANG_VER_SUFFIX}" || command -v llvm-nm || command -v nm)}"
+CLANG_FMT_BIN="$(command -v "clang-format${CLANG_VER_SUFFIX}" || command -v clang-format || true)"
+
 echo "Integrating filtered CEF into src/cef..."
 rm -rf "${SRC_DIR}/cef"
 cp -a "${CEF_DIR}" "${SRC_DIR}/cef"
+echo "Pointing CEF tools/clang_util.py to system Clang (${CLANG_BIN})..."
+python3 - "${SRC_DIR}/cef/tools/clang_util.py" "${CLANG_BIN}" "${CLANG_FMT_BIN}" <<'PY'
+import sys
+path, clang_bin, fmt_bin = sys.argv[1:4]
+txt = open(path, encoding="utf-8").read()
+txt = txt.replace(
+    "clang_exe = os.path.join(llvm_bin_dir, 'clang')",
+    f"clang_exe = {clang_bin!r}",
+)
+if fmt_bin:
+    txt = txt.replace(
+        "clang_format_exe = 'clang-format'",
+        f"clang_format_exe = {fmt_bin!r}",
+    )
+open(path, "w", encoding="utf-8").write(txt)
+PY
 echo "Generating CEF translated version & API headers..."
 (cd "${SRC_DIR}/cef" && python3 tools/version_manager.py -u --fast-check)
 python3 - "${SRC_DIR}/cef/patch/patch.cfg" "${ENGINE_DIR}/exclude_cef_patches.txt" <<'PY'
@@ -457,20 +490,6 @@ OUT_DIR="${SRC_DIR}/out/Release_${TARGET_CPU}"
 mkdir -p "${OUT_DIR}"
 cp "${ENGINE_DIR}/args.gn" "${OUT_DIR}/args.gn"
 
-# Prefer the newest installed open-source system Clang (e.g. clang-21/20/19) if present.
-CLANG_BIN="${CC:-}"
-if [ -z "${CLANG_BIN}" ]; then
-  for cand in clang-22 clang-21 clang-20 clang-19 clang; do
-    if command -v "${cand}" >/dev/null 2>&1; then
-      CLANG_BIN="$(command -v "${cand}")"
-      break
-    fi
-  done
-fi
-CLANG_VER_SUFFIX="${CLANG_BIN##*/clang}"
-CLANGXX_BIN="${CXX:-$(command -v "clang++${CLANG_VER_SUFFIX}" || command -v clang++)}"
-LLVM_AR_BIN="${AR:-$(command -v "llvm-ar${CLANG_VER_SUFFIX}" || command -v llvm-ar || command -v ar)}"
-LLVM_NM_BIN="${NM:-$(command -v "llvm-nm${CLANG_VER_SUFFIX}" || command -v llvm-nm || command -v nm)}"
 CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
 CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
 CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"

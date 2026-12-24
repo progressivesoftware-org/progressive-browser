@@ -50,16 +50,16 @@ if ! command -v clang-21 >/dev/null 2>&1; then
   if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg; then
     echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-21 main" \
       | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
-    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21; then
+    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21; then
       echo "Installed upstream LLVM/Clang 21."
     else
       echo "LLVM 21 repo unavailable; falling back to distro clang/lld."
       sudo rm -f /etc/apt/sources.list.d/llvm-21.list
       sudo apt-get update
-      sudo apt-get install -y --no-install-recommends clang lld llvm
+      sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
     fi
   else
-    sudo apt-get install -y --no-install-recommends clang lld llvm
+    sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
   fi
 fi
 
