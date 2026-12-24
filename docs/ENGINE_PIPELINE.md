@@ -46,6 +46,8 @@ Applied cleanly on top of pinned Chromium `158.0.8127.108` + `ungoogled-chromium
 - `0002-cef-compat-disable-gaia-list-accounts.patch` — unconditional Gaia polling suppression
 - `0003-pb-system-unbundle-compat.patch` — Chromium 158 system-unbundle compatibility (`minizip`, `iamf_tools`/`devtools` `opus`, `libpng_for_testonly`, `run_cxxbridge.py` empty `--cfg`, `chrome/browser/background` stubs for `enable_background_contents=false`)
 - `0004-pb-use-js-typescript.patch` — pure-JS TypeScript compiler fallback via system Node.js (eliminates prebuilt `tsgo` binary)
+- `0005-pb-android-locales-compat.patch` — restores the `is_android` `_non_android_locales` (`"cy"`) subtraction in `build/config/locales.gni` after `ungoogled-chromium`'s `enable-extra-locales.patch`, keeping extended desktop locales intact while fixing `//components/strings/BUILD.gn` on Android
+- `0006-pb-android-native-only-write-build-config.patch` — introduces `pb_android_native_only` (`default = false`; enabled on `android-content`) so `gn gen --root-target="//pb_content" --root-pattern="//pb_content:*"` can prune unreachable Java/JUnit/Chrome `BUILD.gn` files cleanly without false generated-input errors in `write_build_config()`
 - `0101-pb-disable-hyperlink-auditing.patch` — disables `<a ping>` in Blink
 - `0102-pb-disable-legacy-client-hints.patch` — disables legacy fingerprinting Client Hints (`dpr`, `device-memory`, `width`, `viewport-width`)
 - `0103-pb-disable-beacon-api-by-default.patch` — default-denies `navigator.sendBeacon()` unless `--pb-allow-beacon` is passed
@@ -89,6 +91,23 @@ on both Desktop Linux and Android APKs.
 All 9 `(target × profile)` combinations are composed and FSDG-verified by
 [`engine/ungoogled/scripts/compose_args.py`](../engine/ungoogled/scripts/compose_args.py)
 on every `engine-ungoogled.yml` `patch-audit` run.
+
+### Pure-FOSS Android Cross-Compilation (`android-content`)
+
+For `target = android-content` (`arm64`),
+[`engine/ungoogled/scripts/setup_foss_android_ndk.sh`](../engine/ungoogled/scripts/setup_foss_android_ndk.sh)
+populates Chromium 158's expected `third_party/android_toolchain/ndk` and
+`third_party/android_sdk/public` paths **strictly after** `audit_fsdg_sources.py`
+passes with 0 blobs, using only pure-FOSS components (zero Google binary NDK/SDK):
+- Source-built AOSP Bionic sysroot + `compiler-rt` Android builtins from `j4niwzis/minimal-android-ndk.cpp`
+- Upstream FOSS LLVM/Clang 23 + `lld-23` and Rust Foundation `aarch64-linux-android` stdlib
+- Distro FOSS OpenJDK 17 (`javap`), `aapt2`, `aidl`, `zipalign`, `dexdump`, `protoc`, and AOSP `android-sdk-platform-23` (`android.jar` / `framework.aidl`)
+
+Verified real Chromium `158.0.8127.108` `gn-check` + C++23 object cross-compile smoke tests in CI:
+- **`linux-content` (`trimmed`, `x64`)**: 11,630 GN targets, 35,112 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
+- **`linux-content` (`hardened-no-jit`, `x64`)**: 11,630 GN targets, 35,001 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
+- **`android-content` (`trimmed`, `arm64`)**: 13,249 GN targets (2.89 s), 40,128 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
+- **`android-content` (`hardened-no-jit`, `arm64`)**: 13,249 GN targets (2.56 s), 39,751 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
 
 ## Running the Pipeline
 
