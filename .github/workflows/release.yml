@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0-preview)'
+        required: true
+        default: 'v0.1.0-preview'
+      run_id:
+        description: 'Desktop workflow run ID whose artifacts to publish'
+        required: true
+      prerelease:
+        description: 'Mark release as pre-release'
+        type: boolean
+        default: true
+      target_sha:
+        description: 'Commit SHA to tag'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download verified desktop bundles & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage
+          gh run download "$RUN_ID" --repo "$REPO" --dir stage
+          find stage -type f -name '*.tar.gz' -exec mv {} stage/ \;
+          cd stage
+          ls -lh *.tar.gz
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          SHA="$TARGET_SHA"
+          if [ -z "$SHA" ]; then
+            SHA="$(gh run view "$RUN_ID" --repo "$REPO" --json headSha --jq .headSha)"
+          fi
+
+          cat > release_notes.md <<'EOF'
+          # Progressive Browser — Preview Release (Stage 1a)
+
+          Hands-on Linux desktop preview combining a **live Chromium/CEF OSR engine** with a **1:1 multi-era native Firefox UI** written in pure **C++26 modules (`AGPL-3.0-only`)** on the `j4niwzis/mux` (`skiff` + Skia + SDL3) stack.
+
+          ## Highlights
+          - **4 Authentic Firefox UI Eras (live-switchable without restart):**
+            - **Proton** (Firefox 136+) — floating tabs, revamped Sidebar & Vertical Tabs, Megabar
+            - **Nova** (Firefox 2026) — soft-rounded chrome + upstream MPL-2.0 `<g class="nova">` icons
+            - **Photon** (Firefox 57–88) — square top-accent tabs & classic page-action dots
+            - **Australis** (Firefox 29–56) — curved Bezier tabs, circular keyhole Back button, separate Search bar
+            - Dark & Light schemes + Compact / Normal / Touch densities
+          - **Live Interactive Chromium Engine:**
+            - Full mouse & keyboard input (UTF-8 / IME text input, double/triple-click selection, drag-to-select, scroll, `Ctrl+C/V/A`, `Enter` form submit)
+            - Live tab favicons, `target="_blank"` / `window.open` routed into new tabs, native Firefox page & tab context menus, system cursors, OS window title syncing
+            - **Real Multi-Account Container Isolation** (`Personal`, `Work`, `Banking`, `Shopping`) backed by isolated `cef_request_context_t` cookie/cache partitions
+            - **Downloads handler** saving to `~/Downloads` + native Firefox Downloads toolbar panel (`Ctrl+J`)
+          - **Native Internal Pages & Persistence (`~/.config/progressive-browser/default`):**
+            - `about:newtab` (Firefox Home with search & clickable bookmark shortcuts)
+            - `about:preferences` (General & Appearance, Privacy & Profile storage)
+            - `about:config` (atomic `prefs.json` preference editor)
+            - Persistent session, bookmarks, history, and Chromium storage — or RAM-only via `--ephemeral`
+
+          ## Quick Start (Linux)
+          ```bash
+          # x86_64
+          tar -xzf progressive-browser-*-linux-x86_64.tar.gz
+          cd progressive-browser-*-linux-x86_64
+          ./progressive-browser
+          ```
+
+          Useful launch flags:
+          - `--era=proton|nova|photon|australis`
+          - `--dark` / `--light` and `--compact` / `--normal-density` / `--touch`
+          - `--vertical-tabs` / `--collapsed-rail`
+          - `--ephemeral` (RAM-only session) or `--profile=/path/to/dir`
+          - `--software` (force CPU Skia rendering if GPU drivers have issues)
+          - `--url=https://...` or `--url=about:newtab`
+
+          > **Note:** On Ubuntu/Debian systems with unprivileged user-namespace restrictions, if Chromium prints a sandbox warning, pass `--no-sandbox` or ensure `libnss3`, `libnspr4`, `libgbm1`, `libasound2t64` (or `libasound2`) are installed.
+          EOF
+
+          EXTRA_FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber \
+              progressive-browser-*-linux-x86_64.tar.gz \
+              progressive-browser-*-linux-arm64.tar.gz \
+              SHA256SUMS.txt
+            gh release edit "$TAG" --repo "$REPO" \
+              --notes-file release_notes.md \
+              "${EXTRA_FLAGS[@]}"
+          else
+            gh release create "$TAG" \
+              --repo "$REPO" \
+              --target "$SHA" \
+              --title "Progressive Browser ${TAG} (Live Chromium + 1:1 Multi-Era Firefox UI)" \
+              --notes-file release_notes.md \
+              "${EXTRA_FLAGS[@]}" \
+              progressive-browser-*-linux-x86_64.tar.gz \
+              progressive-browser-*-linux-arm64.tar.gz \
+              SHA256SUMS.txt
+          fi
