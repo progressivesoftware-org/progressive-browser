@@ -58,7 +58,8 @@ sudo apt-get install -y --no-install-recommends esbuild node-typescript || true
 
 # Additional pure-FOSS host tools when cross-targeting Android (android-content).
 if [ "${PB_TARGET:-}" = "android-content" ]; then
-  sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign dexdump
+  sudo apt-get install -y --no-install-recommends \
+    openjdk-17-jdk-headless aapt aidl zipalign dexdump android-sdk-platform-23
 fi
 
 # Prefer modern open-source upstream LLVM/Clang 23 (Apache-2.0, matching GNU Guix

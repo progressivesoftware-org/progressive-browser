@@ -91,16 +91,44 @@ if command -v javac >/dev/null 2>&1; then
   echo "  Linked FOSS OpenJDK -> ${JDK_HOME}"
 fi
 
-# Point Chromium's aapt2 and protoc paths to distro FOSS tools if installed.
+# Point Chromium's Android SDK build-tools and platform android.jar paths
+# to distro pure-FOSS AOSP tools (aidl, aapt2, zipalign, dexdump, android.jar).
+SDK_BUILD_TOOLS="${SRC_DIR}/third_party/android_sdk/public/build-tools/37.0.0"
+SDK_PLATFORM_DIR="${SRC_DIR}/third_party/android_sdk/public/platforms/android-37.2"
+mkdir -p "${SDK_BUILD_TOOLS}" "${SDK_PLATFORM_DIR}"
+
 if command -v aapt2 >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/android_build_tools/aapt2/cipd"
   ln -sfn "$(command -v aapt2)" "${SRC_DIR}/third_party/android_build_tools/aapt2/cipd/aapt2"
+  ln -sfn "$(command -v aapt2)" "${SDK_BUILD_TOOLS}/aapt2"
   echo "  Linked system aapt2 -> $(command -v aapt2)"
 fi
+for tool in aidl zipalign dexdump; do
+  if command -v "${tool}" >/dev/null 2>&1; then
+    ln -sfn "$(command -v "${tool}")" "${SDK_BUILD_TOOLS}/${tool}"
+    echo "  Linked system ${tool} -> $(command -v "${tool}")"
+  fi
+done
 if command -v protoc >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/android_build_tools/protoc/cipd"
   ln -sfn "$(command -v protoc)" "${SRC_DIR}/third_party/android_build_tools/protoc/cipd/protoc"
   echo "  Linked system protoc -> $(command -v protoc)"
+fi
+FOSS_ANDROID_JAR=""
+for cand in \
+  /usr/lib/android-sdk/platforms/android-*/android.jar \
+  /usr/share/java/android-23.jar \
+  /usr/share/java/android.jar; do
+  if [ -f "${cand}" ]; then
+    FOSS_ANDROID_JAR="${cand}"
+    break
+  fi
+done
+if [ -n "${FOSS_ANDROID_JAR}" ]; then
+  ln -sfn "${FOSS_ANDROID_JAR}" "${SDK_PLATFORM_DIR}/android.jar"
+  mkdir -p "${SRC_DIR}/third_party/android_system_sdk/cipd"
+  ln -sfn "${FOSS_ANDROID_JAR}" "${SRC_DIR}/third_party/android_system_sdk/cipd/android_system.jar"
+  echo "  Linked FOSS AOSP android.jar -> ${FOSS_ANDROID_JAR}"
 fi
 
 # Ensure build/config/gclient_args.gni declares checkout_android = true.

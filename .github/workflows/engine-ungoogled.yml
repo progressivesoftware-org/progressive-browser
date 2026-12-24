@@ -162,11 +162,22 @@ jobs:
           echo "=== Composed args.gn (${target}, ${profile}, ${cpu}) ==="
           cat "${RUNNER_TEMP}/work/src/out/Release_${cpu}/args.gn"
           echo "=== Ninja build graph dry-run check (${ninja_target}) ==="
-          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" build.ninja
-          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n -k 0 "${ninja_target}" | tail -n 25
+          OUT_DIR="${RUNNER_TEMP}/work/src/out/Release_${cpu}"
+          ninja -C "${OUT_DIR}" build.ninja
+          if ! ninja -C "${OUT_DIR}" -n -k 0 "${ninja_target}" > "${RUNNER_TEMP}/ninja-dryrun.log" 2>&1; then
+            tail -n 40 "${RUNNER_TEMP}/ninja-dryrun.log"
+            echo "=== Missing source/tool inputs in ${ninja_target} graph ==="
+            ninja -C "${OUT_DIR}" -t inputs "${ninja_target}" | grep '^\.\./\.\./' | sort -u | while IFS= read -r f; do
+              if [ ! -e "${OUT_DIR}/${f}" ]; then
+                echo "MISSING: ${f}"
+              fi
+            done | head -n 60 || true
+            exit 1
+          fi
+          tail -n 25 "${RUNNER_TEMP}/ninja-dryrun.log"
           echo "=== Compiler smoke-test (1 C++23 object) ==="
-          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
-          file "${RUNNER_TEMP}/work/src/out/Release_${cpu}/obj/third_party/abseil-cpp/absl/base/base/cycleclock.o" || true
+          ninja -C "${OUT_DIR}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
+          file "${OUT_DIR}/obj/third_party/abseil-cpp/absl/base/base/cycleclock.o" || true
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
         if: ${{ inputs.mode == 'full-build' }}
