@@ -187,6 +187,16 @@ static void append_switch(cef_command_line_t *cmd, const char *name) {
   cef_string_clear(&s);
 }
 
+static void append_switch_value(cef_command_line_t *cmd, const char *name,
+                                const char *value) {
+  cef_string_t k = {0}, v = {0};
+  set_cef_string(&k, name);
+  set_cef_string(&v, value);
+  cmd->append_switch_with_value(cmd, &k, &v);
+  cef_string_clear(&k);
+  cef_string_clear(&v);
+}
+
 static int resolve_exe_dir(char *exe_path, size_t exe_size, char *dir_path,
                            size_t dir_size) {
   ssize_t len = readlink("/proc/self/exe", exe_path, exe_size - 1);
@@ -242,8 +252,10 @@ static void CEF_CALLBACK app_on_before_command_line(
   append_switch(command_line, "no-first-run");
   append_switch(command_line, "no-pings");
   append_switch(command_line, "disable-dev-shm-usage");
-  if (getenv("WAYLAND_DISPLAY") != NULL)
+  if (getenv("WAYLAND_DISPLAY") != NULL) {
     append_switch(command_line, "disable-vulkan");
+    append_switch_value(command_line, "disable-features", "Vulkan");
+  }
   if (g_software_mode) {
     append_switch(command_line, "disable-gpu");
     append_switch(command_line, "disable-gpu-compositing");

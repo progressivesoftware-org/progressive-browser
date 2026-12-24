@@ -4,7 +4,6 @@
 // software rasterization.
 module;
 #include <SDL3/SDL.h>
-#include <cstring>
 #include <unistd.h>
 
 export module pb.platform.drawn;
@@ -30,13 +29,12 @@ export namespace pb::platform {
 #else
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
     return false;
-  // On Linux Wayland, Chromium/CEF ships ANGLE's libEGL.so beside the binary
-  // (RPATH=$ORIGIN), which collides with Mesa EGL during Skia's
-  // GrGLMakeAssembledGLInterface() probe. Fall back cleanly to Skia software
-  // rasterization unless the user explicitly overrides with --gpu.
-  const char *driver = SDL_GetCurrentVideoDriver();
-  if (driver && std::strcmp(driver, "wayland") == 0 &&
-      cef_angle_egl_colocated()) {
+  // On Linux (both Wayland and X11/XWayland), Chromium/CEF ships ANGLE's
+  // libEGL.so beside the binary (RPATH=$ORIGIN), which collides with system
+  // Mesa EGL during Skia's GrGLMakeAssembledGLInterface() probe. Fall back
+  // cleanly to Skia software rasterization unless explicitly overridden with
+  // --gpu.
+  if (cef_angle_egl_colocated()) {
     return false;
   }
   SDL_Window *probe =
