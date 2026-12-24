@@ -130,3 +130,84 @@ int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
   (void)out_rev;
   return 0;
 }
+void pb_engine_tab_set_app_id(pb_engine_tab *tab, uint64_t app_tab_id) {
+  (void)tab;
+  (void)app_tab_id;
+}
+int pb_engine_ext_install(const char *source_path, char *out_uuid,
+                          size_t uuid_cap, char *out_err, size_t err_cap) {
+  (void)source_path;
+  if (out_uuid && uuid_cap > 0) out_uuid[0] = '\0';
+  if (out_err && err_cap > 0) out_err[0] = '\0';
+  return 0;
+}
+int pb_engine_ext_set_enabled(const char *uuid, int enabled) {
+  (void)uuid;
+  (void)enabled;
+  return 0;
+}
+int pb_engine_ext_remove(const char *uuid) {
+  (void)uuid;
+  return 0;
+}
+int pb_engine_ext_list(pb_engine_ext_info *out_items, int max_count) {
+  (void)out_items;
+  (void)max_count;
+  return 0;
+}
+void pb_engine_ext_sync_tabs(const char *tabs_json) { (void)tabs_json; }
+int pb_engine_ext_poll_action(char *out_json, size_t cap) {
+  if (out_json && cap > 0) out_json[0] = '\0';
+  return 0;
+}
+void pb_engine_ext_trigger_action(const char *uuid, uint64_t active_tab_id) {
+  (void)uuid;
+  (void)active_tab_id;
+}
+int pb_engine_ext_popup_open(const char *uuid, int width, int height) {
+  (void)uuid;
+  (void)width;
+  (void)height;
+  return 0;
+}
+void pb_engine_ext_popup_close(void) {}
+int pb_engine_ext_popup_poll(int *out_w, int *out_h, uint64_t *out_rev) {
+  (void)out_w;
+  (void)out_h;
+  (void)out_rev;
+  return 0;
+}
+int pb_engine_ext_popup_copy_rgba(uint8_t *dst_rgba, size_t dst_bytes,
+                                  int *out_w, int *out_h, uint64_t *out_rev) {
+  (void)dst_rgba;
+  (void)dst_bytes;
+  (void)out_w;
+  (void)out_h;
+  (void)out_rev;
+  return 0;
+}
+void pb_engine_ext_popup_mouse_move(int x, int y, int leave) {
+  (void)x;
+  (void)y;
+  (void)leave;
+}
+void pb_engine_ext_popup_mouse_button(int x, int y, int button, int mouse_up,
+                                      int click_count) {
+  (void)x;
+  (void)y;
+  (void)button;
+  (void)mouse_up;
+  (void)click_count;
+}
+void pb_engine_ext_popup_mouse_wheel(int x, int y, int dx, int dy) {
+  (void)x;
+  (void)y;
+  (void)dx;
+  (void)dy;
+}
+void pb_engine_ext_popup_key(int windows_vk, uint32_t mods, int is_down) {
+  (void)windows_vk;
+  (void)mods;
+  (void)is_down;
+}
+void pb_engine_ext_popup_char(uint32_t codepoint) { (void)codepoint; }

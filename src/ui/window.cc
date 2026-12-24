@@ -516,7 +516,7 @@ struct browser_viewport : scene::Node {
     if (press.key == keys::kEscape && !fCanConsumeEscape)
       return;
     if (ctrl && shift && (press.key == keys::kT || press.key == keys::kB ||
-                          press.key == keys::kTab))
+                          press.key == keys::kA || press.key == keys::kTab))
       return;
     if (ctrl && !alt && !shift &&
         (press.key == keys::kT || press.key == keys::kW ||
@@ -2468,6 +2468,500 @@ struct recent_activity_card : scene::Node {
 };
 
 // Authentic 1:1 classic Firefox #categories left navigation sidebar (240px).
+// ---- Firefox WebExtension UI Widgets (Toolbar Action, Live Popup, Add-on Card) ----
+
+[[nodiscard]] inline colour parse_hex_colour(std::string_view hex,
+                                             colour fallback) noexcept {
+  if (!hex.empty() && hex.front() == '#')
+    hex.remove_prefix(1);
+  if (hex.size() != 6 && hex.size() != 3)
+    return fallback;
+  auto nib = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  std::uint32_t r = 0, g = 0, b = 0;
+  if (hex.size() == 3) {
+    int a0 = nib(hex[0]), a1 = nib(hex[1]), a2 = nib(hex[2]);
+    if (a0 < 0 || a1 < 0 || a2 < 0) return fallback;
+    r = static_cast<std::uint32_t>(a0 * 17);
+    g = static_cast<std::uint32_t>(a1 * 17);
+    b = static_cast<std::uint32_t>(a2 * 17);
+  } else {
+    int h0 = nib(hex[0]), h1 = nib(hex[1]), h2 = nib(hex[2]), h3 = nib(hex[3]),
+        h4 = nib(hex[4]), h5 = nib(hex[5]);
+    if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0 || h5 < 0)
+      return fallback;
+    r = static_cast<std::uint32_t>((h0 << 4) | h1);
+    g = static_cast<std::uint32_t>((h2 << 4) | h3);
+    b = static_cast<std::uint32_t>((h4 << 4) | h5);
+  }
+  return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+[[nodiscard]] inline std::string ext_monogram(std::string_view name) {
+  std::string out;
+  for (char c : name) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9')) {
+      out.push_back(static_cast<char>(c >= 'a' && c <= 'z' ? (c - 'a' + 'A') : c));
+      if (out.size() == 2)
+        break;
+    }
+  }
+  return out.empty() ? "EX" : out;
+}
+
+struct ext_toolbar_button : scene::Node {
+  bordered_box fTile{};
+  nodes::Text fMono{"", 10.5f, 0u, true};
+  nodes::Box<> fBadgeBg{0u};
+  nodes::Text fBadgeTxt{"", 8.5f, 0u, true};
+  requests *fSink = nullptr;
+  std::string fUuid;
+
+  [[nodiscard]] bool acceptsInput() const { return !fUuid.empty(); }
+  [[nodiscard]] bool hoverChangesAppearance() const { return !fUuid.empty(); }
+  [[nodiscard]] bool onClick(float, float) {
+    if (fSink && !fUuid.empty())
+      fSink->ask(activate_extension_action{fUuid});
+    return true;
+  }
+
+  void configure(requests *sink, const chrome_palette &p,
+                 const chrome_metrics &m, const extension_entry &ext,
+                 bool active_popup, float x, float y, float size) {
+    fSink = sink;
+    fUuid = ext.uuid;
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = size,
+                 .height = size,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = m.button_radius,
+                 .background = active_popup ? p.button_hover_bg : 0u,
+                 .hoverBackground = p.button_hover_bg,
+                 .visible = true});
+    const colour accent_bg = parse_hex_colour(ext.badge_color, p.accent);
+    fTile.apply({.anchor = scene::anchor::kCentre,
+                 .origin = scene::anchor::kCentre,
+                 .x = 0.0f,
+                 .y = 0.0f,
+                 .width = 20.0f,
+                 .height = 20.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = 5.0f,
+                 .background = p.button_checked_bg,
+                 .border = scene::Border{.colour = accent_bg, .width = 1.0f},
+                 .visible = true});
+    fMono.setText(ext_monogram(ext.name));
+    fMono.setColour(p.text);
+    fMono.apply({.anchor = scene::anchor::kCentre,
+                 .origin = scene::anchor::kCentre,
+                 .x = 0.0f,
+                 .y = 0.0f,
+                 .visible = true});
+    const bool has_badge = !ext.badge_text.empty();
+    const float bw =
+        has_badge ? std::clamp(measure_ui_text(ext.badge_text, 8.5f) + 6.0f,
+                               12.0f, 24.0f)
+                  : 0.0f;
+    fBadgeBg.setColour(accent_bg);
+    fBadgeBg.apply({.anchor = scene::anchor::kBottomRight,
+                    .origin = scene::anchor::kBottomRight,
+                    .x = -1.0f,
+                    .y = -1.0f,
+                    .width = bw,
+                    .height = 11.0f,
+                    .relativeSize = scene::axes::kNone,
+                    .cornerRadius = 3.0f,
+                    .visible = has_badge});
+    fBadgeTxt.setText(ext.badge_text);
+    fBadgeTxt.setColour(0xFFFFFFFFu);
+    fBadgeTxt.apply({.anchor = scene::anchor::kBottomRight,
+                     .origin = scene::anchor::kBottomRight,
+                     .x = -3.0f,
+                     .y = -1.0f,
+                     .visible = has_badge});
+  }
+
+  void hide() {
+    fUuid.clear();
+    this->apply({.visible = false});
+  }
+
+  void forEachChild(auto &&f) {
+    f(fTile);
+    f(fMono);
+    f(fBadgeBg);
+    f(fBadgeTxt);
+  }
+};
+
+struct ext_popup_surface : scene::Node {
+  engine::live_backend *fEngine = nullptr;
+  std::uint64_t fUploadedRev = 0;
+  skia::Sp<skia::SkImage> fFrame;
+  std::vector<std::uint8_t> fScratch;
+  std::string fLastUuid;
+
+  [[nodiscard]] bool acceptsInput() const {
+    return fEngine != nullptr && fEngine->is_live();
+  }
+  [[nodiscard]] bool focusable() const { return acceptsInput(); }
+  [[nodiscard]] bool takesFocusOnPress() const { return acceptsInput(); }
+  [[nodiscard]] scene::Semantics semantics() const {
+    return scene::Semantics{.fRole = scene::semantic_role::text_box{}};
+  }
+
+  bool sync_frame(engine::live_backend *eng, std::string_view uuid, float x,
+                  float y, float width, float height, bool visible) {
+    fEngine = eng;
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = width,
+                 .height = height,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = visible});
+    if (!visible || !fEngine || !fEngine->is_live()) {
+      fFrame.reset();
+      fUploadedRev = 0;
+      fLastUuid.clear();
+      return false;
+    }
+    if (fLastUuid != uuid) {
+      fLastUuid = std::string(uuid);
+      fUploadedRev = 0;
+      fFrame.reset();
+    }
+    int fw = 0, fh = 0;
+    if (fEngine->copy_extension_popup_if_newer(fUploadedRev, fScratch, fw, fh)) {
+      fFrame = skia::imageFromRGBA(fw, fh, fScratch.data());
+      this->markDamaged();
+      return true;
+    }
+    return false;
+  }
+
+  template <class P> void drawSelf(P &p, float alpha) {
+    if (fFrame)
+      p.image(fFrame.get(), fState.fBounds, alpha);
+  }
+
+  using Node::onPointer;
+  void onPointer(scene::phase::target, const scene::pointer::move &at,
+                 scene::PointerReply &) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    fEngine->popup_mouse_move(static_cast<int>(at.x - fState.fBounds.left()),
+                              static_cast<int>(at.y - fState.fBounds.top()),
+                              false);
+  }
+  void onPointer(scene::phase::target, const scene::pointer::down &at,
+                 scene::PointerReply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    fEngine->popup_mouse_button(static_cast<int>(at.x - fState.fBounds.left()),
+                                static_cast<int>(at.y - fState.fBounds.top()),
+                                at.button, false, 1);
+    reply.requestFocus();
+    reply.handle();
+  }
+  void onPointer(scene::phase::target, const scene::pointer::up &at,
+                 scene::PointerReply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    fEngine->popup_mouse_button(static_cast<int>(at.x - fState.fBounds.left()),
+                                static_cast<int>(at.y - fState.fBounds.top()),
+                                at.button, true, 1);
+    reply.handle();
+  }
+  void onPointer(scene::phase::target, const scene::pointer::scroll &at,
+                 scene::PointerReply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    fEngine->popup_mouse_wheel(static_cast<int>(at.x - fState.fBounds.left()),
+                               static_cast<int>(at.y - fState.fBounds.top()),
+                               static_cast<int>(at.dx * 120.0f),
+                               static_cast<int>(at.dy * 120.0f));
+    reply.handle();
+  }
+  using Node::onKey;
+  void onKey(scene::phase::target, const scene::key::down &press,
+             scene::Reply &reply) {
+    if (!fEngine || !fEngine->is_live())
+      return;
+    namespace keys = scene::keys;
+    if (press.key == keys::kEscape)
+      return;
+    int vk = 0;
+    if (press.key == keys::kEnter) vk = 0x0D;
+    else if (press.key == keys::kBackspace) vk = 0x08;
+    else if (press.key == keys::kTab) vk = 0x09;
+    else if (press.key == keys::kSpace) vk = 0x20;
+    if (vk != 0) {
+      fEngine->popup_key(vk, 0u, true);
+      fEngine->popup_key(vk, 0u, false);
+      reply.handle();
+    }
+  }
+  using Node::onText;
+  void onText(scene::phase::target, const scene::text::commit &typed,
+              scene::Reply &reply) {
+    if (!fEngine || !fEngine->is_live() || typed.text.empty())
+      return;
+    fEngine->popup_text_commit(typed.text);
+    reply.handle();
+  }
+
+  void forEachChild(auto &&) {}
+};
+
+struct ext_popup_panel : scene::Node {
+  nodes::Text fTitle{"", 13.0f, 0u, true};
+  chrome_button fCloseBtn{icons::close_small()};
+  nodes::Box<> fHeaderSep{0u};
+  ext_popup_surface fSurface{};
+
+  [[nodiscard]] bool acceptsInput() const { return true; }
+  using Node::onPointer;
+  void onPointer(scene::phase::target, const scene::pointer::down &,
+                 scene::PointerReply &reply) {
+    reply.handle();
+  }
+
+  bool sync_popup(requests *sink, engine::live_backend *eng,
+                  const browser_state &state, const chrome_palette &p,
+                  const chrome_metrics &m, float x, float y, float max_h) {
+    const bool open = !state.active_ext_popup_uuid.empty();
+    if (!open) {
+      fSurface.sync_frame(eng, {}, 0, 0, 0, 0, false);
+      this->apply({.visible = false});
+      return false;
+    }
+    const float pw = 384.0f;
+    const float header_h = 34.0f;
+    const float ph = std::min(header_h + 462.0f, std::max(220.0f, max_h));
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = pw,
+                 .height = ph,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = m.popup_radius,
+                 .background = p.popup_bg,
+                 .border = scene::Border{.colour = p.popup_border, .width = 1.0f},
+                 .shadow = scene::Shadow{.colour = 0x60000000u, .offsetY = 6.0f},
+                 .visible = true});
+    fTitle.setText(state.active_ext_popup_title.empty()
+                       ? "Firefox Extension"
+                       : state.active_ext_popup_title);
+    fTitle.setColour(p.text);
+    fTitle.apply({.anchor = scene::anchor::kTopLeft,
+                  .x = 12.0f,
+                  .y = 9.0f,
+                  .maxWidth = pw - 48.0f,
+                  .visible = true});
+    fCloseBtn.configure(sink, close_extension_popup{}, pw - 30.0f, 5.0f, 24.0f,
+                        24.0f, m.button_radius, 10.0f, 0u, p.popup_hover,
+                        p.icon_dim, true, true);
+    fHeaderSep.setColour(p.popup_separator);
+    fHeaderSep.apply({.anchor = scene::anchor::kTopLeft,
+                      .x = 1.0f,
+                      .y = header_h,
+                      .width = pw - 2.0f,
+                      .height = 1.0f,
+                      .relativeSize = scene::axes::kNone,
+                      .visible = true});
+    return fSurface.sync_frame(eng, state.active_ext_popup_uuid, 2.0f,
+                               header_h + 1.0f, pw - 4.0f,
+                               std::max(120.0f, ph - header_h - 3.0f), true);
+  }
+
+  void forEachChild(auto &&f) {
+    f(fTitle);
+    f(fCloseBtn);
+    f(fHeaderSep);
+    f(fSurface);
+  }
+};
+
+struct addon_card : scene::Node {
+  bordered_box fIconTile{};
+  nodes::Text fIconMono{"", 14.0f, 0u, true};
+  nodes::Text fName{"", 14.5f, 0u, true};
+  nodes::Box<> fMvPill{0u};
+  nodes::Text fMvText{"", 10.5f, 0u, true};
+  nodes::Text fDesc{"", 12.0f, 0u, false};
+  nodes::Text fMeta{"", 11.5f, 0u, false};
+  text_pill_button fToggleBtn{};
+  text_pill_button fPopupBtn{};
+  text_pill_button fOptionsBtn{};
+  text_pill_button fRemoveBtn{};
+
+  addon_card() {
+    fName.setElided(true);
+    fDesc.setElided(true);
+    fMeta.setElided(true);
+  }
+
+  void configure(requests *sink, const chrome_palette &p, bool dark,
+                 const extension_entry &ext, float x, float y, float width) {
+    const float h = 114.0f;
+    this->apply(
+        {.anchor = scene::anchor::kTopLeft,
+         .x = x,
+         .y = y,
+         .width = width,
+         .height = h,
+         .relativeSize = scene::axes::kNone,
+         .cornerRadius = 8.0f,
+         .background = p.viewport_card_bg,
+         .border = scene::Border{.colour = ext.enabled ? p.viewport_card_border
+                                                       : p.chrome_separator,
+                                 .width = 1.0f},
+         .visible = true});
+
+    const colour badge_col = parse_hex_colour(ext.badge_color, p.accent);
+    fIconTile.apply({.anchor = scene::anchor::kTopLeft,
+                     .x = 14.0f,
+                     .y = 16.0f,
+                     .width = 38.0f,
+                     .height = 38.0f,
+                     .relativeSize = scene::axes::kNone,
+                     .cornerRadius = 8.0f,
+                     .background = ext.enabled ? p.button_checked_bg
+                                               : ff_btn_bg(dark),
+                     .border = scene::Border{.colour = ext.enabled
+                                                           ? badge_col
+                                                           : p.chrome_separator,
+                                             .width = 1.0f},
+                     .visible = true});
+    fIconMono.setText(ext_monogram(ext.name));
+    fIconMono.setColour(ext.enabled ? p.text : p.text_muted);
+    fIconMono.apply({.anchor = scene::anchor::kTopLeft,
+                     .origin = scene::anchor::kCentre,
+                     .x = 33.0f,
+                     .y = 35.0f,
+                     .visible = true});
+
+    const std::string title =
+        ext.name + "  v" + (ext.version.empty() ? "1.0" : ext.version);
+    fName.setText(title);
+    fName.setColour(ext.enabled ? p.text : p.text_muted);
+    fName.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 64.0f,
+                 .y = 14.0f,
+                 .maxWidth = std::max(100.0f, width - 250.0f),
+                 .visible = true});
+
+    const std::string mv_s = ext.manifest_version == 3 ? "MV3" : "MV2";
+    fMvPill.setColour(ext.enabled ? p.button_checked_bg : ff_btn_bg(dark));
+    fMvPill.apply({.anchor = scene::anchor::kTopRight,
+                   .origin = scene::anchor::kTopRight,
+                   .x = -120.0f,
+                   .y = 14.0f,
+                   .width = 38.0f,
+                   .height = 20.0f,
+                   .relativeSize = scene::axes::kNone,
+                   .cornerRadius = 4.0f,
+                   .visible = true});
+    fMvText.setText(mv_s);
+    fMvText.setColour(p.accent);
+    fMvText.apply({.anchor = scene::anchor::kTopRight,
+                   .origin = scene::anchor::kTopRight,
+                   .x = -126.0f,
+                   .y = 17.0f,
+                   .visible = true});
+
+    fToggleBtn.configure(
+        sink, toggle_extension_enabled{ext.uuid, !ext.enabled},
+        ext.enabled ? "Enabled" : "Disabled", 12.0f, width - 104.0f, 12.0f,
+        90.0f, 26.0f, 4.0f,
+        ext.enabled ? p.button_checked_bg : ff_btn_bg(dark), ff_btn_hover(dark),
+        ext.enabled ? p.accent : p.text_muted,
+        scene::Border{.colour = ext.enabled ? p.accent : ff_input_border(dark),
+                      .width = 1.0f},
+        true);
+
+    fDesc.setText(ext.description.empty()
+                      ? ("Gecko ID: " + ext.gecko_id)
+                      : ext.description);
+    fDesc.setColour(p.text_dim);
+    fDesc.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 64.0f,
+                 .y = 37.0f,
+                 .maxWidth = std::max(120.0f, width - 80.0f),
+                 .visible = true});
+
+    std::string meta = "ID: " + ext.gecko_id + "  |  ";
+    meta += ext.bg_running ? "BG: Active" : "BG: Idle";
+    meta += "  |  CS: " + std::to_string(ext.content_script_count);
+    meta += "  |  WR: " + std::to_string(ext.webrequest_hook_count);
+    meta += "  |  DNR: " + std::to_string(ext.dnr_rule_count);
+    if (ext.blocked_count > 0)
+      meta += "  |  Blocked: " + std::to_string(ext.blocked_count);
+    fMeta.setText(std::move(meta));
+    fMeta.setColour(p.text_muted);
+    fMeta.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 64.0f,
+                 .y = 57.0f,
+                 .maxWidth = std::max(120.0f, width - 80.0f),
+                 .visible = true});
+
+    float bx = 64.0f;
+    const float by = 78.0f;
+    if (!ext.popup_url.empty() && ext.enabled) {
+      fPopupBtn.configure(sink, activate_extension_action{ext.uuid},
+                          "Open Popup", 12.0f, bx, by, 96.0f, 26.0f, 4.0f,
+                          ff_btn_bg(dark), ff_btn_hover(dark), p.text,
+                          scene::Border{.colour = ff_input_border(dark),
+                                        .width = 1.0f},
+                          true);
+      bx += 104.0f;
+    } else {
+      fPopupBtn.apply({.visible = false});
+    }
+    if (!ext.options_url.empty() && ext.enabled) {
+      fOptionsBtn.configure(sink, open_extension_options{ext.uuid}, "Options",
+                            12.0f, bx, by, 76.0f, 26.0f, 4.0f, ff_btn_bg(dark),
+                            ff_btn_hover(dark), p.text,
+                            scene::Border{.colour = ff_input_border(dark),
+                                          .width = 1.0f},
+                            true);
+      bx += 84.0f;
+    } else {
+      fOptionsBtn.apply({.visible = false});
+    }
+    fRemoveBtn.configure(sink, remove_extension{ext.uuid}, "Remove", 12.0f,
+                         width - 96.0f, by, 82.0f, 26.0f, 4.0f, ff_btn_bg(dark),
+                         ff_btn_hover(dark), p.text_dim,
+                         scene::Border{.colour = ff_input_border(dark),
+                                       .width = 1.0f},
+                         true);
+  }
+
+  void hide() { this->apply({.visible = false}); }
+
+  void forEachChild(auto &&f) {
+    f(fIconTile);
+    f(fIconMono);
+    f(fName);
+    f(fMvPill);
+    f(fMvText);
+    f(fDesc);
+    f(fMeta);
+    f(fToggleBtn);
+    f(fPopupBtn);
+    f(fOptionsBtn);
+    f(fRemoveBtn);
+  }
+};
+
 struct about_nav_rail : scene::Node {
   scroll_controller fScroll{};
   ff_category_item fNavGeneral{};
@@ -2476,6 +2970,7 @@ struct about_nav_rail : scene::Node {
   ff_category_item fNavPrivacy{};
   nodes::Box<> fNavDivider{0u};
   ff_category_item fNavContainers{};
+  ff_category_item fNavAddons{};
   ff_category_item fNavConfig{};
   nodes::Box<> fThumb{0u};
 
@@ -2546,8 +3041,8 @@ struct about_nav_rail : scene::Node {
 
   void configure(requests *sink, const chrome_palette &p,
                  std::string_view active_section, bool is_config,
-                 bool searching, float x, float y, float width, float height,
-                 bool visible) {
+                 bool is_addons, bool searching, float x, float y, float width,
+                 float height, bool visible) {
     this->apply({.anchor = scene::anchor::kTopLeft,
                  .x = x,
                  .y = y,
@@ -2562,21 +3057,22 @@ struct about_nav_rail : scene::Node {
     }
 
     const float item_w = std::max(60.0f, width - 24.0f);
-    const float bottom_links_y = std::max(264.0f, height - 118.0f);
-    const float content_h = bottom_links_y + 108.0f;
+    const float bottom_links_y = std::max(264.0f, height - 164.0f);
+    const float content_h = bottom_links_y + 154.0f;
     if (fScroll.update_extents(height, content_h))
       this->markDamaged();
     const float sy = -fScroll.offset;
 
     const bool sel_gen =
-        !is_config && !searching && active_section == "general";
-    const bool sel_home = !is_config && !searching && active_section == "home";
+        !is_config && !is_addons && !searching && active_section == "general";
+    const bool sel_home =
+        !is_config && !is_addons && !searching && active_section == "home";
     const bool sel_search =
-        !is_config && !searching && active_section == "search";
+        !is_config && !is_addons && !searching && active_section == "search";
     const bool sel_priv =
-        !is_config && !searching && active_section == "privacy";
+        !is_config && !is_addons && !searching && active_section == "privacy";
     const bool sel_cont =
-        !is_config && !searching && active_section == "containers";
+        !is_config && !is_addons && !searching && active_section == "containers";
 
     fNavGeneral.configure(sink, p, icons::settings(), "General", sel_gen,
                           set_prefs_section{"general"}, 12.0f, 34.0f + sy,
@@ -2603,9 +3099,12 @@ struct about_nav_rail : scene::Node {
     fNavContainers.configure(sink, p, icons::tabs_icon(), "Containers",
                              sel_cont, set_prefs_section{"containers"}, 12.0f,
                              bottom_links_y + sy, item_w, 42.0f);
+    fNavAddons.configure(sink, p, icons::extension(), "Extensions & Themes",
+                         is_addons, open_addons{}, 12.0f,
+                         bottom_links_y + 46.0f + sy, item_w, 42.0f);
     fNavConfig.configure(sink, p, icons::shield(), "about:config", is_config,
                          open_about_config{}, 12.0f,
-                         bottom_links_y + 46.0f + sy, item_w, 42.0f);
+                         bottom_links_y + 92.0f + sy, item_w, 42.0f);
     fScroll.configure_thumb(fThumb, p.text_muted, width, true);
   }
 
@@ -2616,6 +3115,7 @@ struct about_nav_rail : scene::Node {
     f(fNavPrivacy);
     f(fNavDivider);
     f(fNavContainers);
+    f(fNavAddons);
     f(fNavConfig);
     f(fThumb);
   }
@@ -2878,6 +3378,31 @@ struct about_scroll_body : scene::Node {
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
   std::array<config_pref_row, 66> fConfigRows{};
 
+  // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
+  bordered_box fAddonInstallCard{};
+  nodes::Text fAddonInstallTitle{"Install Firefox Extension (.xpi or unpacked folder)", 14.5f, 0u, true};
+  bordered_box fAddonPathBox{};
+  widgets::TextArea<noop_submit> fAddonPathInput{
+      widgets::Theme{}, "/path/to/extension.xpi or unpacked Firefox add-on folder",
+      noop_submit{}};
+  callback_pill_button fAddonInstallBtn{};
+  nodes::Text fAddonStatusText{"", 12.0f, 0u, true};
+  nodes::Text fAddonListTitle{"Installed Extensions", 16.0f, 0u, true};
+  bordered_box fAddonEmptyCard{};
+  nodes::Text fAddonEmptyTitle{"No Firefox extensions installed yet", 14.0f, 0u, true};
+  nodes::Text fAddonEmptyHint{
+      "Install any Firefox .xpi package or unpacked folder above, or launch with --install-extension=/path/to/addon.xpi.",
+      12.0f, 0u, false};
+  std::array<addon_card, 16> fAddonCards{};
+  bordered_box fAddonCompatCard{};
+  nodes::Text fAddonCompatTitle{"PB-GeckoExt — Firefox WebExtension Translation Layer (MV2 + MV3)", 13.5f, 0u, true};
+  nodes::Text fAddonCompatBody1{
+      "Active: moz-extension:// custom scheme, V8 background hosts, capability-scoped content scripts + CSS, blocking webRequest (RV_CONTINUE_ASYNC), MV3 DNR.",
+      11.5f, 0u, false};
+  nodes::Text fAddonCompatBody2{
+      "Translated browser.* / chrome.* APIs: runtime, storage.local/sync, tabs, scripting, browserAction/action, contextualIdentities, menus, i18n, windows, privacy, alarms.",
+      11.5f, 0u, false};
+
   nodes::Box<> fThumb{0u};
 
   about_scroll_body() {
@@ -2886,6 +3411,11 @@ struct about_scroll_body : scene::Node {
     fDownloadsDirInput.setSingleLine(true);
     fHomepageInput.setSingleLine(true);
     fConfigSearchInput.setSingleLine(true);
+    fAddonPathInput.setSingleLine(true);
+    fAddonStatusText.setElided(true);
+    fAddonEmptyHint.setElided(true);
+    fAddonCompatBody1.setElided(true);
+    fAddonCompatBody2.setElided(true);
     fProfilePathText.setElided(true);
     fProfileStatsText.setElided(true);
     fPrivacyFeedbackText.setElided(true);
@@ -3168,6 +3698,22 @@ struct about_scroll_body : scene::Node {
     fConfigSearchInput.apply({.visible = false});
     fConfigCountText.apply({.visible = false});
     for (auto &row : fConfigRows) row.hide();
+
+    fAddonInstallCard.apply({.visible = false});
+    fAddonInstallTitle.apply({.visible = false});
+    fAddonPathBox.apply({.visible = false});
+    fAddonPathInput.apply({.visible = false});
+    fAddonInstallBtn.apply({.visible = false});
+    fAddonStatusText.apply({.visible = false});
+    fAddonListTitle.apply({.visible = false});
+    fAddonEmptyCard.apply({.visible = false});
+    fAddonEmptyTitle.apply({.visible = false});
+    fAddonEmptyHint.apply({.visible = false});
+    for (auto &ac : fAddonCards) ac.hide();
+    fAddonCompatCard.apply({.visible = false});
+    fAddonCompatTitle.apply({.visible = false});
+    fAddonCompatBody1.apply({.visible = false});
+    fAddonCompatBody2.apply({.visible = false});
   }
 
   void configure(requests *sink, const browser_state &state,
@@ -3190,7 +3736,9 @@ struct about_scroll_body : scene::Node {
 
     const bool is_newtab = (url == "about:newtab");
     const bool is_config = (url == "about:config");
-    const bool searching = !is_newtab && !is_config && !find_query.empty();
+    const bool is_addons = (url == "about:addons");
+    const bool searching =
+        !is_newtab && !is_config && !is_addons && !find_query.empty();
     const std::string page_key =
         searching ? ("search:" + find_query)
                   : (std::string(url) + "#" + state.prefs_section);
@@ -3203,16 +3751,17 @@ struct about_scroll_body : scene::Node {
 
     const bool dark = (state.scheme == color_scheme::dark);
     const std::string_view sec = state.prefs_section;
-    const bool is_home = !is_newtab && !is_config && !searching && sec == "home";
+    const bool is_home =
+        !is_newtab && !is_config && !is_addons && !searching && sec == "home";
     const bool is_search =
-        !is_newtab && !is_config && !searching && sec == "search";
-    const bool is_privacy =
-        !is_newtab && !is_config && !searching && sec == "privacy";
-    const bool is_containers =
-        !is_newtab && !is_config && !searching && sec == "containers";
-    const bool is_general = !is_newtab && !is_config && !searching &&
-                            !is_home && !is_search && !is_privacy &&
-                            !is_containers;
+        !is_newtab && !is_config && !is_addons && !searching && sec == "search";
+    const bool is_privacy = !is_newtab && !is_config && !is_addons &&
+                            !searching && sec == "privacy";
+    const bool is_containers = !is_newtab && !is_config && !is_addons &&
+                               !searching && sec == "containers";
+    const bool is_general = !is_newtab && !is_config && !is_addons &&
+                            !searching && !is_home && !is_search &&
+                            !is_privacy && !is_containers;
 
     const float sy = -fScroll.offset;
     float content_bottom = 0.0f;
@@ -3433,6 +3982,8 @@ struct about_scroll_body : scene::Node {
       fHeading.setText("Search Results");
     } else if (is_config) {
       fHeading.setText("Advanced Preferences (about:config)");
+    } else if (is_addons) {
+      fHeading.setText("Manage Your Extensions");
     } else if (is_home) {
       fHeading.setText("Home");
     } else if (is_search) {
@@ -3611,6 +4162,10 @@ struct about_scroll_body : scene::Node {
           {"Containers", "containers", "Manage Multi-Account Containers",
            "containers personal work banking shopping", "4 contexts",
            "Open", set_prefs_section{"containers"}},
+          {"Extensions & Themes", "general", "Firefox Add-ons Manager (about:addons — .xpi MV2/MV3)",
+           "extensions addons xpi firefox ublock dark reader webextension browser",
+           std::to_string(state.extensions.size()) + " installed",
+           "Open", open_addons{}},
       };
 
       std::size_t shown = 0;
@@ -4821,6 +5376,165 @@ struct about_scroll_body : scene::Node {
       content_bottom = cy + 28.0f + static_cast<float>(shown) * 38.0f + 24.0f;
     }
 
+    // ---- 9. about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
+    if (is_addons) {
+      fSubheading.setText(
+          "Load real Firefox .xpi WebExtensions (Manifest V2 & V3) via the native PB-GeckoExt browser.* translation layer.");
+      fSubheading.setColour(p.text_muted);
+      fSubheading.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = body_x,
+                         .y = cy - 4.0f + sy,
+                         .maxWidth = body_w,
+                         .visible = true});
+      cy += 26.0f;
+
+      const float card_h = state.ext_status_msg.empty() ? 94.0f : 118.0f;
+      fAddonInstallCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = body_x,
+           .y = cy + sy,
+           .width = body_w,
+           .height = card_h,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = 8.0f,
+           .background = p.viewport_card_bg,
+           .border = scene::Border{.colour = p.viewport_card_border,
+                                   .width = 1.0f},
+           .visible = true});
+      fAddonInstallTitle.setColour(p.text);
+      fAddonInstallTitle.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = body_x + 16.0f,
+                                .y = cy + 14.0f + sy,
+                                .maxWidth = body_w - 32.0f,
+                                .visible = true});
+      const float btn_w = 148.0f;
+      const float inp_w = std::max(140.0f, body_w - 32.0f - btn_w - 10.0f);
+      const float row_y = cy + 44.0f;
+      fAddonPathBox.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = body_x + 16.0f,
+           .y = row_y + sy,
+           .width = inp_w,
+           .height = 32.0f,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = 4.0f,
+           .background = ff_input_bg(dark),
+           .border = scene::Border{.colour = ff_input_border(dark),
+                                   .width = 1.0f},
+           .visible = true});
+      widgets::Theme ath{};
+      style_input(ath);
+      fAddonPathInput.setTheme(ath);
+      fAddonPathInput.setFontSize(12.5f);
+      fAddonPathInput.apply({.anchor = scene::anchor::kTopLeft,
+                             .x = body_x + 20.0f,
+                             .y = textarea_top_for_center(row_y + 16.0f + sy,
+                                                          12.5f),
+                             .width = inp_w - 8.0f,
+                             .relativeSize = scene::axes::kNone,
+                             .background = 0u,
+                             .visible = true});
+      fAddonInstallBtn.configure(
+          [this, sink]() {
+            if (sink)
+              sink->ask(install_extension{fAddonPathInput.plainText()});
+          },
+          "Install .xpi / Folder", 12.5f, body_x + 16.0f + inp_w + 10.0f,
+          row_y + sy, btn_w, 32.0f, 4.0f, p.accent, p.accent,
+          ff_primary_fg(dark), std::nullopt, true);
+      if (!state.ext_status_msg.empty()) {
+        const bool is_err =
+            state.ext_status_msg.find("failed") != std::string::npos ||
+            state.ext_status_msg.find("Failed") != std::string::npos;
+        fAddonStatusText.setText(state.ext_status_msg);
+        fAddonStatusText.setColour(is_err ? 0xFFFF6B6Bu : p.accent);
+        fAddonStatusText.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = body_x + 16.0f,
+                                .y = cy + 86.0f + sy,
+                                .maxWidth = body_w - 32.0f,
+                                .visible = true});
+      }
+      cy += card_h + 22.0f;
+
+      fAddonListTitle.setText(
+          "Installed Extensions (" + std::to_string(state.extensions.size()) +
+          ")");
+      fAddonListTitle.setColour(p.text);
+      fAddonListTitle.apply({.anchor = scene::anchor::kTopLeft,
+                             .x = body_x,
+                             .y = cy + sy,
+                             .visible = true});
+      cy += 30.0f;
+
+      if (state.extensions.empty()) {
+        fAddonEmptyCard.apply(
+            {.anchor = scene::anchor::kTopLeft,
+             .x = body_x,
+             .y = cy + sy,
+             .width = body_w,
+             .height = 76.0f,
+             .relativeSize = scene::axes::kNone,
+             .cornerRadius = 8.0f,
+             .background = p.viewport_card_bg,
+             .border = scene::Border{.colour = p.viewport_card_border,
+                                     .width = 1.0f},
+             .visible = true});
+        fAddonEmptyTitle.setColour(p.text);
+        fAddonEmptyTitle.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = body_x + 16.0f,
+                                .y = cy + 16.0f + sy,
+                                .visible = true});
+        fAddonEmptyHint.setColour(p.text_muted);
+        fAddonEmptyHint.apply({.anchor = scene::anchor::kTopLeft,
+                               .x = body_x + 16.0f,
+                               .y = cy + 42.0f + sy,
+                               .maxWidth = body_w - 32.0f,
+                               .visible = true});
+        cy += 92.0f;
+      } else {
+        const std::size_t n =
+            std::min<std::size_t>(state.extensions.size(), fAddonCards.size());
+        for (std::size_t i = 0; i < n; ++i) {
+          fAddonCards[i].configure(sink, p, dark, state.extensions[i], body_x,
+                                   cy + sy, body_w);
+          cy += 124.0f;
+        }
+      }
+
+      cy += 8.0f;
+      fAddonCompatCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = body_x,
+           .y = cy + sy,
+           .width = body_w,
+           .height = 92.0f,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = 8.0f,
+           .background = p.viewport_card_bg,
+           .border = scene::Border{.colour = p.viewport_card_border,
+                                   .width = 1.0f},
+           .visible = true});
+      fAddonCompatTitle.setColour(p.accent);
+      fAddonCompatTitle.apply({.anchor = scene::anchor::kTopLeft,
+                               .x = body_x + 16.0f,
+                               .y = cy + 14.0f + sy,
+                               .maxWidth = body_w - 32.0f,
+                               .visible = true});
+      fAddonCompatBody1.setColour(p.text_dim);
+      fAddonCompatBody1.apply({.anchor = scene::anchor::kTopLeft,
+                               .x = body_x + 16.0f,
+                               .y = cy + 40.0f + sy,
+                               .maxWidth = body_w - 32.0f,
+                               .visible = true});
+      fAddonCompatBody2.setColour(p.text_muted);
+      fAddonCompatBody2.apply({.anchor = scene::anchor::kTopLeft,
+                               .x = body_x + 16.0f,
+                               .y = cy + 62.0f + sy,
+                               .maxWidth = body_w - 32.0f,
+                               .visible = true});
+      content_bottom = cy + 124.0f;
+    }
+
     if (fScroll.update_extents(height, content_bottom))
       this->markDamaged();
     fScroll.configure_thumb(fThumb, p.text_muted, width, true);
@@ -5025,6 +5739,22 @@ struct about_scroll_body : scene::Node {
     f(fConfigSearchInput);
     f(fConfigCountText);
     for (auto &row : fConfigRows) f(row);
+
+    f(fAddonInstallCard);
+    f(fAddonInstallTitle);
+    f(fAddonPathBox);
+    f(fAddonPathInput);
+    f(fAddonInstallBtn);
+    f(fAddonStatusText);
+    f(fAddonListTitle);
+    f(fAddonEmptyCard);
+    f(fAddonEmptyTitle);
+    f(fAddonEmptyHint);
+    for (auto &ac : fAddonCards) f(ac);
+    f(fAddonCompatCard);
+    f(fAddonCompatTitle);
+    f(fAddonCompatBody1);
+    f(fAddonCompatBody2);
 
     f(fThumb);
   }
@@ -6536,7 +7266,8 @@ struct about_page_node : scene::Node {
 
     const bool is_newtab = (url == "about:newtab");
     const bool is_config = (url == "about:config");
-    const bool is_prefs = !is_newtab && !is_config;
+    const bool is_addons = (url == "about:addons");
+    const bool is_prefs = !is_newtab && !is_config && !is_addons;
     const bool dark = (state.scheme == color_scheme::dark);
 
     fBg.setColour(p.viewport_bg);
@@ -6555,8 +7286,8 @@ struct about_page_node : scene::Node {
         fFindInput.setText("");
     }
     const std::string find_q = is_prefs ? fFindInput.plainText() : std::string{};
-    fNavRail.configure(sink, p, state.prefs_section, is_config, !find_q.empty(),
-                       0.0f, 0.0f, nav_w, height, !is_newtab);
+    fNavRail.configure(sink, p, state.prefs_section, is_config, is_addons,
+                       !find_q.empty(), 0.0f, 0.0f, nav_w, height, !is_newtab);
     fNavSep.setColour(p.chrome_separator);
     fNavSep.apply({.anchor = scene::anchor::kTopLeft,
                    .x = nav_w - 1.0f,
@@ -7797,6 +8528,137 @@ struct scrollable_context_menu : scene::Node {
   }
 };
 
+struct scrollable_ext_menu : scene::Node {
+  scroll_controller fScroll{};
+  nodes::Text fHeader{"Extensions", 14.0f, 0u, true};
+  nodes::Box<> fSep1{0u};
+  nodes::Text fEmptyText{"No Firefox extensions installed.", 12.5f, 0u, false};
+  std::array<menu_row, 12> fExtRows{};
+  nodes::Box<> fSep2{0u};
+  menu_row fManageRow{};
+  nodes::Box<> fThumb{0u};
+
+  scrollable_ext_menu() { this->fState.fMasking = true; }
+  [[nodiscard]] bool acceptsInput() const { return true; }
+
+  using Node::onPointer;
+  void onPointer(scene::phase::target, const scene::pointer::scroll &at,
+                 scene::PointerReply &reply) {
+    if (fScroll.wheel(at.dy, 40.0f))
+      this->markDamaged();
+    reply.handle();
+  }
+  void onPointer(scene::phase::bubble, const scene::pointer::scroll &at,
+                 scene::PointerReply &reply) {
+    if (fScroll.wheel(at.dy, 40.0f))
+      this->markDamaged();
+    reply.handle();
+  }
+  void onPointer(scene::phase::target, const scene::pointer::down &,
+                 scene::PointerReply &reply) {
+    reply.handle();
+  }
+
+  void configure(requests *sink, const browser_state &state,
+                 const chrome_palette &p, const chrome_metrics &m, float x,
+                 float y, float max_h, bool visible) {
+    if (!visible) {
+      fScroll.reset();
+      this->apply({.visible = false});
+      return;
+    }
+    const float w = 310.0f;
+    const float row_h = 34.0f;
+    std::vector<const extension_entry *> enabled_exts;
+    for (const auto &e : state.extensions)
+      if (e.enabled && enabled_exts.size() < fExtRows.size())
+        enabled_exts.push_back(&e);
+
+    const float list_h =
+        enabled_exts.empty() ? 42.0f
+                             : (static_cast<float>(enabled_exts.size()) * row_h);
+    const float content_h = 44.0f + list_h + 46.0f;
+    const float h = std::min(content_h, std::max(120.0f, max_h));
+    this->apply({.anchor = scene::anchor::kTopLeft,
+                 .x = x,
+                 .y = y,
+                 .width = w,
+                 .height = h,
+                 .relativeSize = scene::axes::kNone,
+                 .cornerRadius = m.popup_radius,
+                 .background = p.popup_bg,
+                 .border = scene::Border{.colour = p.popup_border, .width = 1.0f},
+                 .shadow = scene::Shadow{.colour = 0x55000000u, .offsetY = 4.0f},
+                 .visible = true});
+    fScroll.update_extents(h, content_h);
+    const float sy = -fScroll.offset;
+    const float rw = w - 12.0f;
+
+    fHeader.setColour(p.text);
+    fHeader.apply({.anchor = scene::anchor::kTopLeft,
+                   .x = 16.0f,
+                   .y = 12.0f + sy,
+                   .visible = true});
+    fSep1.setColour(p.popup_separator);
+    fSep1.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 1.0f,
+                 .y = 38.0f + sy,
+                 .width = w - 2.0f,
+                 .height = 1.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = true});
+
+    float ry = 44.0f;
+    if (enabled_exts.empty()) {
+      fEmptyText.setColour(p.text_muted);
+      fEmptyText.apply({.anchor = scene::anchor::kTopLeft,
+                        .x = 16.0f,
+                        .y = ry + 10.0f + sy,
+                        .visible = true});
+      for (auto &r : fExtRows) r.hide();
+      ry += 42.0f;
+    } else {
+      fEmptyText.apply({.visible = false});
+      for (std::size_t i = 0; i < fExtRows.size(); ++i) {
+        if (i < enabled_exts.size()) {
+          const auto *e = enabled_exts[i];
+          const std::string hint =
+              !e->badge_text.empty()
+                  ? e->badge_text
+                  : (!e->popup_url.empty() ? "Popup" : "Run");
+          fExtRows[i].configure(sink, p, m, e->name, hint,
+                                activate_extension_action{e->uuid}, 6.0f,
+                                ry + sy, rw, row_h);
+          ry += row_h;
+        } else {
+          fExtRows[i].hide();
+        }
+      }
+    }
+    fSep2.setColour(p.popup_separator);
+    fSep2.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 1.0f,
+                 .y = ry + 4.0f + sy,
+                 .width = w - 2.0f,
+                 .height = 1.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = true});
+    fManageRow.configure(sink, p, m, "Manage Extensions", "about:addons",
+                         open_addons{}, 6.0f, ry + 10.0f + sy, rw, 32.0f);
+    fScroll.configure_thumb(fThumb, p.text_muted, w, true);
+  }
+
+  void forEachChild(auto &&f) {
+    f(fHeader);
+    f(fSep1);
+    f(fEmptyText);
+    for (auto &r : fExtRows) f(r);
+    f(fSep2);
+    f(fManageRow);
+    f(fThumb);
+  }
+};
+
 struct scrollable_app_menu : scene::Node {
   scroll_controller fScroll{};
   menu_row fNewTab{};
@@ -7805,6 +8667,7 @@ struct scrollable_app_menu : scene::Node {
   menu_row fBookmarks{};
   menu_row fHistory{};
   menu_row fDownloads{};
+  menu_row fAddons{};
   menu_row fFind{};
   menu_row fVerticalTabs{};
   nodes::Box<> fSep1{0u};
@@ -7906,7 +8769,7 @@ struct scrollable_app_menu : scene::Node {
     }
     const float menu_w = 296.0f;
     const float row_h = 31.0f;
-    const float content_h = row_h * 20.0f + 56.0f;
+    const float content_h = row_h * 21.0f + 56.0f;
     const float menu_h = std::min(content_h, std::max(160.0f, max_h));
     this->apply(
         {.anchor = scene::anchor::kTopLeft,
@@ -7949,6 +8812,9 @@ struct scrollable_app_menu : scene::Node {
     ry += row_h;
     fDownloads.configure(sink, p, m, "Downloads", "Ctrl+J",
                          toggle_downloads_popup{}, rx, ry + sy, rw, row_h);
+    ry += row_h;
+    fAddons.configure(sink, p, m, "Add-ons and themes", "Ctrl+Shift+A",
+                      open_addons{}, rx, ry + sy, rw, row_h);
     ry += row_h;
     fFind.configure(sink, p, m, "Find in Page", "Ctrl+F", toggle_find{}, rx,
                     ry + sy, rw, row_h);
@@ -8083,6 +8949,7 @@ struct scrollable_app_menu : scene::Node {
     f(fBookmarks);
     f(fHistory);
     f(fDownloads);
+    f(fAddons);
     f(fFind);
     f(fVerticalTabs);
     f(fSep1);
@@ -8152,6 +9019,8 @@ struct browser_window : scene::Node {
       widgets::Theme{}, "Search", search_submit_cb{fSearchSink}};
 
   // Right / Left NavBar utility controls.
+  std::array<ext_toolbar_button, 6> fExtBtns{};
+  chrome_button fExtPuzzleBtn{icons::extension()};
   chrome_button fDownloadsBtn{icons::downloads()};
   chrome_button fSidebarBtn{icons::sidebar(false)};
   chrome_button fMenuBtn{icons::app_menu()};
@@ -8221,6 +9090,8 @@ struct browser_window : scene::Node {
   // Scrollable popup panels (clip + mouse wheel + scrollbar thumb).
   scrollable_identity_popup fIdentityPopup{};
   scrollable_downloads_popup fDownloadsPopup{};
+  scrollable_ext_menu fExtMenuPopup{};
+  ext_popup_panel fExtPopupPanel{};
   scrollable_megabar_popup fMegabarPopup{};
   scrollable_context_menu fCtxPopup{};
   scrollable_app_menu fMenuPopup{};
@@ -8332,6 +9203,9 @@ struct browser_window : scene::Node {
       reply.handle();
     } else if (ctrl && shift && press.key == keys::kB) {
       fSink->ask(toggle_bookmarks_bar{});
+      reply.handle();
+    } else if (ctrl && shift && press.key == keys::kA) {
+      fSink->ask(open_addons{});
       reply.handle();
     } else if (ctrl && press.key == keys::kW) {
       fSink->ask(close_tab{fSyncedTab});
@@ -8713,6 +9587,34 @@ struct browser_window : scene::Node {
         (state.downloads_popup_open || any_dl_active) ? p.accent : p.icon_dim,
         true, true);
 
+    right_x -= m.button_size + btn_gap;
+    const float ext_puzzle_x = right_x;
+    const bool ext_active =
+        state.ext_menu_open || !state.active_ext_popup_uuid.empty();
+    fExtPuzzleBtn.configure(
+        sink, toggle_ext_menu{}, right_x, btn_y, m.button_size, m.button_size,
+        m.button_radius, 15.0f, ext_active ? p.button_hover_bg : 0u,
+        p.button_hover_bg,
+        (ext_active || !state.extensions.empty()) ? p.accent : p.icon_dim, true,
+        true);
+
+    // Pinned enabled Firefox extension toolbar action buttons (up to 6).
+    std::vector<const extension_entry *> visible_exts;
+    for (const auto &e : state.extensions)
+      if (e.enabled && visible_exts.size() < fExtBtns.size())
+        visible_exts.push_back(&e);
+    for (std::size_t i = 0; i < fExtBtns.size(); ++i) {
+      if (i < visible_exts.size() && width >= 620.0f) {
+        const auto *e = visible_exts[visible_exts.size() - 1 - i];
+        right_x -= m.button_size + btn_gap;
+        fExtBtns[i].configure(sink, p, m, *e,
+                              state.active_ext_popup_uuid == e->uuid, right_x,
+                              btn_y, m.button_size);
+      } else {
+        fExtBtns[i].hide();
+      }
+    }
+
     const float urlbar_y = nav_y + (m.navbar_height - m.urlbar_height) * 0.5f;
     const float urlbar_cy = urlbar_y + m.urlbar_height * 0.5f;
 
@@ -9088,6 +9990,8 @@ struct browser_window : scene::Node {
     const bool can_consume_esc = !state.find.open && !state.app_menu_open &&
                                  !state.identity_popup_open &&
                                  !state.downloads_popup_open &&
+                                 !state.ext_menu_open &&
+                                 state.active_ext_popup_uuid.empty() &&
                                  !state.context_menu.open() && !urlbar_active;
     bool got_new_frame = false;
     if (internal_view) {
@@ -9369,16 +10273,19 @@ struct browser_window : scene::Node {
     // 9. Dismiss backdrop for active overlays.
     const bool any_overlay = state.app_menu_open || state.identity_popup_open ||
                              state.downloads_popup_open ||
+                             state.ext_menu_open ||
+                             !state.active_ext_popup_uuid.empty() ||
                              state.context_menu.open() || urlbar_active;
     const float shade_y =
         (urlbar_active && !state.app_menu_open && !state.identity_popup_open &&
-         !state.downloads_popup_open && !state.context_menu.open())
+         !state.downloads_popup_open && !state.ext_menu_open &&
+         state.active_ext_popup_uuid.empty() && !state.context_menu.open())
             ? (nav_y + m.navbar_height)
             : 0.0f;
     fDismissShade.configure(sink, close_popups{}, 0.0f, shade_y, width,
                             std::max(0.0f, height - shade_y), any_overlay);
 
-    // 10. Scrollable Popups (Site Identity, Downloads, Megabar, Context Menu, AppMenu).
+    // 10. Scrollable Popups (Site Identity, Downloads, Extensions, Live Ext Popup, Megabar, Context Menu, AppMenu).
     const float popup_top = nav_y + m.navbar_height + 2.0f;
     const float popup_max_h = std::max(140.0f, height - popup_top - 12.0f);
 
@@ -9392,6 +10299,17 @@ struct browser_window : scene::Node {
                                   8.0f, std::max(8.0f, width - 360.0f - 8.0f));
     fDownloadsPopup.configure(state, p, m, dl_x, popup_top, popup_max_h,
                               state.downloads_popup_open);
+
+    const float ext_menu_x = std::clamp(ext_puzzle_x + m.button_size - 310.0f,
+                                        8.0f, std::max(8.0f, width - 310.0f - 8.0f));
+    fExtMenuPopup.configure(sink, state, p, m, ext_menu_x, popup_top,
+                            popup_max_h, state.ext_menu_open);
+
+    const float ext_pop_x = std::clamp(ext_puzzle_x + m.button_size - 384.0f,
+                                       8.0f, std::max(8.0f, width - 384.0f - 8.0f));
+    got_new_frame |= fExtPopupPanel.sync_popup(sink, eng, state, p, m,
+                                               ext_pop_x, popup_top,
+                                               popup_max_h);
 
     const bool show_megabar =
         urlbar_active && !state.app_menu_open && !state.context_menu.open();
@@ -9442,6 +10360,9 @@ struct browser_window : scene::Node {
     f(fForwardBtn);
     f(fReloadBtn);
     f(fHomeBtn);
+    for (auto &eb : fExtBtns)
+      f(eb);
+    f(fExtPuzzleBtn);
     f(fDownloadsBtn);
     f(fSidebarBtn);
     f(fMenuBtn);
@@ -9503,6 +10424,8 @@ struct browser_window : scene::Node {
 
     f(fIdentityPopup);
     f(fDownloadsPopup);
+    f(fExtMenuPopup);
+    f(fExtPopupPanel);
     f(fMegabarPopup);
     f(fCtxPopup);
     f(fMenuPopup);

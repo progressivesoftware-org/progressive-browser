@@ -91,6 +91,8 @@ namespace {
         opts.era = *parsed;
     } else if (arg.starts_with("--url=")) {
       opts.initial_url = std::string(arg.substr(6));
+    } else if (arg.starts_with("--install-extension=")) {
+      opts.install_extensions.emplace_back(arg.substr(20));
     } else if (arg.starts_with("--width=")) {
       if (const auto parsed = parse_positive_int(arg.substr(8)))
         opts.width = *parsed;

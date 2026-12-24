@@ -46,6 +46,7 @@ struct launch_options {
   std::string prefs_section;
   prefs_dialog prefs_dialog_init = prefs_dialog::none;
   std::string initial_url;
+  std::vector<std::string> install_extensions;
 };
 
 struct program {
@@ -59,6 +60,7 @@ struct program {
   bool dirty = false;
   std::chrono::steady_clock::time_point dirty_since{};
   std::string last_window_title;
+  std::string last_ext_tabs_json;
 
   explicit program(const launch_options &opts)
       : state(initial_state()),
@@ -155,6 +157,16 @@ struct program {
     engine.start(opts.argc, opts.argv, opts.force_software, engine_profile);
     state.engine_persistent = engine.is_persistent();
     sync_engine_policy();
+    for (const auto &ext_path : opts.install_extensions) {
+      std::string uuid, err;
+      if (engine.install_extension(ext_path, uuid, err)) {
+        state.ext_status_msg = "Installed Firefox add-on (" + uuid + ")";
+      } else if (!err.empty()) {
+        state.ext_status_msg = "Install failed: " + err;
+      }
+    }
+    state.extensions = engine.poll_extensions();
+    sync_extension_tabs_json();
 
     if (const tab *active = state.current_tab();
         active && !is_internal_page(active->url)) {
@@ -348,10 +360,170 @@ struct program {
     state.app_menu_open = false;
     state.identity_popup_open = false;
     state.downloads_popup_open = false;
+    state.ext_menu_open = false;
+    if (!state.active_ext_popup_uuid.empty()) {
+      engine.close_extension_popup();
+      state.active_ext_popup_uuid.clear();
+      state.active_ext_popup_title.clear();
+    }
     state.urlbar_open = false;
     state.context_menu = {};
     state.forced_preview_tab.reset();
     state.active_prefs_dialog = prefs_dialog::none;
+  }
+
+  static std::string json_escape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('"');
+    for (unsigned char c : s) {
+      if (c == '"') out += "\\\"";
+      else if (c == '\\') out += "\\\\";
+      else if (c == '\n') out += "\\n";
+      else if (c == '\r') out += "\\r";
+      else if (c == '\t') out += "\\t";
+      else if (c >= 0x20u) out.push_back(static_cast<char>(c));
+    }
+    out.push_back('"');
+    return out;
+  }
+
+  static std::string_view container_cookie_store_id(tab_container c) noexcept {
+    switch (c) {
+    case tab_container::personal: return "firefox-container-1";
+    case tab_container::work: return "firefox-container-2";
+    case tab_container::banking: return "firefox-container-3";
+    case tab_container::shopping: return "firefox-container-4";
+    default: return "firefox-default";
+    }
+  }
+
+  static tab_container container_from_cookie_store_id(std::string_view id) noexcept {
+    if (id == "firefox-container-1") return tab_container::personal;
+    if (id == "firefox-container-2") return tab_container::work;
+    if (id == "firefox-container-3") return tab_container::banking;
+    if (id == "firefox-container-4") return tab_container::shopping;
+    return tab_container::none;
+  }
+
+  void sync_extension_tabs_json() {
+    if (!engine.is_live())
+      return;
+    std::string j = "[";
+    for (std::size_t i = 0; i < state.tabs.size(); ++i) {
+      const tab &t = state.tabs[i];
+      if (i > 0) j.push_back(',');
+      j += "{\"id\":" + std::to_string(t.id.value);
+      j += ",\"index\":" + std::to_string(i);
+      j += ",\"windowId\":1";
+      j += ",\"active\":" + std::string(t.id == state.active_tab ? "true" : "false");
+      j += ",\"pinned\":" + std::string(t.pinned ? "true" : "false");
+      j += ",\"url\":" + json_escape(t.url);
+      j += ",\"title\":" + json_escape(t.title);
+      j += ",\"status\":" + std::string(t.loading ? "\"loading\"" : "\"complete\"");
+      j += ",\"cookieStoreId\":" + json_escape(container_cookie_store_id(t.container));
+      j.push_back('}');
+    }
+    j.push_back(']');
+    if (j != last_ext_tabs_json) {
+      last_ext_tabs_json = j;
+      engine.sync_extension_tabs(j);
+    }
+  }
+
+  static std::string extract_json_str(std::string_view json, std::string_view key) {
+    const std::string pat = "\"" + std::string(key) + "\":\"";
+    const std::size_t p = json.find(pat);
+    if (p == std::string_view::npos)
+      return {};
+    std::size_t i = p + pat.size();
+    std::string out;
+    while (i < json.size() && json[i] != '"') {
+      if (json[i] == '\\' && i + 1 < json.size()) {
+        ++i;
+        if (json[i] == 'n') out.push_back('\n');
+        else if (json[i] == 't') out.push_back('\t');
+        else out.push_back(json[i]);
+      } else {
+        out.push_back(json[i]);
+      }
+      ++i;
+    }
+    return out;
+  }
+
+  static std::int64_t extract_json_int(std::string_view json, std::string_view key,
+                                       std::int64_t def = -1) {
+    const std::string pat = "\"" + std::string(key) + "\":";
+    const std::size_t p = json.find(pat);
+    if (p == std::string_view::npos)
+      return def;
+    std::size_t i = p + pat.size();
+    while (i < json.size() && (json[i] == ' ' || json[i] == '['))
+      ++i;
+    std::int64_t val = def;
+    const auto [end, ec] =
+        std::from_chars(json.data() + i, json.data() + json.size(), val);
+    return ec == std::errc{} ? val : def;
+  }
+
+  void process_extension_actions() {
+    for (int iter = 0; iter < 8; ++iter) {
+      const auto raw = engine.poll_extension_action();
+      if (!raw)
+        break;
+      const std::string_view j = *raw;
+      const std::string op = extract_json_str(j, "op");
+      const std::string uuid = extract_json_str(j, "uuid");
+      if (op == "tabs.create") {
+        const std::string url = extract_json_str(j, "url");
+        const std::string csid = extract_json_str(j, "cookieStoreId");
+        apply_request(new_tab{url, container_from_cookie_store_id(csid)});
+      } else if (op == "tabs.update") {
+        const std::int64_t tid = extract_json_int(j, "tabId", -1);
+        const std::string url = extract_json_str(j, "url");
+        if (tid > 0 && j.find("\"active\":true") != std::string_view::npos)
+          apply_request(select_tab{tab_id{static_cast<std::uint64_t>(tid)}});
+        if (!url.empty()) {
+          if (tid > 0)
+            apply_request(select_tab{tab_id{static_cast<std::uint64_t>(tid)}});
+          navigate_active(url);
+        }
+      } else if (op == "tabs.remove") {
+        const std::int64_t tid = extract_json_int(j, "tabIds", -1);
+        if (tid > 0)
+          apply_request(close_tab{tab_id{static_cast<std::uint64_t>(tid)}});
+      } else if (op == "tabs.reload") {
+        apply_request(reload_tab{});
+      } else if (op == "tabs.goBack") {
+        apply_request(go_back{});
+      } else if (op == "tabs.goForward") {
+        apply_request(go_forward{});
+      } else if (op == "tabs.duplicate") {
+        const std::int64_t tid = extract_json_int(j, "tabId", -1);
+        apply_request(duplicate_tab{
+            tid > 0 ? tab_id{static_cast<std::uint64_t>(tid)} : state.active_tab});
+      } else if (op == "runtime.openOptionsPage") {
+        apply_request(open_extension_options{uuid});
+      } else if (op == "open_popup") {
+        apply_request(activate_extension_action{uuid});
+      } else if (op == "bookmarks.create") {
+        const std::string title = extract_json_str(j, "title");
+        const std::string url = extract_json_str(j, "url");
+        if (!url.empty()) {
+          state.bookmarks.push_back(
+              bookmark_item{title.empty() ? url : title, url});
+          mark_dirty();
+        }
+      } else if (op == "history.deleteAll") {
+        apply_request(clear_history{});
+      } else if (op == "notifications.create") {
+        const std::string title = extract_json_str(j, "title");
+        const std::string msg = extract_json_str(j, "message");
+        if (!title.empty() || !msg.empty())
+          state.status_text = title.empty() ? msg : (title + ": " + msg);
+      }
+    }
   }
 
   void normalize_tab_order() {
@@ -417,7 +589,8 @@ struct program {
                           ? std::string(internal_page_title(target))
                           : target;
       active->secure =
-          target.starts_with("https://") || target.starts_with("about:");
+          target.starts_with("https://") || target.starts_with("about:") ||
+          target.starts_with("moz-extension://");
       state.status_text = is_internal_page(target) ? std::string{} : target;
       dismiss_overlays();
       scene.clearFocus();
@@ -924,6 +1097,100 @@ struct program {
             },
             [&](const open_about_config &) {
               open_or_focus_internal("about:config", "Advanced Preferences");
+            },
+            [&](const open_addons &) {
+              open_or_focus_internal("about:addons", "Add-ons Manager");
+            },
+            [&](const toggle_ext_menu &) {
+              const bool next = !state.ext_menu_open;
+              dismiss_overlays();
+              state.ext_menu_open = next;
+            },
+            [&](const install_extension &r) {
+              std::string path = r.path;
+              while (!path.empty() &&
+                     (path.front() == ' ' || path.front() == '\t' ||
+                      path.front() == '"' || path.front() == '\''))
+                path.erase(path.begin());
+              while (!path.empty() &&
+                     (path.back() == ' ' || path.back() == '\t' ||
+                      path.back() == '"' || path.back() == '\''))
+                path.pop_back();
+              std::string uuid, err;
+              if (engine.install_extension(path, uuid, err)) {
+                state.extensions = engine.poll_extensions();
+                std::string installed_name = uuid;
+                for (const auto &e : state.extensions)
+                  if (e.uuid == uuid)
+                    installed_name = e.name + " v" + e.version;
+                state.ext_status_msg =
+                    "Installed Firefox add-on: " + installed_name +
+                    " (moz-extension://" + uuid + "/)";
+              } else {
+                state.ext_status_msg =
+                    err.empty() ? "Failed to install Firefox extension"
+                                : ("Install failed: " + err);
+              }
+            },
+            [&](const toggle_extension_enabled &r) {
+              if (!r.enabled && state.active_ext_popup_uuid == r.uuid) {
+                engine.close_extension_popup();
+                state.active_ext_popup_uuid.clear();
+                state.active_ext_popup_title.clear();
+              }
+              engine.set_extension_enabled(r.uuid, r.enabled);
+              state.extensions = engine.poll_extensions();
+              state.ext_status_msg = r.enabled
+                                         ? "Extension enabled (runtime active)"
+                                         : "Extension disabled";
+            },
+            [&](const remove_extension &r) {
+              if (state.active_ext_popup_uuid == r.uuid) {
+                engine.close_extension_popup();
+                state.active_ext_popup_uuid.clear();
+                state.active_ext_popup_title.clear();
+              }
+              engine.remove_extension(r.uuid);
+              state.extensions = engine.poll_extensions();
+              state.ext_status_msg = "Extension removed from profile";
+            },
+            [&](const activate_extension_action &r) {
+              const bool was_same = (state.active_ext_popup_uuid == r.uuid);
+              dismiss_overlays();
+              if (was_same)
+                return;
+              const extension_entry *found = nullptr;
+              for (const auto &e : state.extensions) {
+                if (e.uuid == r.uuid && e.enabled) {
+                  found = &e;
+                  break;
+                }
+              }
+              if (!found)
+                return;
+              if (!found->popup_url.empty()) {
+                if (engine.open_extension_popup(found->uuid, 380, 460)) {
+                  state.active_ext_popup_uuid = found->uuid;
+                  state.active_ext_popup_title =
+                      found->action_title.empty() ? found->name
+                                                  : found->action_title;
+                }
+              } else {
+                engine.trigger_extension_action(found->uuid, state.active_tab);
+              }
+            },
+            [&](const open_extension_options &r) {
+              for (const auto &e : state.extensions) {
+                if (e.uuid == r.uuid && !e.options_url.empty()) {
+                  apply_request(new_tab{e.options_url, tab_container::none});
+                  return;
+                }
+              }
+            },
+            [&](const close_extension_popup &) {
+              engine.close_extension_popup();
+              state.active_ext_popup_uuid.clear();
+              state.active_ext_popup_title.clear();
             },
             [&](const set_prefs_section &r) {
               state.prefs_section = r.section;
@@ -1830,7 +2097,8 @@ struct program {
       if (!snap->url.empty()) {
         one.url = snap->url;
         one.secure =
-            one.url.starts_with("https://") || one.url.starts_with("about:");
+            one.url.starts_with("https://") || one.url.starts_with("about:") ||
+            one.url.starts_with("moz-extension://");
       }
       if (url_changed)
         record_history(one.title, one.url);
@@ -1896,6 +2164,10 @@ struct program {
           .url = d.url,
       });
     }
+
+    sync_extension_tabs_json();
+    state.extensions = engine.poll_extensions();
+    process_extension_actions();
   }
 
   void update_window_title() {

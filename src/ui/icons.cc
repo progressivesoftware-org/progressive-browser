@@ -588,6 +588,13 @@ inline void emit_arc(std::vector<nodes::PathStep> &out, float x1, float y1,
       16.0f, 15.0f);
 }
 
+// Official Mozilla Firefox extension puzzle-piece icon (16x16).
+[[nodiscard]] inline IconShape extension() {
+  return detail::from_svg(
+      {"M7.5 1a2 2 0 0 1 1.995 1.85L9.5 3h2.25A1.25 1.25 0 0 1 13 4.25V6.5h.15a2 2 0 0 1 0 4H13v2.25A1.25 1.25 0 0 1 11.75 14H9.2a.75.75 0 0 1-.735-.895 1.25 1.25 0 1 0-2.43 0 .75.75 0 0 1-.735.895H3.25A1.25 1.25 0 0 1 2 12.75V10.2a.75.75 0 0 1 .895-.735 1.25 1.25 0 1 0 0-2.43A.75.75 0 0 1 2 6.3V4.25A1.25 1.25 0 0 1 3.25 3H5.5a2 2 0 0 1 2-2zm0 1.25a.75.75 0 0 0-.75.75v.5a.75.75 0 0 1-.75.75H3.25v1.563a2.5 2.5 0 0 1 0 4.874v2.063h1.563a2.5 2.5 0 0 1 4.874 0h2.063V9.9a.75.75 0 0 1 .75-.75h.65a.75.75 0 0 0 0-1.5h-.65a.75.75 0 0 1-.75-.75V4.25H9a.75.75 0 0 1-.75-.75V3a.75.75 0 0 0-.75-.75z"},
+      16.0f, 15.0f);
+}
+
 [[nodiscard]] inline IconShape win_minimize() {
   return {{{marks::line{-4.5f, 0.5f, 4.5f, 0.5f}, 1.25f}}};
 }

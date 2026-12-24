@@ -59,6 +59,26 @@ typedef struct pb_engine_download_info {
   char url[2048];
 } pb_engine_download_info;
 
+typedef struct pb_engine_ext_info {
+  char uuid[64];
+  char gecko_id[192];
+  char name[256];
+  char version[64];
+  char description[512];
+  char action_title[256];
+  char popup_url[512];
+  char options_url[512];
+  char badge_text[32];
+  char badge_color[32];
+  int manifest_version;
+  int enabled;
+  int bg_running;
+  int content_script_count;
+  int webrequest_hook_count;
+  int dnr_rule_count;
+  int blocked_count;
+} pb_engine_ext_info;
+
 typedef struct pb_engine_policy {
   int tracking_protection; // 0=off, 1=standard, 2=strict, 3=custom
   int block_tracking_content;
@@ -196,6 +216,33 @@ int pb_engine_tab_copy_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
 int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
                                     size_t dst_bytes, int *out_w, int *out_h,
                                     uint64_t *out_rev);
+
+// Associates the C++ shell's numeric tab_id with a Chromium tab handle so
+// Firefox WebExtension tabs.* APIs can target the exact tab.
+void pb_engine_tab_set_app_id(pb_engine_tab *tab, uint64_t app_tab_id);
+
+// ---- Firefox WebExtension Runtime (PB-GeckoExt: .xpi + browser.* bridge) ---
+int pb_engine_ext_install(const char *source_path, char *out_uuid,
+                          size_t uuid_cap, char *out_err, size_t err_cap);
+int pb_engine_ext_set_enabled(const char *uuid, int enabled);
+int pb_engine_ext_remove(const char *uuid);
+int pb_engine_ext_list(pb_engine_ext_info *out_items, int max_count);
+void pb_engine_ext_sync_tabs(const char *tabs_json);
+int pb_engine_ext_poll_action(char *out_json, size_t cap);
+void pb_engine_ext_trigger_action(const char *uuid, uint64_t active_tab_id);
+
+// Live CEF-rendered Firefox Extension Popup OSR viewport.
+int pb_engine_ext_popup_open(const char *uuid, int width, int height);
+void pb_engine_ext_popup_close(void);
+int pb_engine_ext_popup_poll(int *out_w, int *out_h, uint64_t *out_rev);
+int pb_engine_ext_popup_copy_rgba(uint8_t *dst_rgba, size_t dst_bytes,
+                                  int *out_w, int *out_h, uint64_t *out_rev);
+void pb_engine_ext_popup_mouse_move(int x, int y, int leave);
+void pb_engine_ext_popup_mouse_button(int x, int y, int button, int mouse_up,
+                                      int click_count);
+void pb_engine_ext_popup_mouse_wheel(int x, int y, int dx, int dy);
+void pb_engine_ext_popup_key(int windows_vk, uint32_t mods, int is_down);
+void pb_engine_ext_popup_char(uint32_t codepoint);
 
 #ifdef __cplusplus
 }

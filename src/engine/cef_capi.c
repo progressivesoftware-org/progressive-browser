@@ -31,14 +31,21 @@
 #include "include/capi/cef_image_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_origin_whitelist_capi.h"
 #include "include/capi/cef_preference_capi.h"
+#include "include/capi/cef_process_message_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_render_process_handler_capi.h"
 #include "include/capi/cef_request_capi.h"
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_resource_handler_capi.h"
 #include "include/capi/cef_resource_request_handler_capi.h"
 #include "include/capi/cef_response_capi.h"
 #include "include/capi/cef_response_filter_capi.h"
+#include "include/capi/cef_scheme_capi.h"
+#include "include/capi/cef_task_capi.h"
+#include "include/capi/cef_v8_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/cef_api_hash.h"
 #include "include/cef_version.h"
@@ -335,6 +342,44 @@ static void CEF_CALLBACK app_on_before_command_line(
   command_line->base.release(&command_line->base);
 }
 
+// Forward declarations for PB-GeckoExt Firefox WebExtension runtime (pb_ext_cef.h).
+static cef_render_process_handler_t *pb_ext_get_render_process_handler(void);
+static cef_scheme_handler_factory_t *pb_ext_get_scheme_factory(void);
+static void pb_ext_register_live_tab(pb_engine_tab *tab);
+static void pb_ext_unregister_live_tab(pb_engine_tab *tab);
+static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start);
+static void pb_ext_notify_tab_load(pb_engine_tab *tab, const char *url,
+                                   int complete);
+static int pb_ext_handle_ipc(cef_browser_t *browser, cef_frame_t *frame,
+                             cef_process_message_t *message);
+static cef_return_value_t pb_ext_intercept_resource_load(
+    pb_engine_tab *tab, cef_request_t *request, cef_callback_t *callback,
+    const char *url_buf, cef_resource_type_t rtype);
+static void pb_ext_reg_init_root(const char *profile_dir);
+static void pb_ext_start_all_bg_hosts(void);
+static void pb_ext_shutdown_all(void);
+
+static void CEF_CALLBACK app_on_register_custom_schemes(
+    cef_app_t *self, cef_scheme_registrar_t *registrar) {
+  (void)self;
+  if (!registrar)
+    return;
+  cef_string_t s = {0};
+  set_cef_string(&s, "moz-extension");
+  registrar->add_custom_scheme(
+      registrar, &s,
+      CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE |
+          CEF_SCHEME_OPTION_CORS_ENABLED | CEF_SCHEME_OPTION_FETCH_ENABLED |
+          CEF_SCHEME_OPTION_CSP_BYPASSING);
+  cef_string_clear(&s);
+}
+
+static cef_render_process_handler_t *CEF_CALLBACK
+app_get_render_process_handler(cef_app_t *self) {
+  (void)self;
+  return pb_ext_get_render_process_handler();
+}
+
 static pb_cef_app g_app = {0};
 
 static void init_app_singleton(void) {
@@ -345,6 +390,8 @@ static void init_app_singleton(void) {
   g_app.app.base.has_one_ref = app_has_one_ref;
   g_app.app.base.has_at_least_one_ref = app_has_at_least_one_ref;
   g_app.app.on_before_command_line_processing = app_on_before_command_line;
+  g_app.app.on_register_custom_schemes = app_on_register_custom_schemes;
+  g_app.app.get_render_process_handler = app_get_render_process_handler;
 }
 
 // ---- ref-counted tab & CEF client handlers ---------------------------------
@@ -808,6 +855,50 @@ static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
     browser->base.release(&browser->base);
 }
 
+static void CEF_CALLBACK load_on_load_start(cef_load_handler_t *self,
+                                            cef_browser_t *browser,
+                                            cef_frame_t *frame,
+                                            cef_transition_type_t trans) {
+  pb_engine_tab *tab = ((pb_load_wrap *)self)->owner;
+  (void)trans;
+  if (frame) {
+    pb_ext_inject_for_frame(frame, 1);
+    if (frame->is_main(frame)) {
+      cef_string_userfree_t u = frame->get_url(frame);
+      char ubuf[2048] = "";
+      copy_cef_string_to_buf(u, ubuf, sizeof(ubuf));
+      if (u)
+        cef_string_userfree_free(u);
+      pb_ext_notify_tab_load(tab, ubuf, 0);
+    }
+    frame->base.release(&frame->base);
+  }
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
+static void CEF_CALLBACK load_on_load_end(cef_load_handler_t *self,
+                                          cef_browser_t *browser,
+                                          cef_frame_t *frame,
+                                          int http_status) {
+  pb_engine_tab *tab = ((pb_load_wrap *)self)->owner;
+  (void)http_status;
+  if (frame) {
+    pb_ext_inject_for_frame(frame, 0);
+    if (frame->is_main(frame)) {
+      cef_string_userfree_t u = frame->get_url(frame);
+      char ubuf[2048] = "";
+      copy_cef_string_to_buf(u, ubuf, sizeof(ubuf));
+      if (u)
+        cef_string_userfree_free(u);
+      pb_ext_notify_tab_load(tab, ubuf, 1);
+    }
+    frame->base.release(&frame->base);
+  }
+  if (browser)
+    browser->base.release(&browser->base);
+}
+
 // ---- cef_life_span_handler_t -----------------------------------------------
 
 static int CEF_CALLBACK lifespan_on_before_popup(
@@ -1251,6 +1342,10 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         if (ref)
           cef_string_userfree_free(ref);
       }
+
+      // Firefox WebExtension DNR & live async blocking webRequest hooks.
+      rv = pb_ext_intercept_resource_load(tab, request, callback, url_buf,
+                                          rtype);
     }
   }
   if (callback)
@@ -1391,6 +1486,21 @@ client_get_request_handler(cef_client_t *self) {
   return &tab->req_handler.base;
 }
 
+static int CEF_CALLBACK client_on_process_message_received(
+    cef_client_t *self, cef_browser_t *browser, cef_frame_t *frame,
+    cef_process_id_t source_process, cef_process_message_t *message) {
+  (void)self;
+  (void)source_process;
+  int handled = pb_ext_handle_ipc(browser, frame, message);
+  if (message)
+    message->base.release(&message->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return handled;
+}
+
 // ---- public C API ----------------------------------------------------------
 
 int pb_engine_preinit(int argc, char **argv) {
@@ -1495,9 +1605,16 @@ int pb_engine_init(int argc, char **argv, int software_rendering,
   cef_string_clear(&settings.root_cache_path);
   cef_string_clear(&settings.cache_path);
 
-  if (ok)
+  if (ok) {
     g_initialized = 1;
-  else
+    cef_string_t scheme_s = {0}, empty_s = {0};
+    set_cef_string(&scheme_s, "moz-extension");
+    cef_register_scheme_handler_factory(&scheme_s, &empty_s,
+                                        pb_ext_get_scheme_factory());
+    cef_string_clear(&scheme_s);
+    pb_ext_reg_init_root(profile_dir);
+    pb_ext_start_all_bg_hosts();
+  } else
     g_persistent_profile = 0;
   return g_initialized;
 }
@@ -1507,6 +1624,7 @@ int pb_engine_is_persistent(void) { return g_persistent_profile; }
 void pb_engine_shutdown(void) {
   if (!g_initialized)
     return;
+  pb_ext_shutdown_all();
   g_initialized = 0;
   for (int i = 0; i < PB_MAX_CONTAINERS; ++i) {
     if (g_container_ctx[i]) {
@@ -1813,6 +1931,12 @@ static cef_request_context_t *acquire_container_context(
     g_container_ctx[idx] = cef_request_context_create_context(&rcs, NULL);
     cef_string_clear(&rcs.cache_path);
     if (g_container_ctx[idx]) {
+      cef_string_t scheme_s = {0}, empty_s = {0};
+      set_cef_string(&scheme_s, "moz-extension");
+      g_container_ctx[idx]->register_scheme_handler_factory(
+          g_container_ctx[idx], &scheme_s, &empty_s,
+          pb_ext_get_scheme_factory());
+      cef_string_clear(&scheme_s);
       pb_engine_policy pol = snapshot_policy();
       apply_prefs_to_context(g_container_ctx[idx], &pol);
     }
@@ -1871,6 +1995,8 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   tab->client.base.get_context_menu_handler = client_get_context_menu_handler;
   tab->client.base.get_download_handler = client_get_download_handler;
   tab->client.base.get_request_handler = client_get_request_handler;
+  tab->client.base.on_process_message_received =
+      client_on_process_message_received;
 
   tab->render.owner = tab;
   tab->render.base.base.size = sizeof(cef_render_handler_t);
@@ -1901,6 +2027,8 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   tab->load.base.base.has_one_ref = load_has_one;
   tab->load.base.base.has_at_least_one_ref = load_has_any;
   tab->load.base.on_loading_state_change = load_on_loading_state_change;
+  tab->load.base.on_load_start = load_on_load_start;
+  tab->load.base.on_load_end = load_on_load_end;
 
   tab->lifespan.owner = tab;
   tab->lifespan.base.base.size = sizeof(cef_life_span_handler_t);
@@ -2004,12 +2132,14 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   }
   // on_after_created already stored a reference; release the extra returned ref.
   created->base.release(&created->base);
+  pb_ext_register_live_tab(tab);
   return tab;
 }
 
 void pb_engine_tab_destroy(pb_engine_tab *tab) {
   if (!tab)
     return;
+  pb_ext_unregister_live_tab(tab);
   cef_browser_t *b = acquire_browser(tab);
   if (b) {
     cef_browser_host_t *host = b->get_host(b);
@@ -2361,3 +2491,5 @@ int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *tab, uint8_t *dst_rgba,
   pthread_mutex_unlock(&tab->mu);
   return 1;
 }
+
+#include "pb_ext_cef.h"

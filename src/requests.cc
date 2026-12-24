@@ -113,6 +113,25 @@ struct zoom_change {
 };
 struct open_settings {};
 struct open_about_config {};
+struct open_addons {};
+struct toggle_ext_menu {};
+struct install_extension {
+  std::string path;
+};
+struct toggle_extension_enabled {
+  std::string uuid;
+  bool enabled = true;
+};
+struct remove_extension {
+  std::string uuid;
+};
+struct activate_extension_action {
+  std::string uuid;
+};
+struct open_extension_options {
+  std::string uuid;
+};
+struct close_extension_popup {};
 struct set_prefs_section {
   std::string section;
 };
@@ -343,6 +362,14 @@ using request = spl::variant<
     zoom_change,
     open_settings,
     open_about_config,
+    open_addons,
+    toggle_ext_menu,
+    install_extension,
+    toggle_extension_enabled,
+    remove_extension,
+    activate_extension_action,
+    open_extension_options,
+    close_extension_popup,
     set_prefs_section,
     open_prefs_dialog,
     close_prefs_dialog,

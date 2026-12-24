@@ -266,8 +266,10 @@ public:
     const std::string ckey(container_key(container));
     pb_engine_tab *handle =
         pb_engine_tab_create(target.c_str(), width, height, ckey.c_str());
-    if (handle)
+    if (handle) {
+      pb_engine_tab_set_app_id(handle, id.value);
       fTabs.emplace(id.value, handle);
+    }
   }
 
   void close_tab(tab_id id) {
@@ -483,6 +485,144 @@ public:
       return false;
     io_rev = got_rev;
     return true;
+  }
+
+  // ---- Firefox WebExtension Runtime (PB-GeckoExt) --------------------------
+  bool install_extension(std::string_view source_path, std::string &out_uuid,
+                         std::string &out_err) {
+    const std::string p(source_path);
+    char ubuf[64] = "";
+    char ebuf[256] = "";
+    const bool ok =
+        pb_engine_ext_install(p.c_str(), ubuf, sizeof(ubuf), ebuf,
+                              sizeof(ebuf)) != 0;
+    out_uuid = ubuf;
+    out_err = ebuf;
+    return ok;
+  }
+
+  bool set_extension_enabled(std::string_view uuid, bool enabled) {
+    const std::string u(uuid);
+    return pb_engine_ext_set_enabled(u.c_str(), enabled ? 1 : 0) != 0;
+  }
+
+  bool remove_extension(std::string_view uuid) {
+    const std::string u(uuid);
+    return pb_engine_ext_remove(u.c_str()) != 0;
+  }
+
+  [[nodiscard]] std::vector<extension_entry> poll_extensions() const {
+    std::array<pb_engine_ext_info, 32> buf{};
+    const int n =
+        pb_engine_ext_list(buf.data(), static_cast<int>(buf.size()));
+    std::vector<extension_entry> out;
+    out.reserve(static_cast<std::size_t>(std::max(0, n)));
+    for (int i = 0; i < n; ++i) {
+      const auto &s = buf[static_cast<std::size_t>(i)];
+      out.push_back(extension_entry{
+          .uuid = s.uuid,
+          .gecko_id = s.gecko_id,
+          .name = s.name,
+          .version = s.version,
+          .description = s.description,
+          .action_title = s.action_title,
+          .popup_url = s.popup_url,
+          .options_url = s.options_url,
+          .badge_text = s.badge_text,
+          .badge_color = s.badge_color[0] ? s.badge_color : "#4A6CF7",
+          .manifest_version = s.manifest_version,
+          .enabled = s.enabled != 0,
+          .bg_running = s.bg_running != 0,
+          .content_script_count = s.content_script_count,
+          .webrequest_hook_count = s.webrequest_hook_count,
+          .dnr_rule_count = s.dnr_rule_count,
+          .blocked_count = s.blocked_count,
+      });
+    }
+    return out;
+  }
+
+  void sync_extension_tabs(std::string_view tabs_json) {
+    const std::string j(tabs_json);
+    pb_engine_ext_sync_tabs(j.c_str());
+  }
+
+  [[nodiscard]] std::optional<std::string> poll_extension_action() {
+    char buf[4096] = "";
+    if (pb_engine_ext_poll_action(buf, sizeof(buf)) != 0 && buf[0] != '\0')
+      return std::string(buf);
+    return std::nullopt;
+  }
+
+  void trigger_extension_action(std::string_view uuid, tab_id active_id) {
+    const std::string u(uuid);
+    pb_engine_ext_trigger_action(u.c_str(), active_id.value);
+  }
+
+  bool open_extension_popup(std::string_view uuid, int width, int height) {
+    const std::string u(uuid);
+    return pb_engine_ext_popup_open(u.c_str(), width, height) != 0;
+  }
+
+  void close_extension_popup() { pb_engine_ext_popup_close(); }
+
+  [[nodiscard]] bool copy_extension_popup_if_newer(
+      std::uint64_t &io_rev, std::vector<std::uint8_t> &rgba, int &out_w,
+      int &out_h) const {
+    int pw = 0, ph = 0;
+    std::uint64_t prev = 0;
+    if (!pb_engine_ext_popup_poll(&pw, &ph, &prev) || prev == 0 ||
+        prev == io_rev || pw <= 0 || ph <= 0)
+      return false;
+    const std::size_t need =
+        static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph) * 4u;
+    if (rgba.size() < need)
+      rgba.resize(need);
+    std::uint64_t got_rev = 0;
+    if (!pb_engine_ext_popup_copy_rgba(rgba.data(), rgba.size(), &out_w, &out_h,
+                                       &got_rev))
+      return false;
+    io_rev = got_rev;
+    return true;
+  }
+
+  void popup_mouse_move(int x, int y, bool leave) {
+    pb_engine_ext_popup_mouse_move(x, y, leave ? 1 : 0);
+  }
+  void popup_mouse_button(int x, int y, int button, bool mouse_up,
+                          int click_count = 1) {
+    pb_engine_ext_popup_mouse_button(x, y, button, mouse_up ? 1 : 0,
+                                     click_count);
+  }
+  void popup_mouse_wheel(int x, int y, int dx, int dy) {
+    pb_engine_ext_popup_mouse_wheel(x, y, dx, dy);
+  }
+  void popup_key(int windows_vk, std::uint32_t mods, bool down) {
+    pb_engine_ext_popup_key(windows_vk, mods, down ? 1 : 0);
+  }
+  void popup_text_commit(std::string_view utf8) {
+    std::size_t i = 0;
+    while (i < utf8.size()) {
+      const auto b0 = static_cast<unsigned char>(utf8[i]);
+      std::uint32_t cp = 0;
+      if (b0 < 0x80u) {
+        cp = b0;
+        ++i;
+      } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < utf8.size()) {
+        cp = ((b0 & 0x1Fu) << 6) |
+             (static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu);
+        i += 2;
+      } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < utf8.size()) {
+        cp = ((b0 & 0x0Fu) << 12) |
+             ((static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu) << 6) |
+             (static_cast<unsigned char>(utf8[i + 2]) & 0x3Fu);
+        i += 3;
+      } else {
+        ++i;
+        continue;
+      }
+      pb_engine_ext_popup_char(cp);
+    }
   }
 
 private:

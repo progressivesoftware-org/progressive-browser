@@ -127,6 +127,26 @@ struct download_entry {
   std::string url;
 };
 
+struct extension_entry {
+  std::string uuid;
+  std::string gecko_id;
+  std::string name;
+  std::string version;
+  std::string description;
+  std::string action_title;
+  std::string popup_url;
+  std::string options_url;
+  std::string badge_text;
+  std::string badge_color = "#4A6CF7";
+  int manifest_version = 2;
+  bool enabled = true;
+  bool bg_running = false;
+  int content_script_count = 0;
+  int webrequest_hook_count = 0;
+  int dnr_rule_count = 0;
+  int blocked_count = 0;
+};
+
 struct find_state {
   bool open = false;
   std::string query;
@@ -324,6 +344,11 @@ struct browser_state {
   std::vector<bookmark_item> bookmarks;
   std::vector<history_entry> history_log;
   std::vector<download_entry> downloads;
+  std::vector<extension_entry> extensions;
+  std::string ext_status_msg;
+  bool ext_menu_open = false;
+  std::string active_ext_popup_uuid;
+  std::string active_ext_popup_title;
 
   bool show_bookmarks_bar = true;
   bool vertical_tabs = false;
@@ -551,7 +576,7 @@ density_of(std::string_view text) noexcept {
 
 [[nodiscard]] constexpr bool is_internal_page(std::string_view url) noexcept {
   return url == "about:preferences" || url == "about:config" ||
-         url == "about:newtab";
+         url == "about:newtab" || url == "about:addons";
 }
 
 [[nodiscard]] constexpr std::string_view
@@ -560,6 +585,8 @@ internal_page_title(std::string_view url) noexcept {
     return "Advanced Preferences";
   if (url == "about:newtab")
     return "New Tab";
+  if (url == "about:addons")
+    return "Add-ons Manager";
   return "Settings";
 }
 
