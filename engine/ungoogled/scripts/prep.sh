@@ -539,6 +539,15 @@ if os.path.exists(ts_gni):
 PY
 fi
 
+if [ ! -f "${SRC_DIR}/third_party/test_fonts/test_fonts/Ahem.ttf" ] && [ -f "${SRC_DIR}/third_party/test_fonts/BUILD.gn" ]; then
+  echo "Stubbing //third_party/test_fonts (omitted from official Chromium -lite tarball)..."
+  cat > "${SRC_DIR}/third_party/test_fonts/BUILD.gn" <<'EOF'
+# Stubbed for official chromium-*-lite.tar.xz (layout test fonts omitted).
+group("test_fonts") {
+}
+EOF
+fi
+
 # 10. Generate GN build directory using strictly system FOSS toolchains (no depot_tools).
 OUT_DIR="${SRC_DIR}/out/Release_${TARGET_CPU}"
 mkdir -p "${OUT_DIR}"
