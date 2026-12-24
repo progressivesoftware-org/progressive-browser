@@ -39,11 +39,14 @@ sudo apt-get install -y --no-install-recommends \
   ca-certificates curl gnupg lsb-release git python3 ninja-build \
   xz-utils zstd pkg-config nodejs gperf bison flex binutils bindgen \
   libglib2.0-dev libnss3-dev libnspr4-dev libatk1.0-dev libatk-bridge2.0-dev \
-  libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
-  libgtk-3-dev libdbus-1-dev libpci-dev libcap-dev libexpat1-dev libffi-dev \
+  libatspi2.0-dev libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev \
+  libcairo2-dev libdbus-1-dev libpci-dev libcap-dev libexpat1-dev libffi-dev \
   libx11-dev libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
   libxi-dev libxcursor-dev libxext-dev libxtst-dev libxkbcommon-dev \
-  libwayland-dev libegl-dev libgl-dev libva-dev libvulkan-dev \
+  libxshmfence-dev libxss-dev libxt-dev libevdev-dev libinput-dev \
+  libwayland-dev libegl-dev libgl-dev mesa-common-dev libgl1-mesa-dev \
+  libgles2-mesa-dev libva-dev libvulkan-dev libelf-dev libbz2-dev \
+  libpam0g-dev libsqlite3-dev libssl-dev libsystemd-dev uuid-dev \
   libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
   libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
   libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libminizip-dev \
