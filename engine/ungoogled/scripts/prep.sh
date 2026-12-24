@@ -484,8 +484,9 @@ python3 "${SCRIPT_DIR}/audit_fsdg_sources.py" \
   --tree "${SRC_DIR}" \
   --report "${FSDG_REPORT}"
 
-# Link system nodejs and python3 into the paths Chromium build scripts expect
-# (symlinks only, created strictly after the FSDG source tree audit passes).
+# Link system nodejs, python3, gperf, and FOSS-built Crubit into the paths
+# Chromium build scripts expect (symlinks only, created strictly after the
+# FSDG source tree audit passes with 0 blobs).
 if command -v node >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/node/linux/node-linux-x64/bin" \
            "${SRC_DIR}/third_party/node/linux/node-linux-arm64/bin"
@@ -495,6 +496,47 @@ fi
 if command -v python3 >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/cpython3/host/bin"
   ln -sf "$(command -v python3)" "${SRC_DIR}/third_party/cpython3/host/bin/python3"
+fi
+if command -v gperf >/dev/null 2>&1; then
+  mkdir -p "${SRC_DIR}/third_party/gperf/cipd/bin"
+  ln -sf "$(command -v gperf)" "${SRC_DIR}/third_party/gperf/cipd/bin/gperf"
+fi
+if command -v rustc >/dev/null 2>&1; then
+  mkdir -p "${SRC_DIR}/third_party/rust-toolchain/bin"
+  ln -sf "$(command -v rustc)" "${SRC_DIR}/third_party/rust-toolchain/bin/rustc"
+fi
+if [ -x /usr/local/pb-crubit/bin/cc_bindings_from_rs ] && [ -d /usr/local/pb-crubit/lib/third_party/crubit ]; then
+  mkdir -p "${SRC_DIR}/third_party/rust-toolchain/crubit/bin" \
+           "${SRC_DIR}/third_party/rust-toolchain/crubit/lib/third_party"
+  ln -sf /usr/local/pb-crubit/bin/cc_bindings_from_rs \
+    "${SRC_DIR}/third_party/rust-toolchain/crubit/bin/cc_bindings_from_rs"
+  ln -sfn /usr/local/pb-crubit/lib/third_party/crubit \
+    "${SRC_DIR}/third_party/rust-toolchain/crubit/lib/third_party/crubit"
+fi
+if command -v esbuild >/dev/null 2>&1 && [ -d "${SRC_DIR}/third_party/devtools-frontend/src" ]; then
+  ESBUILD_BIN="$(command -v esbuild)"
+  mkdir -p "${SRC_DIR}/third_party/devtools-frontend/src/third_party/esbuild"
+  ln -sf "${ESBUILD_BIN}" "${SRC_DIR}/third_party/devtools-frontend/src/third_party/esbuild/esbuild"
+fi
+if command -v tsc >/dev/null 2>&1 && [ -d "${SRC_DIR}/third_party/devtools-frontend/src" ]; then
+  TSC_BIN="$(command -v tsc)"
+  python3 - "${SRC_DIR}" "${TSC_BIN}" <<'PY'
+import os, sys
+src, tsc_bin = sys.argv[1:3]
+ts_py = os.path.join(src, "third_party/devtools-frontend/src/third_party/typescript/typescript.py")
+if os.path.exists(ts_py):
+    txt = open(ts_py, encoding="utf-8").read()
+    if "def GetBinaryPath():" in txt and f"return {tsc_bin!r}" not in txt:
+        txt = txt.replace("def GetBinaryPath():\n", f"def GetBinaryPath():\n    return {tsc_bin!r}\n", 1)
+        open(ts_py, "w", encoding="utf-8").write(txt)
+        print(f"Pointed devtools typescript.py to system tsc ({tsc_bin})")
+ts_gni = os.path.join(src, "third_party/devtools-frontend/src/scripts/build/typescript/typescript_vars.gni")
+if os.path.exists(ts_gni):
+    txt = open(ts_gni, encoding="utf-8").read()
+    txt = txt.replace('"//third_party/typescript/linux-amd64/src/lib/tsc"', f'"{tsc_bin}"')
+    open(ts_gni, "w", encoding="utf-8").write(txt)
+    print(f"Pointed devtools typescript_vars.gni to system tsc ({tsc_bin})")
+PY
 fi
 
 # 10. Generate GN build directory using strictly system FOSS toolchains (no depot_tools).
@@ -518,6 +560,30 @@ if command -v rustc >/dev/null 2>&1; then
   echo "Using system Rust: ${RUSTC_VER} (sysroot=${RUST_SYSROOT})"
   echo "rust_sysroot_absolute = \"${RUST_SYSROOT}\"" >> "${OUT_DIR}/args.gn"
   echo "rustc_version = \"${RUSTC_VER}\"" >> "${OUT_DIR}/args.gn"
+  if [ -x "${SRC_DIR}/third_party/rust-toolchain/crubit/bin/cc_bindings_from_rs" ]; then
+    echo "rust_crubit_root = \"//third_party/rust-toolchain/crubit\"" >> "${OUT_DIR}/args.gn"
+  fi
+  # Detect extra stdlib backtrace rlibs present in official Rust Foundation stdlib
+  # (e.g. addr2line, adler2, gimli, miniz_oxide) so prebuilt stdlib linking matches.
+  RUST_LIBDIR="$(rustc --print target-libdir)"
+  EXTRA_RLIBS="$(python3 - "${RUST_LIBDIR}" <<'PY'
+import os, re, sys
+libdir = sys.argv[1]
+present = set()
+if os.path.isdir(libdir):
+    for fn in os.listdir(libdir):
+        m = re.match(r"^lib([0-9a-z_]+)-[0-9a-f]+\.rlib$", fn)
+        if m:
+            present.add(m.group(1))
+candidates = ["addr2line", "adler2", "gimli", "miniz_oxide"]
+found = [c for c in candidates if c in present]
+print(",".join(f'"{c}"' for c in found))
+PY
+)"
+  if [ -n "${EXTRA_RLIBS}" ]; then
+    echo "added_rust_stdlib_libs = [${EXTRA_RLIBS}]" >> "${OUT_DIR}/args.gn"
+    echo "Detected extra Rust stdlib rlibs: [${EXTRA_RLIBS}]"
+  fi
 fi
 if command -v bindgen >/dev/null 2>&1; then
   BINDGEN_REAL="$(readlink -f "$(command -v bindgen)")"
@@ -534,6 +600,7 @@ export BUILD_CC="${CC}"
 export BUILD_CXX="${CXX}"
 export BUILD_AR="${AR}"
 export BUILD_NM="${NM}"
+export RUSTC_BOOTSTRAP=1
 
 (cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" "${OUT_DIR}")
 

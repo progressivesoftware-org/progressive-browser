@@ -9,6 +9,9 @@ TARGET="${2:-cef}"
 JOBS="${3:-3}"
 BUDGET_SECONDS="${4:-16800}" # 4h 40m leaves ~80m for zstd cache export & upload
 
+export PATH="/usr/local/bin:${HOME}/.cargo/bin:${PATH}"
+export RUSTC_BOOTSTRAP=1
+
 echo "=== Progressive Browser Stage 1b Build Chunk ==="
 echo "Output dir: ${OUT_DIR}"
 echo "Target:     ${TARGET}"

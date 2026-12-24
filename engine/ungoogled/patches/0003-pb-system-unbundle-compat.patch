@@ -1,0 +1,153 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] System unbundle and toolchain compatibility fixes for Chromium 158
+
+Aligns unbundled system libraries (minizip/zlib, opus, libpng) and unbundled
+Rust cxxbridge invocation with GNU Guix and Arch Linux system-toolchain builds:
+- third_party/zlib/google/zip_reader.cc: do not require Chromium's private
+  minizip utf8_filename struct fields when using system libminizip.
+- third_party/iamf_tools + devtools_media_encoding_service: use canonical
+  third_party/opus/src/include paths and declare //third_party/opus dep.
+- build/linux/unbundle/libpng.gn: provide libpng_for_testonly alias target.
+- third_party/rust/cxx/chromium_integration/run_cxxbridge.py: guard empty
+  parsed_rustc_args.cfg under unbundled toolchains.
+
+--- a/third_party/zlib/google/zip_reader.cc
++++ b/third_party/zlib/google/zip_reader.cc
+@@ -314,32 +314,6 @@
+   bool physical_path_is_directory = false;
+   bool physical_path_is_unsafe = false;
+ 
+-  // If an Info-ZIP Unicode Path Extra Field is present, the physical Central
+-  // Directory path is about to be overridden. Decode and normalize it now into
+-  // `entry_.physical_path` so consumers (e.g. Safe Browsing) can still see the
+-  // name that other tools (e.g. Windows Explorer) would use for extraction.
+-  if (info.size_utf8_filename > 0) {
+-    std::u16string physical_path_in_utf16;
+-    if (!base::CodepageToUTF16(entry_.path_in_original_encoding,
+-                               configured_encoding,
+-                               base::OnStringConversionError::SUBSTITUTE,
+-                               &physical_path_in_utf16)) {
+-      LOG(ERROR) << "Cannot convert path from encoding " << configured_encoding;
+-      return false;
+-    }
+-    // Normalize() stores the normalized result in entry_.path; copy it before
+-    // applying the Unicode Path Extra Field below.
+-    Normalize(physical_path_in_utf16);
+-    entry_.physical_path = entry_.path;
+-    physical_path_is_directory = entry_.is_directory;
+-    physical_path_is_unsafe = entry_.is_unsafe;
+-
+-    // Use the Info-ZIP Unicode Path Extra Field if present.
+-    DCHECK(info.utf8_filename[info.size_utf8_filename] == '\0');
+-    entry_.path_in_original_encoding = info.utf8_filename;
+-    entry_path_encoding = base::kCodepageUTF8;
+-  }
+-
+   // Convert path from original encoding to Unicode.
+   std::u16string path_in_utf16;
+   if (!base::CodepageToUTF16(entry_.path_in_original_encoding,
+@@ -353,17 +327,10 @@
+   // Normalize path.
+   Normalize(path_in_utf16);
+ 
+-  if (info.size_utf8_filename > 0) {
+-    // Treat an entry as a directory only if both names are directories;
+-    // otherwise callers that analyze file entries should inspect it as a file.
+-    entry_.is_directory = entry_.is_directory && physical_path_is_directory;
+-    // Treat an entry as unsafe if either name is unsafe.
+-    entry_.is_unsafe = entry_.is_unsafe || physical_path_is_unsafe;
+-  } else {
+-    // In the common case (no Unicode Path Extra Field) the physical path
+-    // matches the effective path.
+-    entry_.physical_path = entry_.path;
+-  }
++  (void)physical_path_is_directory;
++  (void)physical_path_is_unsafe;
++  // Unbundled system minizip: physical path matches the effective path.
++  entry_.physical_path = entry_.path;
+ 
+   entry_.original_size = info.uncompressed_size;
+ 
+
+--- a/third_party/iamf_tools/src/iamf/cli/codec/opus_decoder.cc
++++ b/third_party/iamf_tools/src/iamf/cli/codec/opus_decoder.cc
+@@ -30,8 +30,8 @@
+ #include "iamf/obu/decoder_config/opus_decoder_config.h"
+ #include "iamf/obu/substream_channel_count.h"
+ #include "iamf/obu/types.h"
+-#include "include/opus.h"
+-#include "include/opus_types.h"
++#include "third_party/opus/src/include/opus.h"
++#include "third_party/opus/src/include/opus_types.h"
+ 
+ namespace iamf_tools {
+ 
+
+--- a/third_party/iamf_tools/src/iamf/cli/codec/opus_decoder.h
++++ b/third_party/iamf_tools/src/iamf/cli/codec/opus_decoder.h
+@@ -23,7 +23,7 @@
+ #include "iamf/cli/codec/decoder_base.h"
+ #include "iamf/obu/decoder_config/opus_decoder_config.h"
+ #include "iamf/obu/substream_channel_count.h"
+-#include "include/opus.h"
++#include "third_party/opus/src/include/opus.h"
+ 
+ namespace iamf_tools {
+ 
+
+--- a/content/services/devtools_media_encoding_service/BUILD.gn
++++ b/content/services/devtools_media_encoding_service/BUILD.gn
+@@ -18,6 +18,7 @@
+     "//media/mojo/common",
+     "//media/mojo/mojom",
+     "//mojo/public/cpp/bindings",
++    "//third_party/opus",
+     "//ui/gfx/geometry",
+   ]
+ 
+
+--- a/build/linux/unbundle/libpng.gn
++++ b/build/linux/unbundle/libpng.gn
+@@ -21,3 +21,7 @@
+   deps = [ ":libpng_shim" ]
+   public_configs = [ ":libpng_config" ]
+ }
++
++group("libpng_for_testonly") {
++  public_deps = [ ":libpng" ]
++}
+
+--- a/third_party/rust/cxx/chromium_integration/run_cxxbridge.py
++++ b/third_party/rust/cxx/chromium_integration/run_cxxbridge.py
+@@ -44,18 +44,19 @@
+   parser.add_argument("--cfg", action="append"),
+   parsed_rustc_args, _other_args = parser.parse_known_args(
+       args=unrecognized_script_args[:rustflags_separator])
+-  for cfg_arg in parsed_rustc_args.cfg:
+-    if "=" not in cfg_arg:  # `buildflag_header.gni` only supports bool flags.
+-      # TODO(https://crbug.com/436606652): Stop using `_BUILDFLAG_NOT_SET_`
+-      # prefix and instead use `--check-cfg` in `run_cxxbridge.py` to
+-      # detect buildflag names.
+-      FALSE_PREFIX = "_BUILDFLAG_NOT_SET_"
+-      if cfg_arg.startswith(FALSE_PREFIX):
+-        flagname = cfg_arg[len(FALSE_PREFIX):]
+-        cxxbridge_args.append(f"--cfg={flagname}=false")
+-      else:
+-        flagname = cfg_arg
+-        cxxbridge_args.append(f"--cfg={flagname}=true")
++  if parsed_rustc_args.cfg:
++    for cfg_arg in parsed_rustc_args.cfg:
++      if "=" not in cfg_arg:  # `buildflag_header.gni` only supports bool flags.
++        # TODO(https://crbug.com/436606652): Stop using `_BUILDFLAG_NOT_SET_`
++        # prefix and instead use `--check-cfg` in `run_cxxbridge.py` to
++        # detect buildflag names.
++        FALSE_PREFIX = "_BUILDFLAG_NOT_SET_"
++        if cfg_arg.startswith(FALSE_PREFIX):
++          flagname = cfg_arg[len(FALSE_PREFIX):]
++          cxxbridge_args.append(f"--cfg={flagname}=false")
++        else:
++          flagname = cfg_arg
++          cxxbridge_args.append(f"--cfg={flagname}=true")
+ 
+   with open(rustc_print_cfg_path, 'r') as file:
+     for line in file:

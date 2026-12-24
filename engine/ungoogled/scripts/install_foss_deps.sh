@@ -5,6 +5,13 @@
 # Google prebuilt toolchains, sysroots, or depot_tools.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../versions.env
+source "${SCRIPT_DIR}/../versions.env"
+
+FOSS_TOOLS_DIR="${HOME}/.local/pb-foss-tools"
+mkdir -p "${FOSS_TOOLS_DIR}/bin"
+
 echo "=== Freeing runner disk space ==="
 sudo rm -rf \
   /usr/share/dotnet \
@@ -39,8 +46,12 @@ sudo apt-get install -y --no-install-recommends \
   libwayland-dev libegl-dev libgl-dev libva-dev libvulkan-dev \
   libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
   libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
-  libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libpng-dev \
-  libwebp-dev libxml2-dev libxslt1-dev libopus-dev zlib1g-dev libzstd-dev
+  libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libminizip-dev \
+  libpng-dev libwebp-dev libxml2-dev libxslt1-dev libopus-dev \
+  zlib1g-dev libzstd-dev
+
+# Best-effort distro FOSS JS tooling for DevTools frontend (no bundled binaries).
+sudo apt-get install -y --no-install-recommends esbuild node-typescript || true
 
 # Prefer modern open-source upstream LLVM/Clang 21 (Apache-2.0) from apt.llvm.org
 # for Chromium 158 C++20/23 compatibility, with graceful fallback to distro clang.
@@ -50,31 +61,56 @@ if ! command -v clang-21 >/dev/null 2>&1; then
   if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg; then
     echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-21 main" \
       | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
-    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21; then
-      echo "Installed upstream LLVM/Clang 21."
+    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21 libclang-rt-21-dev; then
+      echo "Installed upstream LLVM/Clang 21 + compiler-rt."
     else
       echo "LLVM 21 repo unavailable; falling back to distro clang/lld."
       sudo rm -f /etc/apt/sources.list.d/llvm-21.list
       sudo apt-get update
-      sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
+      sudo apt-get install -y --no-install-recommends clang lld llvm clang-format libclang-rt-dev || \
+        sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
     fi
   else
     sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
   fi
 fi
 
-# Keep the runner's modern rustup toolchain when present; otherwise install distro rustc.
+# Ensure Chromium's build/config/clang/BUILD.gn can locate libclang_rt.builtins.a
+# under lib/<triple>/libclang_rt.builtins.a even on Debian/Ubuntu's lib/linux/ layout.
+CLANG_BIN="$(command -v clang-21 || command -v clang)"
+CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
+CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
+CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
+UNAME_ARCH="$(uname -m)"
+RT_TRIPLE="${UNAME_ARCH}-unknown-linux-gnu"
+RT_LIB_ROOT="${CLANG_PREFIX}/lib/clang/${CLANG_MAJOR}/lib"
+if [ ! -e "${RT_LIB_ROOT}/${RT_TRIPLE}/libclang_rt.builtins.a" ]; then
+  if [ -f "${RT_LIB_ROOT}/linux/libclang_rt.builtins-${UNAME_ARCH}.a" ]; then
+    sudo mkdir -p "${RT_LIB_ROOT}/${RT_TRIPLE}"
+    sudo ln -sf "${RT_LIB_ROOT}/linux/libclang_rt.builtins-${UNAME_ARCH}.a" \
+      "${RT_LIB_ROOT}/${RT_TRIPLE}/libclang_rt.builtins.a"
+    echo "Linked compiler-rt builtins -> ${RT_LIB_ROOT}/${RT_TRIPLE}/libclang_rt.builtins.a"
+  fi
+fi
+
+# Provision official Rust Foundation toolchain matching Chromium 158 (with rustc-dev
+# for building FOSS Apache-2.0 Crubit cc_bindings_from_rs from source).
 if [ -d "${HOME}/.cargo/bin" ]; then
   export PATH="${HOME}/.cargo/bin:${PATH}"
 fi
-if ! command -v rustc >/dev/null 2>&1; then
+if command -v rustup >/dev/null 2>&1 && [ -n "${PB_RUST_TOOLCHAIN:-}" ]; then
+  echo "=== Provisioning official Rust Foundation toolchain ${PB_RUST_TOOLCHAIN} ==="
+  rustup toolchain install "${PB_RUST_TOOLCHAIN}" --profile minimal \
+    --component rustc-dev --component llvm-tools
+  rustup default "${PB_RUST_TOOLCHAIN}"
+elif ! command -v rustc >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends rustc cargo
 fi
 
 # Build up-to-date FOSS `gn` from official upstream source (~20s with clang++-21)
 # because Ubuntu 24.04's packaged generate-ninja lacks Chromium 158's
 # `allow_circular_includes_from_allowlist` .gn directive (same approach as GNU Guix).
-if [ ! -x /usr/local/bin/gn ]; then
+if [ ! -x "${FOSS_TOOLS_DIR}/bin/gn" ]; then
   echo "=== Building current FOSS gn from upstream source ==="
   GN_SRC="${RUNNER_TEMP:-/tmp}/gn-src"
   rm -rf "${GN_SRC}"
@@ -92,11 +128,46 @@ if [ ! -x /usr/local/bin/gn ]; then
 #endif
 EOF
     ninja -C out -j"$(nproc)" gn
-    sudo install -m 0755 out/gn /usr/local/bin/gn
+    install -m 0755 out/gn "${FOSS_TOOLS_DIR}/bin/gn"
   )
   rm -rf "${GN_SRC}"
 fi
+sudo ln -sf "${FOSS_TOOLS_DIR}/bin/gn" /usr/local/bin/gn
 export PATH="/usr/local/bin:${PATH}"
+
+# Build pure FOSS Apache-2.0 Crubit `cc_bindings_from_rs` from cryptographically
+# pinned source (required by Chromium 158 Blink fonts & CBOR Rust bindings,
+# matching Arch Linux PKGBUILD without any Google prebuilt toolchain blobs).
+CRUBIT_OUT="${FOSS_TOOLS_DIR}/crubit"
+if [ ! -x "${CRUBIT_OUT}/bin/cc_bindings_from_rs" ] || [ ! -f "${CRUBIT_OUT}/lib/third_party/crubit/BUILD.gn" ]; then
+  echo "=== Building FOSS Apache-2.0 Crubit cc_bindings_from_rs (${PB_CRUBIT_COMMIT}) ==="
+  CRUBIT_SRC="${RUNNER_TEMP:-/tmp}/crubit-src"
+  rm -rf "${CRUBIT_SRC}" "${CRUBIT_OUT}"
+  mkdir -p "${CRUBIT_SRC}"
+  git -C "${CRUBIT_SRC}" init -q
+  git -C "${CRUBIT_SRC}" remote add origin "${PB_CRUBIT_REPO}"
+  git -C "${CRUBIT_SRC}" fetch --depth 1 origin "${PB_CRUBIT_COMMIT}"
+  git -C "${CRUBIT_SRC}" checkout --detach FETCH_HEAD
+  GOT_CRUBIT="$(git -C "${CRUBIT_SRC}" rev-parse HEAD)"
+  if [ "${GOT_CRUBIT}" != "${PB_CRUBIT_COMMIT}" ]; then
+    echo "ERROR: Crubit commit mismatch: expected ${PB_CRUBIT_COMMIT}, got ${GOT_CRUBIT}" >&2
+    exit 1
+  fi
+  RUST_HOST_TRIPLE="$(rustc --print host-tuple 2>/dev/null || rustc -vV | awk '/^host:/ {print $2}')"
+  RUST_SYSROOT_CUR="$(rustc --print sysroot)"
+  RUSTC_LIBS="${RUST_SYSROOT_CUR}/lib/rustlib/${RUST_HOST_TRIPLE}/lib"
+  (
+    cd "${CRUBIT_SRC}"
+    export RUSTC_BOOTSTRAP=1
+    export RUSTFLAGS="-Clink-args=-Wl,-z,origin -Clink-args=-Wl,-rpath,${RUSTC_LIBS} -Clink-args=-Wl,-rpath,${RUST_SYSROOT_CUR}/lib"
+    cargo build --release -j"$(nproc)" -p cc_bindings_from_rs --bin cc_bindings_from_rs
+    mkdir -p "${CRUBIT_OUT}/bin" "${CRUBIT_OUT}/lib/third_party/crubit"
+    install -m 0755 target/release/cc_bindings_from_rs "${CRUBIT_OUT}/bin/cc_bindings_from_rs"
+    cp -a BUILD.gn LICENSE crubit.gni support "${CRUBIT_OUT}/lib/third_party/crubit/"
+  )
+  rm -rf "${CRUBIT_SRC}"
+fi
+sudo ln -sfn "${CRUBIT_OUT}" /usr/local/pb-crubit
 
 echo "=== Toolchain Summary ==="
 for c in clang-21 clang; do
@@ -110,3 +181,4 @@ ninja --version
 node --version
 rustc --version
 bindgen --version
+/usr/local/pb-crubit/bin/cc_bindings_from_rs --help | head -n 3

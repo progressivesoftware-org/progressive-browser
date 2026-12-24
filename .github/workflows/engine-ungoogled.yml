@@ -62,6 +62,11 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+      - name: Cache FOSS gn & Crubit tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pb-foss-tools
+          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env', 'engine/ungoogled/scripts/install_foss_deps.sh') }}
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
@@ -109,6 +114,11 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
+      - name: Cache FOSS gn & Crubit tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pb-foss-tools
+          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env', 'engine/ungoogled/scripts/install_foss_deps.sh') }}
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
@@ -159,6 +169,11 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
+      - name: Cache FOSS gn & Crubit tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pb-foss-tools
+          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env', 'engine/ungoogled/scripts/install_foss_deps.sh') }}
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
@@ -209,6 +224,11 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
+      - name: Cache FOSS gn & Crubit tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pb-foss-tools
+          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env', 'engine/ungoogled/scripts/install_foss_deps.sh') }}
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
@@ -259,6 +279,11 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
+      - name: Cache FOSS gn & Crubit tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pb-foss-tools
+          key: pb-foss-tools-v1-${{ inputs.arch }}-${{ hashFiles('engine/ungoogled/versions.env', 'engine/ungoogled/scripts/install_foss_deps.sh') }}
       - name: Provision pure FOSS system toolchain and unbundled libraries
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py

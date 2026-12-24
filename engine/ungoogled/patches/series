@@ -2,6 +2,7 @@
 # 00xx: CEF + ungoogled-chromium compatibility patches
 0001-cef-compat-gcm-register.patch
 0002-cef-compat-disable-gaia-list-accounts.patch
+0003-pb-system-unbundle-compat.patch
 # 01xx: Progressive Browser privacy hardening patches
 0101-pb-disable-hyperlink-auditing.patch
 0102-pb-disable-legacy-client-hints.patch
