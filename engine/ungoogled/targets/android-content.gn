@@ -25,7 +25,6 @@ android_static_analysis = "off"
 use_errorprone_java_compiler = false
 disable_android_lint = true
 enable_android_secondary_abi = false
-enable_incremental_d8 = false
 tiered_dex_assembly = false
 enable_chrome_android_internal = false
 enable_arcore = false
