@@ -29,7 +29,7 @@ free -h
 echo "=== Installing pure FOSS system toolchain & unbundled libraries ==="
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg lsb-release git python3 ninja-build generate-ninja \
+  ca-certificates curl gnupg lsb-release git python3 ninja-build \
   xz-utils zstd pkg-config nodejs gperf bison flex binutils bindgen \
   libglib2.0-dev libnss3-dev libnspr4-dev libatk1.0-dev libatk-bridge2.0-dev \
   libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
@@ -70,6 +70,33 @@ fi
 if ! command -v rustc >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends rustc cargo
 fi
+
+# Build up-to-date FOSS `gn` from official upstream source (~20s with clang++-21)
+# because Ubuntu 24.04's packaged generate-ninja lacks Chromium 158's
+# `allow_circular_includes_from_allowlist` .gn directive (same approach as GNU Guix).
+if [ ! -x /usr/local/bin/gn ]; then
+  echo "=== Building current FOSS gn from upstream source ==="
+  GN_SRC="${RUNNER_TEMP:-/tmp}/gn-src"
+  rm -rf "${GN_SRC}"
+  git clone --depth 1 https://gn.googlesource.com/gn "${GN_SRC}"
+  GN_CXX="$(command -v clang++-21 || command -v clang++ || command -v g++)"
+  GN_AR="$(command -v llvm-ar-21 || command -v llvm-ar || command -v ar)"
+  (
+    cd "${GN_SRC}"
+    CXX="${GN_CXX}" AR="${GN_AR}" python3 build/gen.py --no-last-commit-position
+    cat > out/last_commit_position.h <<'EOF'
+#ifndef OUT_LAST_COMMIT_POSITION_H_
+#define OUT_LAST_COMMIT_POSITION_H_
+#define LAST_COMMIT_POSITION_NUM 2300
+#define LAST_COMMIT_POSITION "2300 (progressive-browser-foss)"
+#endif
+EOF
+    ninja -C out -j"$(nproc)"
+    sudo install -m 0755 out/gn /usr/local/bin/gn
+  )
+  rm -rf "${GN_SRC}"
+fi
+export PATH="/usr/local/bin:${PATH}"
 
 echo "=== Toolchain Summary ==="
 for c in clang-21 clang; do
