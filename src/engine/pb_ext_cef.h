@@ -126,19 +126,19 @@ static int CEF_CALLBACK v8h_has_any(cef_base_ref_counted_t *s) {
   return 1;
 }
 
-static int CEF_CALLBACK v8_ipc_execute(cef_v8handler_t *self,
+static int CEF_CALLBACK v8_ipc_execute(cef_v8_handler_t *self,
                                        const cef_string_t *name,
-                                       cef_v8value_t *object,
+                                       cef_v8_value_t *object,
                                        size_t argumentsCount,
-                                       cef_v8value_t *const *arguments,
-                                       cef_v8value_t **retval,
+                                       cef_v8_value_t *const *arguments,
+                                       cef_v8_value_t **retval,
                                        cef_string_t *exception) {
   (void)self;
   (void)name;
   (void)exception;
   int handled = 0;
   if (argumentsCount >= 5) {
-    cef_v8context_t *ctx = cef_v8context_get_current_context();
+    cef_v8_context_t *ctx = cef_v8_context_get_current_context();
     if (ctx) {
       cef_frame_t *frame = ctx->get_frame(ctx);
       if (frame) {
@@ -173,7 +173,7 @@ static int CEF_CALLBACK v8_ipc_execute(cef_v8handler_t *self,
     }
   }
   if (retval)
-    *retval = cef_v8value_create_bool(handled ? 1 : 0);
+    *retval = cef_v8_value_create_bool(handled ? 1 : 0);
   for (size_t i = 0; i < argumentsCount; ++i) {
     if (arguments[i])
       arguments[i]->base.release(&arguments[i]->base);
@@ -183,9 +183,9 @@ static int CEF_CALLBACK v8_ipc_execute(cef_v8handler_t *self,
   return 1;
 }
 
-static cef_v8handler_t g_v8_ipc_handler = {
+static cef_v8_handler_t g_v8_ipc_handler = {
     .base = {
-        .size = sizeof(cef_v8handler_t),
+        .size = sizeof(cef_v8_handler_t),
         .add_ref = v8h_add_ref,
         .release = v8h_release,
         .has_one_ref = v8h_has_one,
@@ -196,7 +196,7 @@ static cef_v8handler_t g_v8_ipc_handler = {
 
 static void CEF_CALLBACK rph_on_context_created(
     cef_render_process_handler_t *self, cef_browser_t *browser,
-    cef_frame_t *frame, cef_v8context_t *context) {
+    cef_frame_t *frame, cef_v8_context_t *context) {
   (void)self;
   if (frame && context) {
     cef_string_userfree_t u = frame->get_url(frame);
@@ -207,12 +207,12 @@ static void CEF_CALLBACK rph_on_context_created(
     if (strncmp(url, "moz-extension://", 16) == 0 ||
         strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0 ||
         strncmp(url, "file://", 7) == 0) {
-      cef_v8value_t *global = context->get_global(context);
+      cef_v8_value_t *global = context->get_global(context);
       if (global) {
         cef_string_t fn_name = {0};
         set_cef_string(&fn_name, "__pbExtIPC");
-        cef_v8value_t *fn =
-            cef_v8value_create_function(&fn_name, &g_v8_ipc_handler);
+        cef_v8_value_t *fn =
+            cef_v8_value_create_function(&fn_name, &g_v8_ipc_handler);
         if (fn) {
           global->set_value_bykey(global, &fn_name, fn,
                                   V8_PROPERTY_ATTRIBUTE_NONE);
