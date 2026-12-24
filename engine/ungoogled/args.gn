@@ -31,8 +31,9 @@ enable_linux_installer = false
 
 # ---- Pure FOSS / System Toolchain (GNU Guix FSDG parity: zero Google blobs) ----
 use_sysroot = false
-use_custom_libcxx = false
-use_custom_libcxx_for_host = false
+# Build hardened in-tree LLVM libc++ from pure FOSS source (required by V8 Sandbox
+# in Chromium 158; 0 prebuilt binaries — compiled with system clang).
+use_custom_libcxx = true
 custom_toolchain = "//build/toolchain/linux/unbundle:default"
 host_toolchain = "//build/toolchain/linux/unbundle:default"
 is_clang = true

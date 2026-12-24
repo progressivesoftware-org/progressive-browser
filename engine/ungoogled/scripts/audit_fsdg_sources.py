@@ -30,7 +30,7 @@ from prune_fsdg import FORBIDDEN_EXTS, is_binary_blob_magic, prune_tree, read_li
 
 REQUIRED_GN_FLAGS: dict[str, str] = {
     "use_sysroot": "false",
-    "use_custom_libcxx": "false",
+    "use_custom_libcxx": "true",
     "custom_toolchain": '"//build/toolchain/linux/unbundle:default"',
     "host_toolchain": '"//build/toolchain/linux/unbundle:default"',
     "clang_use_chrome_plugins": "false",
