@@ -108,7 +108,7 @@ def check_repo_policy(repo_root: Path) -> list[str]:
     sha256 = env.get("PB_CHROMIUM_TARBALL_SHA256", "")
     if not re.fullmatch(r"[0-9a-f]{64}", sha256):
         errors.append(f"versions.env: PB_CHROMIUM_TARBALL_SHA256 is not a 64-hex SHA-256: {sha256!r}")
-    for key in ("PB_UNGOOGLED_COMMIT", "PB_CEF_COMMIT", "PB_CRUBIT_COMMIT"):
+    for key in ("PB_UNGOOGLED_COMMIT", "PB_CEF_COMMIT", "PB_CRUBIT_COMMIT", "PB_GN_COMMIT"):
         val = env.get(key, "")
         if not re.fullmatch(r"[0-9a-f]{40}", val):
             errors.append(f"versions.env: {key} is not a 40-hex commit SHA: {val!r}")

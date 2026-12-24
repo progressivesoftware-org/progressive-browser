@@ -110,14 +110,23 @@ elif ! command -v rustc >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends rustc cargo
 fi
 
-# Build up-to-date FOSS `gn` from official upstream source (~20s with clang++-21)
-# because Ubuntu 24.04's packaged generate-ninja lacks Chromium 158's
-# `allow_circular_includes_from_allowlist` .gn directive (same approach as GNU Guix).
+# Build cryptographically pinned FOSS `gn` matching Chromium 158's DEPS
+# (`PB_GN_COMMIT`, BSD-3-Clause) because Ubuntu 24.04's generate-ninja is too
+# old while bleeding-edge gn HEAD adds newer checks incompatible with M158.
 if [ ! -x "${FOSS_TOOLS_DIR}/bin/gn" ]; then
-  echo "=== Building current FOSS gn from upstream source ==="
+  echo "=== Building pinned FOSS gn (${PB_GN_COMMIT}) from upstream source ==="
   GN_SRC="${RUNNER_TEMP:-/tmp}/gn-src"
   rm -rf "${GN_SRC}"
-  git clone --depth 1 https://gn.googlesource.com/gn "${GN_SRC}"
+  mkdir -p "${GN_SRC}"
+  git -C "${GN_SRC}" init -q
+  git -C "${GN_SRC}" remote add origin "${PB_GN_REPO}"
+  git -C "${GN_SRC}" fetch --depth 1 origin "${PB_GN_COMMIT}"
+  git -C "${GN_SRC}" checkout --detach FETCH_HEAD
+  GOT_GN="$(git -C "${GN_SRC}" rev-parse HEAD)"
+  if [ "${GOT_GN}" != "${PB_GN_COMMIT}" ]; then
+    echo "ERROR: GN commit mismatch: expected ${PB_GN_COMMIT}, got ${GOT_GN}" >&2
+    exit 1
+  fi
   GN_CXX="$(command -v clang++-21 || command -v clang++ || command -v g++)"
   GN_AR="$(command -v llvm-ar-21 || command -v llvm-ar || command -v ar)"
   (
