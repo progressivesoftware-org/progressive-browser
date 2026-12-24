@@ -583,6 +583,15 @@ CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
 CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
 CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
 echo "Using system Clang: ${CLANG_BIN} (real=${CLANG_REAL}, prefix=${CLANG_PREFIX}, major=${CLANG_MAJOR})"
+
+if [ "${TARGET}" = "android-content" ]; then
+  if [ -z "${ANDROID_NDK_ROOT}" ]; then
+    ANDROID_NDK_ROOT="${HOME}/.cache/pb-android-arm64-v8a"
+  fi
+  chmod +x "${SCRIPT_DIR}/setup_foss_android_ndk.sh"
+  "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${ANDROID_NDK_ROOT}" "${CLANG_PREFIX}" 29
+fi
+
 {
   echo "clang_base_path = \"${CLANG_PREFIX}\""
   echo "clang_version = \"${CLANG_MAJOR}\""
@@ -599,7 +608,11 @@ if command -v rustc >/dev/null 2>&1; then
   fi
   # Detect extra stdlib backtrace rlibs present in official Rust Foundation stdlib
   # (e.g. addr2line, adler2, gimli, miniz_oxide) so prebuilt stdlib linking matches.
-  RUST_LIBDIR="$(rustc --print target-libdir)"
+  if [ "${TARGET}" = "android-content" ]; then
+    RUST_LIBDIR="$(rustc --print target-libdir --target aarch64-linux-android 2>/dev/null || rustc --print target-libdir)"
+  else
+    RUST_LIBDIR="$(rustc --print target-libdir)"
+  fi
   EXTRA_RLIBS="$(python3 - "${RUST_LIBDIR}" <<'PY'
 import os, re, sys
 libdir = sys.argv[1]

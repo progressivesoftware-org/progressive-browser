@@ -116,9 +116,9 @@ def compose(
     if target.startswith("android-"):
         for lk in LINUX_ONLY_KEYS:
             merged.pop(lk, None)
-        merged["use_ozone"] = "false"
-        if android_ndk_root:
-            merged["android_ndk_root"] = f'"{android_ndk_root}"'
+        # Note: Chromium 158 hardcodes android_ndk_root = "//third_party/android_toolchain/ndk"
+        # (not a declare_args variable); setup_foss_android_ndk.sh links the pure-FOSS
+        # minimal-android-ndk sysroot directly at that path.
     else:
         # Linux desktop target must retain unbundled system custom_toolchain.
         merged.setdefault("custom_toolchain", '"//build/toolchain/linux/unbundle:default"')

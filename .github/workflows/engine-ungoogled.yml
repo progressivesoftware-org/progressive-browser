@@ -56,6 +56,7 @@ jobs:
           bash -n engine/ungoogled/scripts/build_chunk.sh
           bash -n engine/ungoogled/scripts/audit_domains.sh
           bash -n engine/ungoogled/scripts/install_foss_deps.sh
+          bash -n engine/ungoogled/scripts/setup_foss_android_ndk.sh
           python3 -m py_compile \
             engine/ungoogled/scripts/compose_args.py \
             engine/ungoogled/scripts/prune_fsdg.py \
@@ -98,9 +99,41 @@ jobs:
           restore-keys: |
             pb-foss-tools-v1-${{ inputs.target == 'android-content' && 'x86_64' || inputs.arch }}-
       - name: Provision pure FOSS system toolchain and unbundled libraries
+        env:
+          PB_TARGET: ${{ inputs.target }}
         run: |
           chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           ./engine/ungoogled/scripts/install_foss_deps.sh
+      - name: Checkout minimal-android-ndk.cpp (android-content only)
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/checkout@v4
+        with:
+          repository: j4niwzis/minimal-android-ndk.cpp
+          ref: 517d2f85f613dc07c71b98bad79e424a46e1a4c3
+          path: ndk-tool
+      - id: android-ndk-cache
+        if: ${{ inputs.target == 'android-content' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pb-android-arm64-v8a
+          key: pb-android-arm64-v8a-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
+      - name: Build pure-FOSS minimal-android-ndk on cache miss (android-content only)
+        if: ${{ inputs.target == 'android-content' && steps.android-ndk-cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends cmake libc++-23-dev libc++abi-23-dev
+          sudo mkdir -p /lib/share/libc++
+          sudo ln -sfn /usr/lib/llvm-23/share/libc++/v1 /lib/share/libc++/v1
+          python3 tools/android_manifest.py --abi arm64-v8a --out android-toolchain.json
+          cmake -S ndk-tool -B ndk-tool/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DCMAKE_CXX_FLAGS='-stdlib=libc++ -fno-experimental-new-constant-interpreter'
+          cmake --build ndk-tool/build -j4
+          ndk-tool/build/minimal-android-ndk \
+            --root "$HOME/.cache/pb-android-arm64-v8a" \
+            --manifest "$PWD/android-toolchain.json" \
+            --clang clang-23 --llvm-bin /usr/lib/llvm-23/bin --jobs 4 \
+            build runtimes toolchain-file
       - name: Prepare FSDG-audited ungoogled Chromium tree & run gn gen
         run: |
           set -euo pipefail
@@ -115,21 +148,25 @@ jobs:
           if [ "${target}" != "linux-cef" ]; then
             ninja_target="pb_content"
           fi
+          ndk_args=()
+          if [ "${target}" = "android-content" ]; then
+            ndk_args+=(--android-ndk-root="$HOME/.cache/pb-android-arm64-v8a")
+          fi
           ./engine/ungoogled/scripts/prep.sh \
             --mode=full \
             --target="${target}" \
             --profile="${profile}" \
             --cpu="${cpu}" \
+            "${ndk_args[@]}" \
             --work-dir="${RUNNER_TEMP}/work"
           echo "=== Composed args.gn (${target}, ${profile}, ${cpu}) ==="
           cat "${RUNNER_TEMP}/work/src/out/Release_${cpu}/args.gn"
           echo "=== Ninja build graph dry-run check (${ninja_target}) ==="
           ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" build.ninja
           ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n -k 0 "${ninja_target}" | tail -n 25
-          if [ "${target}" != "android-content" ]; then
-            echo "=== Compiler smoke-test (1 C++23 object) ==="
-            ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
-          fi
+          echo "=== Compiler smoke-test (1 C++23 object) ==="
+          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
+          file "${RUNNER_TEMP}/work/src/out/Release_${cpu}/obj/third_party/abseil-cpp/absl/base/base/cycleclock.o" || true
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
         if: ${{ inputs.mode == 'full-build' }}

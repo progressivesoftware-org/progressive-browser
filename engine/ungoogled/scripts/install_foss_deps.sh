@@ -56,6 +56,11 @@ sudo apt-get install -y --no-install-recommends \
 # Best-effort distro FOSS JS tooling for DevTools frontend (no bundled binaries).
 sudo apt-get install -y --no-install-recommends esbuild node-typescript || true
 
+# Additional pure-FOSS host tools when cross-targeting Android (android-content).
+if [ "${PB_TARGET:-}" = "android-content" ]; then
+  sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign dexdump
+fi
+
 # Prefer modern open-source upstream LLVM/Clang 23 (Apache-2.0, matching GNU Guix
 # chromium.scm for Chromium 158 C++23 & UBSan flags) from apt.llvm.org, with
 # graceful fallback to Clang 22 / 21 / distro clang.
@@ -114,6 +119,9 @@ if command -v rustup >/dev/null 2>&1 && [ -n "${PB_RUST_TOOLCHAIN:-}" ]; then
   rustup toolchain install "${PB_RUST_TOOLCHAIN}" --profile minimal \
     --component rustc-dev --component llvm-tools --component rustfmt
   rustup default "${PB_RUST_TOOLCHAIN}"
+  if [ "${PB_TARGET:-}" = "android-content" ]; then
+    rustup target add aarch64-linux-android armv7-linux-androideabi
+  fi
 elif ! command -v rustc >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends rustc cargo rustfmt
 fi

@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# setup_foss_android_ndk.sh: populates Chromium 158's expected
+# //third_party/android_toolchain/ndk layout using strictly pure-FOSS
+# source-built components from j4niwzis/minimal-android-ndk.cpp + system
+# LLVM/Clang + system OpenJDK + system aapt2 (zero Google binary NDK/SDK).
+#
+# Invoked strictly AFTER audit_fsdg_sources.py verifies 0 blobs in src/.
+set -euo pipefail
+
+SRC_DIR="${1:?usage: setup_foss_android_ndk.sh <src_dir> <mandk_root> <clang_prefix> [api_level]}"
+MANDK_ROOT="${2:?missing mandk_root}"
+CLANG_PREFIX="${3:?missing clang_prefix}"
+API_LEVEL="${4:-29}"
+
+if [ ! -d "${MANDK_ROOT}/sysroot/usr/include" ]; then
+  echo "ERROR: pure-FOSS minimal-android-ndk sysroot not found at ${MANDK_ROOT}/sysroot" >&2
+  exit 1
+fi
+
+NDK_DIR="${SRC_DIR}/third_party/android_toolchain/ndk"
+PREBUILT="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64"
+SYSROOT_DST="${PREBUILT}/sysroot"
+
+echo "=== Building pure-FOSS Android NDK layout shim at ${NDK_DIR} ==="
+echo "  MANDK_ROOT:   ${MANDK_ROOT}"
+echo "  CLANG_PREFIX: ${CLANG_PREFIX}"
+echo "  API_LEVEL:    ${API_LEVEL}"
+
+rm -rf "${NDK_DIR}"
+mkdir -p "${SYSROOT_DST}/usr/lib"
+
+cat > "${NDK_DIR}/source.properties" <<'EOF'
+Pkg.Desc = Progressive Browser Pure-FOSS AOSP NDK (minimal-android-ndk.cpp)
+Pkg.Revision = 28.0.0
+EOF
+
+ln -sfn "${CLANG_PREFIX}/bin" "${PREBUILT}/bin"
+ln -sfn "${CLANG_PREFIX}/lib" "${PREBUILT}/lib64"
+ln -sfn "${MANDK_ROOT}/sysroot/usr/include" "${SYSROOT_DST}/usr/include"
+
+# Mirror per-triple sysroot libs and expose API level aliases (21..35) so
+# --target=aarch64-linux-android29 finds our AOSP CRT/stubs cleanly.
+for triple_dir in "${MANDK_ROOT}/sysroot/usr/lib/"*; do
+  [ -d "${triple_dir}" ] || continue
+  triple="$(basename "${triple_dir}")"
+  mkdir -p "${SYSROOT_DST}/usr/lib/${triple}"
+  # Symlink top-level libraries/files in triple dir
+  for item in "${triple_dir}/"*; do
+    [ -e "${item}" ] || continue
+    base="$(basename "${item}")"
+    ln -sfn "${item}" "${SYSROOT_DST}/usr/lib/${triple}/${base}"
+  done
+  # Find highest built numeric API directory inside minimal-android-ndk sysroot
+  src_api_dir=""
+  for cand in "${triple_dir}/"[0-9]*; do
+    if [ -d "${cand}" ]; then
+      src_api_dir="${cand}"
+    fi
+  done
+  if [ -n "${src_api_dir}" ]; then
+    for api in 21 24 26 27 28 29 30 31 33 34 35 "${API_LEVEL}"; do
+      if [ ! -e "${SYSROOT_DST}/usr/lib/${triple}/${api}" ]; then
+        ln -sfn "${src_api_dir}" "${SYSROOT_DST}/usr/lib/${triple}/${api}"
+      fi
+    done
+    echo "  Linked ${triple} API aliases -> ${src_api_dir}"
+  fi
+done
+
+# Link source-built compiler-rt Android builtins (if present in minimal-android-ndk)
+# into Chromium's system Clang resource dir so //build/config/clang resolves them.
+CLANG_MAJOR="$("${CLANG_PREFIX}/bin/clang" -dumpversion | cut -d. -f1)"
+RT_LINUX_DIR="${CLANG_PREFIX}/lib/clang/${CLANG_MAJOR}/lib/linux"
+while IFS= read -r rt_lib; do
+  [ -f "${rt_lib}" ] || continue
+  base="$(basename "${rt_lib}")"
+  if [ ! -e "${RT_LINUX_DIR}/${base}" ]; then
+    sudo mkdir -p "${RT_LINUX_DIR}"
+    sudo ln -sfn "${rt_lib}" "${RT_LINUX_DIR}/${base}"
+    echo "  Linked compiler-rt -> ${RT_LINUX_DIR}/${base}"
+  fi
+done < <(find "${MANDK_ROOT}" -name 'libclang_rt.*-android.a' -type f 2>/dev/null || true)
+
+# Point Chromium's //third_party/jdk/current to system FOSS OpenJDK.
+if command -v javac >/dev/null 2>&1; then
+  JAVAC_REAL="$(readlink -f "$(command -v javac)")"
+  JDK_HOME="$(cd "$(dirname "${JAVAC_REAL}")/.." && pwd)"
+  mkdir -p "${SRC_DIR}/third_party/jdk"
+  ln -sfn "${JDK_HOME}" "${SRC_DIR}/third_party/jdk/current"
+  echo "  Linked FOSS OpenJDK -> ${JDK_HOME}"
+fi
+
+# Point Chromium's aapt2 path to distro FOSS aapt2 if installed.
+if command -v aapt2 >/dev/null 2>&1; then
+  mkdir -p "${SRC_DIR}/third_party/android_build_tools/aapt2/cipd"
+  ln -sfn "$(command -v aapt2)" "${SRC_DIR}/third_party/android_build_tools/aapt2/cipd/aapt2"
+  echo "  Linked system aapt2 -> $(command -v aapt2)"
+fi
+
+# Ensure build/config/gclient_args.gni declares checkout_android = true.
+GCLIENT_ARGS="${SRC_DIR}/build/config/gclient_args.gni"
+mkdir -p "$(dirname "${GCLIENT_ARGS}")"
+if [ -f "${GCLIENT_ARGS}" ]; then
+  python3 - "${GCLIENT_ARGS}" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+if re.search(r"^\s*checkout_android\s*=", txt, re.M):
+    txt = re.sub(r"^\s*checkout_android\s*=.*$", "checkout_android = true", txt, flags=re.M)
+else:
+    txt += "\ncheckout_android = true\n"
+open(p, "w", encoding="utf-8").write(txt)
+PY
+else
+  printf 'checkout_android = true\n' > "${GCLIENT_ARGS}"
+fi
+echo "  Set checkout_android = true in ${GCLIENT_ARGS}"
