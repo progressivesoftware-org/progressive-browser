@@ -117,8 +117,8 @@ for attempt in range(5):
     try:
         src = base64.b64decode(urllib.request.urlopen(url, timeout=25).read()).decode("utf-8")
         break
-    except urllib.error.HTTPError as e:
-        if e.code in (429, 500, 502, 503, 504) and attempt < 4:
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+        if attempt < 4:
             time.sleep(2 ** (attempt + 1))
             continue
         raise
