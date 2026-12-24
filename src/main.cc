@@ -44,6 +44,8 @@ namespace {
       opts.density = pb::ui_density::normal;
     } else if (arg == "--software") {
       opts.force_software = true;
+    } else if (arg == "--gpu") {
+      opts.force_gpu = true;
     } else if (arg == "--ephemeral") {
       opts.ephemeral = true;
     } else if (arg.starts_with("--profile=")) {
@@ -103,7 +105,8 @@ namespace {
 int pb_main(int argc, char **argv) {
   pb::app::launch_options opts = parse_args(argc, argv);
   const bool use_software =
-      opts.force_software || !pb::platform::gpu_can_be_had();
+      opts.force_software ||
+      (!opts.force_gpu && !pb::platform::gpu_can_be_had());
   opts.force_software = use_software;
   const skiff::platform::events::kinds kinds;
   static std::optional<pb::app::program> held;

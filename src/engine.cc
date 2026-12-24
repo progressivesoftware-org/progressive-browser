@@ -28,6 +28,9 @@ struct tab_snapshot {
   int find_count = 0;
   int find_active = 0;
   int cursor_type = 0;
+  int blocked_trackers = 0;
+  int blocked_popups = 0;
+  int https_upgrades = 0;
   std::uint64_t favicon_rev = 0;
   int favicon_w = 0;
   int favicon_h = 0;
@@ -56,6 +59,20 @@ struct download_snapshot {
   std::string filename;
   std::string full_path;
   std::string url;
+};
+
+struct engine_policy {
+  int tracking_protection = 1;
+  bool https_only = false;
+  bool send_dnt = true;
+  bool send_gpc = true;
+  int trim_referer = 1;
+  bool block_third_party_cookies = true;
+  bool block_hyperlink_auditing = true;
+  bool javascript_enabled = true;
+  bool webrtc_disable_non_proxied_udp = true;
+  bool block_popups = true;
+  std::string downloads_dir = "~/Downloads";
 };
 
 class live_backend {
@@ -92,6 +109,31 @@ public:
   [[nodiscard]] std::string_view backend_name() const noexcept {
     const char *name = pb_engine_backend_name();
     return name ? std::string_view(name) : std::string_view("stub");
+  }
+
+  void apply_policy(const engine_policy &pol) {
+    pb_engine_policy raw{};
+    raw.tracking_protection = pol.tracking_protection;
+    raw.https_only = pol.https_only ? 1 : 0;
+    raw.send_dnt = pol.send_dnt ? 1 : 0;
+    raw.send_gpc = pol.send_gpc ? 1 : 0;
+    raw.trim_referer = pol.trim_referer;
+    raw.block_third_party_cookies = pol.block_third_party_cookies ? 1 : 0;
+    raw.block_hyperlink_auditing = pol.block_hyperlink_auditing ? 1 : 0;
+    raw.javascript_enabled = pol.javascript_enabled ? 1 : 0;
+    raw.webrtc_disable_non_proxied_udp =
+        pol.webrtc_disable_non_proxied_udp ? 1 : 0;
+    raw.block_popups = pol.block_popups ? 1 : 0;
+    const std::size_t n =
+        std::min(pol.downloads_dir.size(), sizeof(raw.downloads_dir) - 1);
+    std::memcpy(raw.downloads_dir, pol.downloads_dir.data(), n);
+    raw.downloads_dir[n] = '\0';
+    pb_engine_apply_policy(&raw);
+  }
+
+  void clear_cookies(std::string_view container = "all") {
+    const std::string c(container);
+    pb_engine_clear_cookies(c.empty() ? nullptr : c.c_str());
   }
 
   [[nodiscard]] std::vector<download_snapshot> poll_downloads() const {
@@ -280,6 +322,9 @@ public:
     out.find_count = raw.find_count;
     out.find_active = raw.find_active;
     out.cursor_type = raw.cursor_type;
+    out.blocked_trackers = raw.blocked_trackers;
+    out.blocked_popups = raw.blocked_popups;
+    out.https_upgrades = raw.https_upgrades;
     out.favicon_rev = raw.favicon_rev;
     out.favicon_w = raw.favicon_w;
     out.favicon_h = raw.favicon_h;

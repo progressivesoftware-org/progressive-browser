@@ -25,6 +25,9 @@ typedef struct pb_engine_tab_state {
   int find_count;
   int find_active;
   int cursor_type;
+  int blocked_trackers;
+  int blocked_popups;
+  int https_upgrades;
   uint64_t favicon_rev;
   int favicon_w;
   int favicon_h;
@@ -55,6 +58,20 @@ typedef struct pb_engine_download_info {
   char url[2048];
 } pb_engine_download_info;
 
+typedef struct pb_engine_policy {
+  int tracking_protection; // 0=off, 1=standard, 2=strict
+  int https_only;
+  int send_dnt;
+  int send_gpc;
+  int trim_referer; // 0=default, 1=strict cross-origin, 2=strip all
+  int block_third_party_cookies;
+  int block_hyperlink_auditing;
+  int javascript_enabled;
+  int webrtc_disable_non_proxied_udp;
+  int block_popups;
+  char downloads_dir[1024];
+} pb_engine_policy;
+
 // Must be called at the very start of main() before SDL3/Skia initialization.
 // Returns >= 0 if this invocation was a Chromium helper subprocess that has
 // finished executing, or -1 to continue launching the browser process.
@@ -84,6 +101,13 @@ const char *pb_engine_backend_name(void);
 
 // Copies up to max_count recent downloads into out_items; returns count copied.
 int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count);
+
+// Applies live privacy, content, and download settings to Chromium/CEF.
+void pb_engine_apply_policy(const pb_engine_policy *policy);
+
+// Deletes cookies in the named container ("personal", "work", "banking",
+// "shopping"), or across the global + all container contexts when NULL/"all".
+void pb_engine_clear_cookies(const char *container_key);
 
 // Tab lifecycle and navigation.
 // container_key ("", "none", "personal", "work", "banking", "shopping") selects

@@ -30,6 +30,7 @@ struct launch_options {
   int width = 1280;
   int height = 800;
   bool force_software = false;
+  bool force_gpu = false;
   bool ephemeral = false;
   std::string profile_dir;
   bool open_menu = false;
@@ -141,11 +142,14 @@ struct program {
             : std::string{};
     engine.start(opts.argc, opts.argv, opts.force_software, engine_profile);
     state.engine_persistent = engine.is_persistent();
+    sync_engine_policy();
 
     if (const tab *active = state.current_tab();
         active && !is_internal_page(active->url)) {
       engine.ensure_tab(active->id, active->url, opts.width,
                         std::max(200, opts.height - 113), active->container);
+      if (active->zoom_percent != 100)
+        engine.set_zoom(active->id, active->zoom_percent);
     }
 
     // Persist initial/overridden profile promptly so crashes or SIGTERM still
@@ -179,7 +183,27 @@ struct program {
     }
   }
 
+  void sync_engine_policy() {
+    engine::engine_policy pol{
+        .tracking_protection = state.prefs.tracking_protection,
+        .https_only = state.prefs.https_only,
+        .send_dnt = state.prefs.send_dnt,
+        .send_gpc = state.prefs.send_gpc,
+        .trim_referer = state.prefs.trim_referer,
+        .block_third_party_cookies = state.prefs.block_third_party_cookies,
+        .block_hyperlink_auditing = state.prefs.block_hyperlink_auditing,
+        .javascript_enabled = state.prefs.javascript_enabled,
+        .webrtc_disable_non_proxied_udp =
+            state.prefs.webrtc_disable_non_proxied_udp,
+        .block_popups = state.prefs.block_popups,
+        .downloads_dir = state.prefs.downloads_dir,
+    };
+    engine.apply_policy(pol);
+  }
+
   void closing() {
+    if (state.prefs.clear_history_on_close)
+      state.history_log.clear();
     flush_profile();
     engine.shutdown();
   }
@@ -248,10 +272,15 @@ struct program {
          (target.find('.') != std::string::npos ||
           target.starts_with("localhost")));
     if (!looks_like_url) {
-      target = "https://duckduckgo.com/?q=" + target;
+      target = build_search_url(state.prefs.search_engine, target);
     } else if (target.find("://") == std::string::npos &&
                !target.starts_with("about:") && !target.starts_with("data:")) {
       target = "https://" + target;
+    } else if (state.prefs.https_only && target.starts_with("http://") &&
+               !target.starts_with("http://localhost") &&
+               !target.starts_with("http://127.") &&
+               !target.starts_with("http://[::1]")) {
+      target = "https://" + target.substr(7);
     }
 
     if (tab *active = state.current_tab()) {
@@ -297,28 +326,40 @@ struct program {
             },
             [&](const new_tab &r) {
               const tab_id id{state.next_tab_id++};
-              const std::string target = r.url.empty() ? "about:newtab" : r.url;
+              const std::string target =
+                  r.url.empty()
+                      ? (state.prefs.newtab_use_home ? "about:newtab"
+                                                     : "about:blank")
+                      : r.url;
               state.tabs.push_back(tab{.id = id,
                                        .title = is_internal_page(target)
                                                     ? std::string(
                                                           internal_page_title(
                                                               target))
-                                                    : target,
+                                                    : (target == "about:blank"
+                                                           ? "New Tab"
+                                                           : target),
                                        .url = target,
                                        .history = {target},
                                        .history_index = 0,
                                        .secure = target.starts_with("https://") ||
                                                  target.starts_with("about:"),
+                                       .zoom_percent =
+                                           state.prefs.default_zoom_percent,
                                        .container = r.container});
-              state.active_tab = id;
-              state.status_text =
-                  is_internal_page(target) ? std::string{} : target;
+              if (state.prefs.switch_to_new_tabs || r.url.empty()) {
+                state.active_tab = id;
+                state.status_text =
+                    is_internal_page(target) ? std::string{} : target;
+              }
               dismiss_overlays();
               if (!is_internal_page(target)) {
                 engine.ensure_tab(
                     id, target, static_cast<int>(initial_width),
                     std::max(200, static_cast<int>(initial_height) - 113),
                     r.container);
+                if (state.prefs.default_zoom_percent != 100)
+                  engine.set_zoom(id, state.prefs.default_zoom_percent);
               }
               mark_dirty();
             },
@@ -499,6 +540,12 @@ struct program {
                 }
               }
             },
+            [&](const go_home &) {
+              const std::string target = state.prefs.homepage_url.empty()
+                                             ? "about:newtab"
+                                             : state.prefs.homepage_url;
+              navigate_active(target);
+            },
             [&](const reload_tab &) {
               state.context_menu = {};
               if (const tab *active = state.current_tab();
@@ -512,7 +559,8 @@ struct program {
             [&](const navigate &r) { navigate_active(r.input); },
             [&](const search_submit &r) {
               if (!r.query.empty())
-                navigate_active("https://duckduckgo.com/?q=" + r.query);
+                navigate_active(
+                    build_search_url(state.prefs.search_engine, r.query));
             },
             [&](const toggle_bookmark &) {
               state.context_menu = {};
@@ -717,6 +765,10 @@ struct program {
               state.density = r.density;
               mark_dirty();
             },
+            [&](const set_scheme &r) {
+              state.scheme = r.scheme;
+              mark_dirty();
+            },
             [&](const toggle_scheme &) {
               state.scheme = state.scheme == color_scheme::dark
                                  ? color_scheme::light
@@ -752,8 +804,116 @@ struct program {
               state.prefs.restore_session = !state.prefs.restore_session;
               mark_dirty();
             },
+            [&](const set_default_zoom &r) {
+              state.prefs.default_zoom_percent =
+                  r.delta == 0
+                      ? 100
+                      : std::clamp(state.prefs.default_zoom_percent + r.delta,
+                                   50, 200);
+              if (tab *active = state.current_tab()) {
+                active->zoom_percent = state.prefs.default_zoom_percent;
+                if (!is_internal_page(active->url))
+                  engine.set_zoom(active->id, active->zoom_percent);
+              }
+              mark_dirty();
+            },
+            [&](const toggle_pref_open_links_in_tabs &) {
+              state.prefs.open_links_in_tabs = !state.prefs.open_links_in_tabs;
+              mark_dirty();
+            },
+            [&](const toggle_pref_switch_to_new_tabs &) {
+              state.prefs.switch_to_new_tabs = !state.prefs.switch_to_new_tabs;
+              mark_dirty();
+            },
+            [&](const set_downloads_dir &r) {
+              if (!r.dir.empty()) {
+                state.prefs.downloads_dir = r.dir;
+                sync_engine_policy();
+                mark_dirty();
+              }
+            },
+            [&](const set_homepage_url &r) {
+              if (!r.url.empty()) {
+                state.prefs.homepage_url = r.url;
+                mark_dirty();
+              }
+            },
+            [&](const toggle_pref_newtab_use_home &) {
+              state.prefs.newtab_use_home = !state.prefs.newtab_use_home;
+              mark_dirty();
+            },
+            [&](const toggle_pref_home_show_search &) {
+              state.prefs.home_show_search = !state.prefs.home_show_search;
+              mark_dirty();
+            },
+            [&](const toggle_pref_home_show_shortcuts &) {
+              state.prefs.home_show_shortcuts = !state.prefs.home_show_shortcuts;
+              mark_dirty();
+            },
+            [&](const toggle_pref_home_show_recent &) {
+              state.prefs.home_show_recent = !state.prefs.home_show_recent;
+              mark_dirty();
+            },
+            [&](const set_search_engine &r) {
+              if (!r.engine.empty()) {
+                state.prefs.search_engine = r.engine;
+                mark_dirty();
+              }
+            },
+            [&](const toggle_pref_separate_search_bar &) {
+              state.prefs.separate_search_bar = !state.prefs.separate_search_bar;
+              mark_dirty();
+            },
+            [&](const toggle_pref_suggest_open_tabs &) {
+              state.prefs.suggest_open_tabs = !state.prefs.suggest_open_tabs;
+              mark_dirty();
+            },
+            [&](const toggle_pref_suggest_bookmarks &) {
+              state.prefs.suggest_bookmarks = !state.prefs.suggest_bookmarks;
+              mark_dirty();
+            },
+            [&](const toggle_pref_suggest_history &) {
+              state.prefs.suggest_history = !state.prefs.suggest_history;
+              mark_dirty();
+            },
+            [&](const set_tracking_protection &r) {
+              state.prefs.tracking_protection = std::clamp(r.level, 0, 2);
+              if (state.prefs.tracking_protection == 2) {
+                state.prefs.block_third_party_cookies = true;
+                state.prefs.block_hyperlink_auditing = true;
+                state.prefs.send_gpc = true;
+                state.prefs.trim_referer = std::max(state.prefs.trim_referer, 1);
+              }
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_https_only &) {
+              state.prefs.https_only = !state.prefs.https_only;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_send_dnt &) {
+              state.prefs.send_dnt = !state.prefs.send_dnt;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_send_gpc &) {
+              state.prefs.send_gpc = !state.prefs.send_gpc;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const set_referer_policy &r) {
+              state.prefs.trim_referer = std::clamp(r.level, 0, 2);
+              sync_engine_policy();
+              mark_dirty();
+            },
             [&](const toggle_pref_save_history &) {
               state.prefs.save_history = !state.prefs.save_history;
+              mark_dirty();
+            },
+            [&](const toggle_pref_clear_history_on_close &) {
+              state.prefs.clear_history_on_close =
+                  !state.prefs.clear_history_on_close;
               mark_dirty();
             },
             [&](const toggle_pref_ephemeral_cache &) {
@@ -764,16 +924,49 @@ struct program {
             [&](const toggle_pref_block_pings &) {
               state.prefs.block_hyperlink_auditing =
                   !state.prefs.block_hyperlink_auditing;
+              sync_engine_policy();
               mark_dirty();
             },
             [&](const toggle_pref_block_3p_cookies &) {
               state.prefs.block_third_party_cookies =
                   !state.prefs.block_third_party_cookies;
+              sync_engine_policy();
               mark_dirty();
             },
+            [&](const toggle_pref_block_popups &) {
+              state.prefs.block_popups = !state.prefs.block_popups;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_javascript &) {
+              state.prefs.javascript_enabled = !state.prefs.javascript_enabled;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_webrtc_leak &) {
+              state.prefs.webrtc_disable_non_proxied_udp =
+                  !state.prefs.webrtc_disable_non_proxied_udp;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const set_config_filter &r) { state.config_filter = r.query; },
             [&](const save_profile_now &) { flush_profile(); },
             [&](const clear_history &) {
               state.history_log.clear();
+              state.privacy_feedback = "Browsing history cleared";
+              flush_profile();
+            },
+            [&](const clear_cookies &r) {
+              engine.clear_cookies(r.container);
+              state.privacy_feedback =
+                  r.container == "all"
+                      ? "All cookies cleared across Chromium contexts"
+                      : ("Cookies cleared for container: " + r.container);
+            },
+            [&](const clear_all_site_data &) {
+              state.history_log.clear();
+              engine.clear_cookies("all");
+              state.privacy_feedback = "History & cookies cleared";
               flush_profile();
             },
             [&](const window_minimize &) { pb_window_minimize(); },
@@ -813,10 +1006,17 @@ struct program {
       one.loading = snap->loading;
       one.engine_can_go_back = snap->can_go_back;
       one.engine_can_go_forward = snap->can_go_forward;
+      one.blocked_trackers = snap->blocked_trackers;
+      one.blocked_popups = snap->blocked_popups;
+      one.https_upgrades = snap->https_upgrades;
       if (snap->popup_rev != 0 && snap->popup_rev != one.last_popup_rev) {
         one.last_popup_rev = snap->popup_rev;
-        if (!snap->popup_url.empty())
-          pending_popups.emplace_back(snap->popup_url, one.container);
+        if (!snap->popup_url.empty()) {
+          if (state.prefs.open_links_in_tabs)
+            pending_popups.emplace_back(snap->popup_url, one.container);
+          else
+            navigate_active(snap->popup_url);
+        }
       }
       if (one.id == state.active_tab) {
         state.status_text = snap->status;

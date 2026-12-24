@@ -17,9 +17,11 @@
 
 #include "include/capi/cef_app_capi.h"
 #include "include/capi/cef_browser_capi.h"
+#include "include/capi/cef_callback_capi.h"
 #include "include/capi/cef_client_capi.h"
 #include "include/capi/cef_command_line_capi.h"
 #include "include/capi/cef_context_menu_handler_capi.h"
+#include "include/capi/cef_cookie_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
 #include "include/capi/cef_download_handler_capi.h"
 #include "include/capi/cef_download_item_capi.h"
@@ -28,8 +30,12 @@
 #include "include/capi/cef_image_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_preference_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_request_capi.h"
 #include "include/capi/cef_request_context_capi.h"
+#include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_resource_request_handler_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/cef_api_hash.h"
 #include "include/cef_version.h"
@@ -49,6 +55,106 @@ static cef_request_context_t *g_container_ctx[PB_MAX_CONTAINERS] = {NULL};
 static pthread_mutex_t g_downloads_mu = PTHREAD_MUTEX_INITIALIZER;
 static pb_engine_download_info g_downloads[PB_MAX_DOWNLOADS];
 static int g_download_count = 0;
+
+static pthread_mutex_t g_policy_mu = PTHREAD_MUTEX_INITIALIZER;
+static pb_engine_policy g_policy = {
+    .tracking_protection = 1,
+    .https_only = 0,
+    .send_dnt = 1,
+    .send_gpc = 1,
+    .trim_referer = 1,
+    .block_third_party_cookies = 1,
+    .block_hyperlink_auditing = 1,
+    .javascript_enabled = 1,
+    .webrtc_disable_non_proxied_udp = 1,
+    .block_popups = 1,
+    .downloads_dir = "~/Downloads",
+};
+
+static pb_engine_policy snapshot_policy(void) {
+  pb_engine_policy copy;
+  pthread_mutex_lock(&g_policy_mu);
+  copy = g_policy;
+  pthread_mutex_unlock(&g_policy_mu);
+  return copy;
+}
+
+static int extract_url_host(const char *url, char *out, size_t out_size) {
+  if (!url || !out || out_size == 0)
+    return 0;
+  out[0] = '\0';
+  const char *sep = strstr(url, "://");
+  const char *start = sep ? (sep + 3) : url;
+  size_t len = 0;
+  while (start[len] != '\0' && start[len] != '/' && start[len] != '?' &&
+         start[len] != '#' && start[len] != ':') {
+    char c = start[len];
+    if (c >= 'A' && c <= 'Z')
+      c = (char)(c - 'A' + 'a');
+    if (len + 1 < out_size)
+      out[len] = c;
+    ++len;
+  }
+  out[len < out_size ? len : (out_size - 1)] = '\0';
+  return out[0] != '\0';
+}
+
+static int host_matches_suffix(const char *host, const char *suffix) {
+  size_t hlen = strlen(host);
+  size_t slen = strlen(suffix);
+  if (hlen < slen)
+    return 0;
+  if (strcmp(host + (hlen - slen), suffix) != 0)
+    return 0;
+  return hlen == slen || host[hlen - slen - 1] == '.';
+}
+
+static int is_tracker_url(const char *url, int level) {
+  if (level <= 0 || !url)
+    return 0;
+  char host[256] = "";
+  if (!extract_url_host(url, host, sizeof(host)))
+    return 0;
+  static const char *const kStandardTrackers[] = {
+      "google-analytics.com",   "googletagmanager.com",
+      "doubleclick.net",        "googlesyndication.com",
+      "googleadservices.com",   "adservice.google.com",
+      "scorecardresearch.com",  "hotjar.com",
+      "mixpanel.com",           "segment.io",
+      "segment.com",            "amplitude.com",
+      "clarity.ms",             "mc.yandex.ru",
+      "fullstory.com",          "quantserve.com",
+      "outbrain.com",           "taboola.com",
+      "criteo.com",             "adnxs.com",
+      "sentry.io",              "newrelic.com",
+      "bam.nr-data.net",        "datadoghq.com",
+      "browser-intake-datadoghq.com",
+  };
+  for (size_t i = 0; i < sizeof(kStandardTrackers) / sizeof(kStandardTrackers[0]);
+       ++i) {
+    if (host_matches_suffix(host, kStandardTrackers[i]))
+      return 1;
+  }
+  if (level >= 2) {
+    static const char *const kStrictTrackers[] = {
+        "facebook.net",           "connect.facebook.net",
+        "pixel.facebook.com",     "analytics.tiktok.com",
+        "bat.bing.com",           "ads.twitter.com",
+        "analytics.twitter.com",  "t.co",
+        "snap.licdn.com",         "px.ads.linkedin.com",
+        "ads-twitter.com",        "amazon-adsystem.com",
+        "branch.io",              "appsflyer.com",
+        "hubspot.com",            "hs-analytics.net",
+        "intercom.io",            "plausible.io",
+    };
+    for (size_t i = 0; i < sizeof(kStrictTrackers) / sizeof(kStrictTrackers[0]);
+         ++i) {
+      if (host_matches_suffix(host, kStrictTrackers[i]))
+        return 1;
+    }
+  }
+  return 0;
+}
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -136,6 +242,8 @@ static void CEF_CALLBACK app_on_before_command_line(
   append_switch(command_line, "no-first-run");
   append_switch(command_line, "no-pings");
   append_switch(command_line, "disable-dev-shm-usage");
+  if (getenv("WAYLAND_DISPLAY") != NULL)
+    append_switch(command_line, "disable-vulkan");
   if (g_software_mode) {
     append_switch(command_line, "disable-gpu");
     append_switch(command_line, "disable-gpu-compositing");
@@ -197,6 +305,16 @@ typedef struct pb_download_wrap {
   pb_engine_tab *owner;
 } pb_download_wrap;
 
+typedef struct pb_req_wrap {
+  cef_request_handler_t base;
+  pb_engine_tab *owner;
+} pb_req_wrap;
+
+typedef struct pb_resreq_wrap {
+  cef_resource_request_handler_t base;
+  pb_engine_tab *owner;
+} pb_resreq_wrap;
+
 struct pb_engine_tab {
   atomic_int ref_count;
   pthread_mutex_t mu;
@@ -209,6 +327,8 @@ struct pb_engine_tab {
   pb_find_wrap find_handler;
   pb_ctxmenu_wrap ctxmenu;
   pb_download_wrap download_handler;
+  pb_req_wrap req_handler;
+  pb_resreq_wrap resreq_handler;
 
   cef_browser_t *browser;
   int view_w;
@@ -268,6 +388,8 @@ DEFINE_WRAP_REFS(lifespan, pb_lifespan_wrap)
 DEFINE_WRAP_REFS(findh, pb_find_wrap)
 DEFINE_WRAP_REFS(ctxmenu, pb_ctxmenu_wrap)
 DEFINE_WRAP_REFS(downloadh, pb_download_wrap)
+DEFINE_WRAP_REFS(reqh, pb_req_wrap)
+DEFINE_WRAP_REFS(resreq, pb_resreq_wrap)
 
 // ---- favicon download callback ---------------------------------------------
 
@@ -453,8 +575,19 @@ static void CEF_CALLBACK display_on_address_change(cef_display_handler_t *self,
   pb_engine_tab *tab = ((pb_display_wrap *)self)->owner;
   int main_frame = frame ? frame->is_main(frame) : 0;
   if (main_frame) {
+    char next_url[2048] = "";
+    char old_host[256] = "";
+    char new_host[256] = "";
+    copy_cef_string_to_buf(url, next_url, sizeof(next_url));
     pthread_mutex_lock(&tab->mu);
-    copy_cef_string_to_buf(url, tab->state.url, sizeof(tab->state.url));
+    extract_url_host(tab->state.url, old_host, sizeof(old_host));
+    extract_url_host(next_url, new_host, sizeof(new_host));
+    if (strcmp(old_host, new_host) != 0) {
+      tab->state.blocked_trackers = 0;
+      tab->state.blocked_popups = 0;
+      tab->state.https_upgrades = 0;
+    }
+    snprintf(tab->state.url, sizeof(tab->state.url), "%s", next_url);
     pthread_mutex_unlock(&tab->mu);
   }
   if (frame)
@@ -611,7 +744,12 @@ static int CEF_CALLBACK lifespan_on_before_popup(
   (void)settings;
   (void)extra_info;
   (void)no_javascript_access;
-  if (target_url && target_url->str && target_url->length > 0) {
+  pb_engine_policy pol = snapshot_policy();
+  if (pol.block_popups && !user_gesture) {
+    pthread_mutex_lock(&tab->mu);
+    tab->state.blocked_popups++;
+    pthread_mutex_unlock(&tab->mu);
+  } else if (target_url && target_url->str && target_url->length > 0) {
     pthread_mutex_lock(&tab->mu);
     copy_cef_string_to_buf(target_url, tab->state.popup_url,
                            sizeof(tab->state.popup_url));
@@ -742,13 +880,20 @@ static int CEF_CALLBACK download_on_before_download(
     if (*p == '/' || *p == '\\')
       *p = '_';
   }
+  pb_engine_policy pol = snapshot_policy();
   const char *home = getenv("HOME");
-  char dl_dir[PATH_MAX] = "/tmp";
-  if (home && home[0] != '\0') {
+  char dl_dir[PATH_MAX + 64] = "/tmp";
+  if (pol.downloads_dir[0] == '~' &&
+      (pol.downloads_dir[1] == '/' || pol.downloads_dir[1] == '\0') &&
+      home && home[0] != '\0') {
+    snprintf(dl_dir, sizeof(dl_dir), "%s%s", home, pol.downloads_dir + 1);
+  } else if (pol.downloads_dir[0] != '\0') {
+    snprintf(dl_dir, sizeof(dl_dir), "%s", pol.downloads_dir);
+  } else if (home && home[0] != '\0') {
     snprintf(dl_dir, sizeof(dl_dir), "%s/Downloads", home);
-    mkdir(dl_dir, 0755);
   }
-  char full_path[PATH_MAX + 300] = "";
+  mkdir(dl_dir, 0755);
+  char full_path[PATH_MAX + 384] = "";
   snprintf(full_path, sizeof(full_path), "%s/%s", dl_dir, name_buf);
 
   if (callback) {
@@ -831,6 +976,114 @@ static void CEF_CALLBACK download_on_download_updated(
     browser->base.release(&browser->base);
 }
 
+// ---- cef_request_handler_t & cef_resource_request_handler_t ----------------
+
+static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
+    cef_resource_request_handler_t *self, cef_browser_t *browser,
+    cef_frame_t *frame, cef_request_t *request, cef_callback_t *callback) {
+  pb_engine_tab *tab = ((pb_resreq_wrap *)self)->owner;
+  cef_return_value_t rv = RV_CONTINUE;
+  if (request) {
+    pb_engine_policy pol = snapshot_policy();
+    cef_resource_type_t rtype = request->get_resource_type(request);
+    cef_string_userfree_t u = request->get_url(request);
+    char url_buf[2048] = "";
+    copy_cef_string_to_buf(u, url_buf, sizeof(url_buf));
+    if (u)
+      cef_string_userfree_free(u);
+
+    if (pol.block_hyperlink_auditing && rtype == RT_PING) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pol.tracking_protection > 0 && rtype != RT_MAIN_FRAME &&
+               is_tracker_url(url_buf, pol.tracking_protection)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else {
+      // HTTPS-Only Mode upgrade for top-level non-local HTTP navigations.
+      if (pol.https_only && rtype == RT_MAIN_FRAME &&
+          strncmp(url_buf, "http://", 7) == 0 &&
+          strncmp(url_buf + 7, "localhost", 9) != 0 &&
+          strncmp(url_buf + 7, "127.", 4) != 0 &&
+          strncmp(url_buf + 7, "[::1]", 5) != 0) {
+        char upgraded[2064] = "";
+        snprintf(upgraded, sizeof(upgraded), "https://%s", url_buf + 7);
+        cef_string_t up_s = {0};
+        set_cef_string(&up_s, upgraded);
+        request->set_url(request, &up_s);
+        cef_string_clear(&up_s);
+        pthread_mutex_lock(&tab->mu);
+        tab->state.https_upgrades++;
+        pthread_mutex_unlock(&tab->mu);
+      }
+
+      if (pol.send_dnt) {
+        cef_string_t k = {0}, v = {0};
+        set_cef_string(&k, "DNT");
+        set_cef_string(&v, "1");
+        request->set_header_by_name(request, &k, &v, 1);
+        cef_string_clear(&k);
+        cef_string_clear(&v);
+      }
+      if (pol.send_gpc) {
+        cef_string_t k = {0}, v = {0};
+        set_cef_string(&k, "Sec-GPC");
+        set_cef_string(&v, "1");
+        request->set_header_by_name(request, &k, &v, 1);
+        cef_string_clear(&k);
+        cef_string_clear(&v);
+      }
+      if (pol.trim_referer >= 2) {
+        request->set_referrer(request, NULL, REFERRER_POLICY_NO_REFERRER);
+      } else if (pol.trim_referer == 1) {
+        cef_string_userfree_t ref = request->get_referrer_url(request);
+        if (ref && ref->length > 0) {
+          request->set_referrer(
+              request, ref,
+              REFERRER_POLICY_ORIGIN_ONLY_ON_TRANSITION_CROSS_ORIGIN);
+        }
+        if (ref)
+          cef_string_userfree_free(ref);
+      }
+    }
+  }
+  if (callback)
+    callback->base.release(&callback->base);
+  if (request)
+    request->base.release(&request->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return rv;
+}
+
+static cef_resource_request_handler_t *CEF_CALLBACK
+reqh_get_resource_request_handler(cef_request_handler_t *self,
+                                  cef_browser_t *browser, cef_frame_t *frame,
+                                  cef_request_t *request, int is_navigation,
+                                  int is_download,
+                                  const cef_string_t *request_initiator,
+                                  int *disable_default_handling) {
+  pb_engine_tab *tab = ((pb_req_wrap *)self)->owner;
+  (void)is_navigation;
+  (void)is_download;
+  (void)request_initiator;
+  (void)disable_default_handling;
+  if (request)
+    request->base.release(&request->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  tab_add_ref(tab);
+  return &tab->resreq_handler.base;
+}
+
 // ---- cef_client_t getters --------------------------------------------------
 
 static cef_render_handler_t *CEF_CALLBACK
@@ -880,6 +1133,13 @@ client_get_download_handler(cef_client_t *self) {
   pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
   tab_add_ref(tab);
   return &tab->download_handler.base;
+}
+
+static cef_request_handler_t *CEF_CALLBACK
+client_get_request_handler(cef_client_t *self) {
+  pb_engine_tab *tab = ((pb_client_wrap *)self)->owner;
+  tab_add_ref(tab);
+  return &tab->req_handler.base;
 }
 
 // ---- public C API ----------------------------------------------------------
@@ -989,6 +1249,151 @@ int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count) 
   return n;
 }
 
+static void set_pref_bool(cef_preference_manager_t *pm, const char *key,
+                          int val) {
+  if (!pm)
+    return;
+  cef_value_t *v = cef_value_create();
+  if (!v)
+    return;
+  v->set_bool(v, val ? 1 : 0);
+  cef_string_t k = {0}, err = {0};
+  set_cef_string(&k, key);
+  pm->set_preference(pm, &k, v, &err);
+  cef_string_clear(&k);
+  cef_string_clear(&err);
+}
+
+static void set_pref_int(cef_preference_manager_t *pm, const char *key,
+                         int val) {
+  if (!pm)
+    return;
+  cef_value_t *v = cef_value_create();
+  if (!v)
+    return;
+  v->set_int(v, val);
+  cef_string_t k = {0}, err = {0};
+  set_cef_string(&k, key);
+  pm->set_preference(pm, &k, v, &err);
+  cef_string_clear(&k);
+  cef_string_clear(&err);
+}
+
+static void set_pref_str(cef_preference_manager_t *pm, const char *key,
+                         const char *val) {
+  if (!pm)
+    return;
+  cef_value_t *v = cef_value_create();
+  if (!v)
+    return;
+  cef_string_t sv = {0};
+  set_cef_string(&sv, val);
+  v->set_string(v, &sv);
+  cef_string_clear(&sv);
+  cef_string_t k = {0}, err = {0};
+  set_cef_string(&k, key);
+  pm->set_preference(pm, &k, v, &err);
+  cef_string_clear(&k);
+  cef_string_clear(&err);
+}
+
+static void apply_prefs_to_context(cef_request_context_t *ctx,
+                                   const pb_engine_policy *pol) {
+  if (!ctx || !pol)
+    return;
+  cef_preference_manager_t *pm = &ctx->base;
+  set_pref_bool(pm, "enable_do_not_track", pol->send_dnt);
+  set_pref_bool(pm, "enable_referrers", pol->trim_referer < 2);
+  set_pref_int(pm, "profile.cookie_controls_mode",
+               pol->block_third_party_cookies ? 1 : 0);
+  set_pref_bool(pm, "profile.block_third_party_cookies",
+                pol->block_third_party_cookies);
+  set_pref_int(pm, "profile.default_content_setting_values.javascript",
+               pol->javascript_enabled ? 1 : 2);
+  set_pref_str(pm, "webrtc.ip_handling_policy",
+               pol->webrtc_disable_non_proxied_udp ? "disable_non_proxied_udp"
+                                                   : "default");
+}
+
+void pb_engine_apply_policy(const pb_engine_policy *policy) {
+  if (!policy)
+    return;
+  pthread_mutex_lock(&g_policy_mu);
+  g_policy = *policy;
+  pthread_mutex_unlock(&g_policy_mu);
+  if (!g_initialized)
+    return;
+  cef_request_context_t *global_ctx = cef_request_context_get_global_context();
+  if (global_ctx) {
+    apply_prefs_to_context(global_ctx, policy);
+    global_ctx->base.base.release(&global_ctx->base.base);
+  }
+  for (int i = 0; i < PB_MAX_CONTAINERS; ++i) {
+    if (g_container_ctx[i])
+      apply_prefs_to_context(g_container_ctx[i], policy);
+  }
+}
+
+static void clear_context_cookies(cef_request_context_t *ctx) {
+  if (!ctx)
+    return;
+  cef_cookie_manager_t *cm = ctx->get_cookie_manager(ctx, NULL);
+  if (cm) {
+    cm->delete_cookies(cm, NULL, NULL, NULL);
+    cm->base.release(&cm->base);
+  }
+}
+
+static cef_request_context_t *acquire_container_context(
+    const char *container_key);
+
+static void clear_container_by_index(int idx) {
+  if (idx < 0 || idx >= PB_MAX_CONTAINERS)
+    return;
+  if (g_container_ctx[idx]) {
+    clear_context_cookies(g_container_ctx[idx]);
+    return;
+  }
+  // If persistent container storage already exists on disk from a prior
+  // session, instantiate its context on demand so cookies are genuinely wiped.
+  if (g_persistent_profile && g_engine_root_dir[0] != '\0') {
+    char one_dir[PATH_MAX + 64] = "";
+    snprintf(one_dir, sizeof(one_dir), "%s/container-%s", g_engine_root_dir,
+             g_container_names[idx]);
+    struct stat st;
+    if (stat(one_dir, &st) == 0) {
+      cef_request_context_t *ctx =
+          acquire_container_context(g_container_names[idx]);
+      if (ctx) {
+        clear_context_cookies(ctx);
+        ctx->base.base.release(&ctx->base.base);
+      }
+    }
+  }
+}
+
+void pb_engine_clear_cookies(const char *container_key) {
+  if (!g_initialized)
+    return;
+  if (!container_key || container_key[0] == '\0' ||
+      strcmp(container_key, "all") == 0) {
+    cef_request_context_t *global_ctx = cef_request_context_get_global_context();
+    if (global_ctx) {
+      clear_context_cookies(global_ctx);
+      global_ctx->base.base.release(&global_ctx->base.base);
+    }
+    for (int i = 0; i < PB_MAX_CONTAINERS; ++i)
+      clear_container_by_index(i);
+    return;
+  }
+  for (int i = 0; i < PB_MAX_CONTAINERS; ++i) {
+    if (strcmp(container_key, g_container_names[i]) == 0) {
+      clear_container_by_index(i);
+      return;
+    }
+  }
+}
+
 static cef_request_context_t *acquire_container_context(
     const char *container_key) {
   if (!container_key || container_key[0] == '\0' ||
@@ -1007,18 +1412,20 @@ static cef_request_context_t *acquire_container_context(
     cef_request_context_settings_t rcs = {0};
     rcs.size = sizeof(cef_request_context_settings_t);
     if (g_persistent_profile && g_engine_root_dir[0] != '\0') {
-      char containers_dir[PATH_MAX + 32] = "";
+      // Chromium ProfileManager requires profile paths to be direct children
+      // of root_cache_path (engine/container-<name>, not nested subdirs).
       char one_dir[PATH_MAX + 64] = "";
-      snprintf(containers_dir, sizeof(containers_dir), "%s/containers",
-               g_engine_root_dir);
-      snprintf(one_dir, sizeof(one_dir), "%s/containers/%s", g_engine_root_dir,
+      snprintf(one_dir, sizeof(one_dir), "%s/container-%s", g_engine_root_dir,
                g_container_names[idx]);
-      mkdir(containers_dir, 0700);
       mkdir(one_dir, 0700);
       set_cef_string(&rcs.cache_path, one_dir);
     }
     g_container_ctx[idx] = cef_request_context_create_context(&rcs, NULL);
     cef_string_clear(&rcs.cache_path);
+    if (g_container_ctx[idx]) {
+      pb_engine_policy pol = snapshot_policy();
+      apply_prefs_to_context(g_container_ctx[idx], &pol);
+    }
   }
   if (g_container_ctx[idx])
     g_container_ctx[idx]->base.base.add_ref(&g_container_ctx[idx]->base.base);
@@ -1073,6 +1480,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   tab->client.base.get_find_handler = client_get_find_handler;
   tab->client.base.get_context_menu_handler = client_get_context_menu_handler;
   tab->client.base.get_download_handler = client_get_download_handler;
+  tab->client.base.get_request_handler = client_get_request_handler;
 
   tab->render.owner = tab;
   tab->render.base.base.size = sizeof(cef_render_handler_t);
@@ -1140,15 +1548,36 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   tab->download_handler.base.on_before_download = download_on_before_download;
   tab->download_handler.base.on_download_updated = download_on_download_updated;
 
+  tab->req_handler.owner = tab;
+  tab->req_handler.base.base.size = sizeof(cef_request_handler_t);
+  tab->req_handler.base.base.add_ref = reqh_add_ref;
+  tab->req_handler.base.base.release = reqh_release;
+  tab->req_handler.base.base.has_one_ref = reqh_has_one;
+  tab->req_handler.base.base.has_at_least_one_ref = reqh_has_any;
+  tab->req_handler.base.get_resource_request_handler =
+      reqh_get_resource_request_handler;
+
+  tab->resreq_handler.owner = tab;
+  tab->resreq_handler.base.base.size = sizeof(cef_resource_request_handler_t);
+  tab->resreq_handler.base.base.add_ref = resreq_add_ref;
+  tab->resreq_handler.base.base.release = resreq_release;
+  tab->resreq_handler.base.base.has_one_ref = resreq_has_one;
+  tab->resreq_handler.base.base.has_at_least_one_ref = resreq_has_any;
+  tab->resreq_handler.base.on_before_resource_load =
+      resreq_on_before_resource_load;
+
   cef_window_info_t win_info = {0};
   win_info.size = sizeof(cef_window_info_t);
   win_info.windowless_rendering_enabled = 1;
   win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
 
+  pb_engine_policy pol = snapshot_policy();
   cef_browser_settings_t bsettings = {0};
   bsettings.size = sizeof(cef_browser_settings_t);
   bsettings.windowless_frame_rate = 60;
   bsettings.background_color = 0xFFFFFFFFu;
+  bsettings.javascript =
+      pol.javascript_enabled ? STATE_ENABLED : STATE_DISABLED;
 
   cef_string_t cef_url = {0};
   set_cef_string(&cef_url, url && url[0] ? url : "about:blank");

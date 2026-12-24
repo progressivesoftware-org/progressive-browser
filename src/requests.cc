@@ -43,6 +43,7 @@ struct scroll_tabs {
 };
 struct go_back {};
 struct go_forward {};
+struct go_home {};
 struct reload_tab {};
 struct stop_load {};
 struct navigate {
@@ -100,6 +101,9 @@ struct set_era {
 struct set_density {
   ui_density density = ui_density::normal;
 };
+struct set_scheme {
+  color_scheme scheme = color_scheme::dark;
+};
 struct toggle_scheme {};
 struct zoom_change {
   int delta = 0; // 0 resets to 100%
@@ -110,12 +114,54 @@ struct set_prefs_section {
   std::string section;
 };
 struct toggle_pref_restore_session {};
+struct set_default_zoom {
+  int delta = 0; // 0 resets to 100%, +/-10 steps
+};
+struct toggle_pref_open_links_in_tabs {};
+struct toggle_pref_switch_to_new_tabs {};
+struct set_downloads_dir {
+  std::string dir;
+};
+struct set_homepage_url {
+  std::string url;
+};
+struct toggle_pref_newtab_use_home {};
+struct toggle_pref_home_show_search {};
+struct toggle_pref_home_show_shortcuts {};
+struct toggle_pref_home_show_recent {};
+struct set_search_engine {
+  std::string engine;
+};
+struct toggle_pref_separate_search_bar {};
+struct toggle_pref_suggest_open_tabs {};
+struct toggle_pref_suggest_bookmarks {};
+struct toggle_pref_suggest_history {};
+struct set_tracking_protection {
+  int level = 1; // 0=off, 1=standard, 2=strict
+};
+struct toggle_pref_https_only {};
+struct toggle_pref_send_dnt {};
+struct toggle_pref_send_gpc {};
+struct set_referer_policy {
+  int level = 1; // 0=default, 1=origin cross-site, 2=strip all
+};
 struct toggle_pref_save_history {};
+struct toggle_pref_clear_history_on_close {};
 struct toggle_pref_ephemeral_cache {};
 struct toggle_pref_block_pings {};
 struct toggle_pref_block_3p_cookies {};
+struct toggle_pref_block_popups {};
+struct toggle_pref_javascript {};
+struct toggle_pref_webrtc_leak {};
+struct set_config_filter {
+  std::string query;
+};
 struct save_profile_now {};
 struct clear_history {};
+struct clear_cookies {
+  std::string container = "all";
+};
+struct clear_all_site_data {};
 struct window_minimize {};
 struct window_maximize {};
 struct window_close {};
@@ -134,6 +180,7 @@ using request = spl::variant<
     scroll_tabs,
     go_back,
     go_forward,
+    go_home,
     reload_tab,
     stop_load,
     navigate,
@@ -163,18 +210,45 @@ using request = spl::variant<
     close_popups,
     set_era,
     set_density,
+    set_scheme,
     toggle_scheme,
     zoom_change,
     open_settings,
     open_about_config,
     set_prefs_section,
     toggle_pref_restore_session,
+    set_default_zoom,
+    toggle_pref_open_links_in_tabs,
+    toggle_pref_switch_to_new_tabs,
+    set_downloads_dir,
+    set_homepage_url,
+    toggle_pref_newtab_use_home,
+    toggle_pref_home_show_search,
+    toggle_pref_home_show_shortcuts,
+    toggle_pref_home_show_recent,
+    set_search_engine,
+    toggle_pref_separate_search_bar,
+    toggle_pref_suggest_open_tabs,
+    toggle_pref_suggest_bookmarks,
+    toggle_pref_suggest_history,
+    set_tracking_protection,
+    toggle_pref_https_only,
+    toggle_pref_send_dnt,
+    toggle_pref_send_gpc,
+    set_referer_policy,
     toggle_pref_save_history,
+    toggle_pref_clear_history_on_close,
     toggle_pref_ephemeral_cache,
     toggle_pref_block_pings,
     toggle_pref_block_3p_cookies,
+    toggle_pref_block_popups,
+    toggle_pref_javascript,
+    toggle_pref_webrtc_leak,
+    set_config_filter,
     save_profile_now,
     clear_history,
+    clear_cookies,
+    clear_all_site_data,
     window_minimize,
     window_maximize,
     window_close>;

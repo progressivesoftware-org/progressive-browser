@@ -70,6 +70,9 @@ struct tab {
   bool engine_can_go_back = false;
   bool engine_can_go_forward = false;
   int zoom_percent = 100;
+  int blocked_trackers = 0;
+  int blocked_popups = 0;
+  int https_upgrades = 0;
   tab_container container = tab_container::none;
   std::uint64_t last_context_menu_rev = 0;
   std::uint64_t last_popup_rev = 0;
@@ -131,11 +134,43 @@ struct context_menu_state {
 };
 
 struct browser_prefs {
+  // General & Tabs
   bool restore_session = true;
-  bool save_history = true;
-  bool ephemeral_engine_cache = false;
+  int default_zoom_percent = 100;
+  bool open_links_in_tabs = true;
+  bool switch_to_new_tabs = true;
+  std::string downloads_dir = "~/Downloads";
+
+  // Home (about:newtab)
+  std::string homepage_url = "about:newtab";
+  bool newtab_use_home = true;
+  bool home_show_search = true;
+  bool home_show_shortcuts = true;
+  bool home_show_recent = true;
+
+  // Search & Urlbar
+  std::string search_engine = "duckduckgo";
+  bool separate_search_bar = false;
+  bool suggest_open_tabs = true;
+  bool suggest_bookmarks = true;
+  bool suggest_history = true;
+
+  // Privacy & Security (live-enforced in Chromium/CEF)
+  int tracking_protection = 1; // 0=Off, 1=Standard, 2=Strict
+  bool https_only = false;
+  bool send_dnt = true;
+  bool send_gpc = true;
+  int trim_referer = 1; // 0=Default, 1=Strict cross-origin, 2=Strip all
   bool block_hyperlink_auditing = true;
   bool block_third_party_cookies = true;
+  bool block_popups = true;
+  bool javascript_enabled = true;
+  bool webrtc_disable_non_proxied_udp = true;
+
+  // History & Profile
+  bool save_history = true;
+  bool clear_history_on_close = false;
+  bool ephemeral_engine_cache = false;
 };
 
 struct browser_state {
@@ -149,7 +184,9 @@ struct browser_state {
   std::string profile_dir;
   bool engine_persistent = false;
   std::string last_saved_status = "Unsaved";
-  std::string prefs_section = "general"; // "general" or "privacy"
+  std::string prefs_section = "general"; // general|home|search|privacy|containers
+  std::string config_filter;
+  std::string privacy_feedback;
 
   std::vector<tab> tabs;
   tab_id active_tab{};
@@ -397,6 +434,70 @@ internal_page_title(std::string_view url) noexcept {
   if (url == "about:newtab")
     return "New Tab";
   return "Settings";
+}
+
+[[nodiscard]] constexpr std::string_view
+search_engine_name(std::string_view key) noexcept {
+  if (key == "startpage")
+    return "Startpage";
+  if (key == "brave")
+    return "Brave Search";
+  if (key == "kagi")
+    return "Kagi";
+  if (key == "wikipedia")
+    return "Wikipedia";
+  if (key == "google")
+    return "Google";
+  return "DuckDuckGo";
+}
+
+[[nodiscard]] inline std::string
+build_search_url(std::string_view engine_key, std::string_view query) {
+  std::string encoded;
+  encoded.reserve(query.size() + 16);
+  for (unsigned char c : query) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+        c == '~') {
+      encoded.push_back(static_cast<char>(c));
+    } else if (c == ' ') {
+      encoded.push_back('+');
+    } else {
+      static constexpr char hex[] = "0123456789ABCDEF";
+      encoded.push_back('%');
+      encoded.push_back(hex[(c >> 4) & 0xFu]);
+      encoded.push_back(hex[c & 0xFu]);
+    }
+  }
+  if (engine_key == "startpage")
+    return "https://www.startpage.com/do/search?q=" + encoded;
+  if (engine_key == "brave")
+    return "https://search.brave.com/search?q=" + encoded;
+  if (engine_key == "kagi")
+    return "https://kagi.com/search?q=" + encoded;
+  if (engine_key == "wikipedia")
+    return "https://en.wikipedia.org/wiki/Special:Search?search=" + encoded;
+  if (engine_key == "google")
+    return "https://www.google.com/search?q=" + encoded;
+  return "https://duckduckgo.com/?q=" + encoded;
+}
+
+[[nodiscard]] constexpr std::string_view
+tracking_level_name(int level) noexcept {
+  if (level <= 0)
+    return "Off";
+  if (level >= 2)
+    return "Strict";
+  return "Standard";
+}
+
+[[nodiscard]] constexpr std::string_view
+referer_policy_name(int level) noexcept {
+  if (level <= 0)
+    return "Default";
+  if (level >= 2)
+    return "Strip All";
+  return "Origin Only (Cross-Site)";
 }
 
 // Splits a URL into (scheme_prefix, host, rest) for Firefox-style domain emphasis.

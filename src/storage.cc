@@ -345,14 +345,67 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.sidebar_expanded = *v->as_bool();
     if (const auto *v = root->get("restore_session"); v && v->as_bool())
       state.prefs.restore_session = *v->as_bool();
-    if (const auto *v = root->get("save_history"); v && v->as_bool())
-      state.prefs.save_history = *v->as_bool();
-    if (const auto *v = root->get("ephemeral_engine_cache"); v && v->as_bool())
-      state.prefs.ephemeral_engine_cache = *v->as_bool();
+    if (const auto *v = root->get("default_zoom_percent"); v && v->as_int())
+      state.prefs.default_zoom_percent =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 50, 200));
+    if (const auto *v = root->get("open_links_in_tabs"); v && v->as_bool())
+      state.prefs.open_links_in_tabs = *v->as_bool();
+    if (const auto *v = root->get("switch_to_new_tabs"); v && v->as_bool())
+      state.prefs.switch_to_new_tabs = *v->as_bool();
+    if (const auto *v = root->get("downloads_dir");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.downloads_dir = *v->as_string();
+    if (const auto *v = root->get("homepage_url");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.homepage_url = *v->as_string();
+    if (const auto *v = root->get("newtab_use_home"); v && v->as_bool())
+      state.prefs.newtab_use_home = *v->as_bool();
+    if (const auto *v = root->get("home_show_search"); v && v->as_bool())
+      state.prefs.home_show_search = *v->as_bool();
+    if (const auto *v = root->get("home_show_shortcuts"); v && v->as_bool())
+      state.prefs.home_show_shortcuts = *v->as_bool();
+    if (const auto *v = root->get("home_show_recent"); v && v->as_bool())
+      state.prefs.home_show_recent = *v->as_bool();
+    if (const auto *v = root->get("search_engine");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.search_engine = *v->as_string();
+    if (const auto *v = root->get("separate_search_bar"); v && v->as_bool())
+      state.prefs.separate_search_bar = *v->as_bool();
+    if (const auto *v = root->get("suggest_open_tabs"); v && v->as_bool())
+      state.prefs.suggest_open_tabs = *v->as_bool();
+    if (const auto *v = root->get("suggest_bookmarks"); v && v->as_bool())
+      state.prefs.suggest_bookmarks = *v->as_bool();
+    if (const auto *v = root->get("suggest_history"); v && v->as_bool())
+      state.prefs.suggest_history = *v->as_bool();
+    if (const auto *v = root->get("tracking_protection"); v && v->as_int())
+      state.prefs.tracking_protection =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
+    if (const auto *v = root->get("https_only"); v && v->as_bool())
+      state.prefs.https_only = *v->as_bool();
+    if (const auto *v = root->get("send_dnt"); v && v->as_bool())
+      state.prefs.send_dnt = *v->as_bool();
+    if (const auto *v = root->get("send_gpc"); v && v->as_bool())
+      state.prefs.send_gpc = *v->as_bool();
+    if (const auto *v = root->get("trim_referer"); v && v->as_int())
+      state.prefs.trim_referer =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
     if (const auto *v = root->get("block_hyperlink_auditing"); v && v->as_bool())
       state.prefs.block_hyperlink_auditing = *v->as_bool();
     if (const auto *v = root->get("block_third_party_cookies"); v && v->as_bool())
       state.prefs.block_third_party_cookies = *v->as_bool();
+    if (const auto *v = root->get("block_popups"); v && v->as_bool())
+      state.prefs.block_popups = *v->as_bool();
+    if (const auto *v = root->get("javascript_enabled"); v && v->as_bool())
+      state.prefs.javascript_enabled = *v->as_bool();
+    if (const auto *v = root->get("webrtc_disable_non_proxied_udp");
+        v && v->as_bool())
+      state.prefs.webrtc_disable_non_proxied_udp = *v->as_bool();
+    if (const auto *v = root->get("save_history"); v && v->as_bool())
+      state.prefs.save_history = *v->as_bool();
+    if (const auto *v = root->get("clear_history_on_close"); v && v->as_bool())
+      state.prefs.clear_history_on_close = *v->as_bool();
+    if (const auto *v = root->get("ephemeral_engine_cache"); v && v->as_bool())
+      state.prefs.ephemeral_engine_cache = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -398,7 +451,25 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
   }
 
   // 4. session.json (only restored when restore_session is enabled)
-  if (state.prefs.restore_session) {
+  if (!state.prefs.restore_session) {
+    const std::string home = state.prefs.homepage_url.empty()
+                                 ? "about:newtab"
+                                 : state.prefs.homepage_url;
+    state.tabs.clear();
+    state.tabs.push_back(tab{
+        .id = {1},
+        .title = is_internal_page(home) ? std::string(internal_page_title(home))
+                                        : home,
+        .url = home,
+        .history = {home},
+        .history_index = 0,
+        .secure = home.starts_with("https://") || home.starts_with("about:"),
+        .zoom_percent = state.prefs.default_zoom_percent,
+    });
+    state.active_tab = {1};
+    state.next_tab_id = 2;
+    state.status_text = is_internal_page(home) ? std::string{} : home;
+  } else {
     if (const auto root = detail::read_json_file(dir / "session.json");
         root && root->type == detail::json_val::kind::obj_v) {
       if (const auto *tabs_arr = root->get("tabs");
@@ -486,18 +557,42 @@ inline bool save_profile(const std::string &dir_str,
   const fs::path dir(dir_str);
 
   // 1. prefs.json
+  const auto bstr = [](bool b) -> std::string { return b ? "true" : "false"; };
   std::string prefs_json = "{\n";
   prefs_json += "  \"era\": " + detail::escape_json(era_key(state.era)) + ",\n";
   prefs_json += "  \"scheme\": " + detail::escape_json(scheme_key(state.scheme)) + ",\n";
   prefs_json += "  \"density\": " + detail::escape_json(density_key(state.density)) + ",\n";
-  prefs_json += "  \"show_bookmarks_bar\": " + std::string(state.show_bookmarks_bar ? "true" : "false") + ",\n";
-  prefs_json += "  \"vertical_tabs\": " + std::string(state.vertical_tabs ? "true" : "false") + ",\n";
-  prefs_json += "  \"sidebar_expanded\": " + std::string(state.sidebar_expanded ? "true" : "false") + ",\n";
-  prefs_json += "  \"restore_session\": " + std::string(state.prefs.restore_session ? "true" : "false") + ",\n";
-  prefs_json += "  \"save_history\": " + std::string(state.prefs.save_history ? "true" : "false") + ",\n";
-  prefs_json += "  \"ephemeral_engine_cache\": " + std::string(state.prefs.ephemeral_engine_cache ? "true" : "false") + ",\n";
-  prefs_json += "  \"block_hyperlink_auditing\": " + std::string(state.prefs.block_hyperlink_auditing ? "true" : "false") + ",\n";
-  prefs_json += "  \"block_third_party_cookies\": " + std::string(state.prefs.block_third_party_cookies ? "true" : "false") + "\n";
+  prefs_json += "  \"show_bookmarks_bar\": " + bstr(state.show_bookmarks_bar) + ",\n";
+  prefs_json += "  \"vertical_tabs\": " + bstr(state.vertical_tabs) + ",\n";
+  prefs_json += "  \"sidebar_expanded\": " + bstr(state.sidebar_expanded) + ",\n";
+  prefs_json += "  \"restore_session\": " + bstr(state.prefs.restore_session) + ",\n";
+  prefs_json += "  \"default_zoom_percent\": " + std::to_string(state.prefs.default_zoom_percent) + ",\n";
+  prefs_json += "  \"open_links_in_tabs\": " + bstr(state.prefs.open_links_in_tabs) + ",\n";
+  prefs_json += "  \"switch_to_new_tabs\": " + bstr(state.prefs.switch_to_new_tabs) + ",\n";
+  prefs_json += "  \"downloads_dir\": " + detail::escape_json(state.prefs.downloads_dir) + ",\n";
+  prefs_json += "  \"homepage_url\": " + detail::escape_json(state.prefs.homepage_url) + ",\n";
+  prefs_json += "  \"newtab_use_home\": " + bstr(state.prefs.newtab_use_home) + ",\n";
+  prefs_json += "  \"home_show_search\": " + bstr(state.prefs.home_show_search) + ",\n";
+  prefs_json += "  \"home_show_shortcuts\": " + bstr(state.prefs.home_show_shortcuts) + ",\n";
+  prefs_json += "  \"home_show_recent\": " + bstr(state.prefs.home_show_recent) + ",\n";
+  prefs_json += "  \"search_engine\": " + detail::escape_json(state.prefs.search_engine) + ",\n";
+  prefs_json += "  \"separate_search_bar\": " + bstr(state.prefs.separate_search_bar) + ",\n";
+  prefs_json += "  \"suggest_open_tabs\": " + bstr(state.prefs.suggest_open_tabs) + ",\n";
+  prefs_json += "  \"suggest_bookmarks\": " + bstr(state.prefs.suggest_bookmarks) + ",\n";
+  prefs_json += "  \"suggest_history\": " + bstr(state.prefs.suggest_history) + ",\n";
+  prefs_json += "  \"tracking_protection\": " + std::to_string(state.prefs.tracking_protection) + ",\n";
+  prefs_json += "  \"https_only\": " + bstr(state.prefs.https_only) + ",\n";
+  prefs_json += "  \"send_dnt\": " + bstr(state.prefs.send_dnt) + ",\n";
+  prefs_json += "  \"send_gpc\": " + bstr(state.prefs.send_gpc) + ",\n";
+  prefs_json += "  \"trim_referer\": " + std::to_string(state.prefs.trim_referer) + ",\n";
+  prefs_json += "  \"block_hyperlink_auditing\": " + bstr(state.prefs.block_hyperlink_auditing) + ",\n";
+  prefs_json += "  \"block_third_party_cookies\": " + bstr(state.prefs.block_third_party_cookies) + ",\n";
+  prefs_json += "  \"block_popups\": " + bstr(state.prefs.block_popups) + ",\n";
+  prefs_json += "  \"javascript_enabled\": " + bstr(state.prefs.javascript_enabled) + ",\n";
+  prefs_json += "  \"webrtc_disable_non_proxied_udp\": " + bstr(state.prefs.webrtc_disable_non_proxied_udp) + ",\n";
+  prefs_json += "  \"save_history\": " + bstr(state.prefs.save_history) + ",\n";
+  prefs_json += "  \"clear_history_on_close\": " + bstr(state.prefs.clear_history_on_close) + ",\n";
+  prefs_json += "  \"ephemeral_engine_cache\": " + bstr(state.prefs.ephemeral_engine_cache) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;
