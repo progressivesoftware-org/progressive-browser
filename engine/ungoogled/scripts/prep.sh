@@ -642,9 +642,13 @@ export RUSTC_BOOTSTRAP=1
 if [ "${TARGET}" = "linux-cef" ]; then
   (cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" "${OUT_DIR}")
 else
-  # Evaluate ONLY //pb_content and its transitive //content closure — skips
-  # //chrome and //chrome/test completely for faster gen and smaller build graph.
-  (cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" --root-target="//pb_content" "${OUT_DIR}")
+  # Evaluate ONLY //pb_content:* and its transitive //content closure — skips
+  # //:gn_all, //chrome, and //chrome/test completely for faster gen and a
+  # strictly minimal build graph.
+  (cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" \
+    --root-target="//pb_content" \
+    --root-pattern="//pb_content:*" \
+    "${OUT_DIR}")
 fi
 
 # Reclaim temporary prep caches before archiving for chunked CI build jobs.
