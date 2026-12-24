@@ -158,8 +158,14 @@ if [ ! -x "${CRUBIT_OUT}/bin/cc_bindings_from_rs" ] || [ ! -f "${CRUBIT_OUT}/lib
   RUSTC_LIBS="${RUST_SYSROOT_CUR}/lib/rustlib/${RUST_HOST_TRIPLE}/lib"
   (
     cd "${CRUBIT_SRC}"
+    # Remove Crubit's unpinned rust-toolchain.toml (`channel = "nightly"`) so
+    # cargo uses our exact pinned Rust Foundation toolchain (${PB_RUST_TOOLCHAIN})
+    # matching Chromium 158's RUST_REVISION & CRUBIT_REVISION.
+    rm -f rust-toolchain.toml
+    export RUSTUP_TOOLCHAIN="${PB_RUST_TOOLCHAIN:-}"
     export RUSTC_BOOTSTRAP=1
     export RUSTFLAGS="-Clink-args=-Wl,-z,origin -Clink-args=-Wl,-rpath,${RUSTC_LIBS} -Clink-args=-Wl,-rpath,${RUST_SYSROOT_CUR}/lib"
+    echo "Building Crubit with: $(rustc --version)"
     cargo build --release -j"$(nproc)" -p cc_bindings_from_rs --bin cc_bindings_from_rs
     mkdir -p "${CRUBIT_OUT}/bin" "${CRUBIT_OUT}/lib/third_party/crubit"
     install -m 0755 target/release/cc_bindings_from_rs "${CRUBIT_OUT}/bin/cc_bindings_from_rs"
