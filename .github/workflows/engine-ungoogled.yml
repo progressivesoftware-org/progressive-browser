@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'patch-audit (fast ~2 min compatibility check) or full-build (chained multi-part engine compile)'
+        description: 'patch-audit (fast ~2 min FSDG + patch verification) or full-build (chained multi-part engine compile)'
         required: true
         default: 'patch-audit'
         type: choice
@@ -26,30 +26,35 @@ permissions:
 
 jobs:
   patch_audit:
-    name: Patch & GN audit (${{ inputs.arch }})
+    name: FSDG & patch audit (${{ inputs.arch }})
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Validate shell scripts
+      - name: Validate shell and Python audit scripts
         run: |
           bash -n engine/ungoogled/scripts/prep.sh
           bash -n engine/ungoogled/scripts/build_chunk.sh
           bash -n engine/ungoogled/scripts/audit_domains.sh
-      - name: Run ungoogled-chromium vs CEF patch overlap & GN audit
+          python3 -m py_compile \
+            engine/ungoogled/scripts/prune_fsdg.py \
+            engine/ungoogled/scripts/audit_fsdg_sources.py
+      - name: Run FSDG parity, cryptographic pin, unbundle, and live hunk patch audit
         run: |
-          chmod +x engine/ungoogled/scripts/*.sh
+          chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           ./engine/ungoogled/scripts/prep.sh --mode=patch-audit --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/pb-audit"
-      - name: Upload patch overlap report
+      - name: Upload FSDG & patch overlap reports
         uses: actions/upload-artifact@v4
         with:
-          name: stage1b-patch-audit-${{ inputs.arch }}
-          path: ${{ runner.temp }}/pb-audit/patch-overlap-report.md
+          name: stage1b-fsdg-patch-audit-${{ inputs.arch }}
+          path: |
+            ${{ runner.temp }}/pb-audit/fsdg-audit-report.md
+            ${{ runner.temp }}/pb-audit/patch-overlap-report.md
           retention-days: 14
 
   prep_full:
-    name: Stage 1b Prep (${{ inputs.arch }})
+    name: Stage 1b FSDG Prep (${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' }}
     needs: patch_audit
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -67,20 +72,25 @@ jobs:
           sudo mkswap /swapfile
           sudo swapon /swapfile
           free -h
-      - name: Install build prerequisites
+      - name: Install pure FOSS system toolchain and unbundled system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git curl python3 ninja-build xz-utils zstd pkg-config lsb-release \
+            git curl python3 ninja-build generate-ninja xz-utils zstd pkg-config lsb-release \
+            clang lld llvm nodejs gperf bison flex rustc cargo bindgen binutils \
             libglib2.0-dev libnss3-dev libatk1.0-dev libatk-bridge2.0-dev \
             libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
             libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
-            libasound2-dev libpulse-dev libudev-dev
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${RUNNER_TEMP}/depot_tools"
-          echo "${RUNNER_TEMP}/depot_tools" >> "$GITHUB_PATH"
-      - name: Prepare ungoogled Chromium + CEF tree
+            libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
+            libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
+            libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libpng-dev \
+            libwebp-dev libxml2-dev libxslt1-dev libopus-dev zlib1g-dev libzstd-dev
+          clang --version
+          gn --version
+          rustc --version
+      - name: Prepare FSDG-audited ungoogled Chromium + CEF tree
         run: |
-          chmod +x engine/ungoogled/scripts/*.sh
+          chmod +x engine/ungoogled/scripts/*.sh engine/ungoogled/scripts/*.py
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           ./engine/ungoogled/scripts/prep.sh --mode=full --cpu="${cpu}" --work-dir="${RUNNER_TEMP}/work"
       - name: Compress prepared tree for chunked build jobs
@@ -104,11 +114,19 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
-      - name: Free disk & add swap
+      - name: Free disk, add swap, and install system toolchain/libs
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            ninja-build zstd clang lld llvm nodejs rustc cargo bindgen pkg-config \
+            libglib2.0-dev libnss3-dev libatk1.0-dev libatk-bridge2.0-dev \
+            libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
+            libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
+            libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
+            libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
+            libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libpng-dev \
+            libwebp-dev libxml2-dev libxslt1-dev libopus-dev zlib1g-dev libzstd-dev
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-state-${{ inputs.arch }}
@@ -141,11 +159,19 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
-      - name: Free disk & add swap
+      - name: Free disk, add swap, and install system toolchain/libs
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            ninja-build zstd clang lld llvm nodejs rustc cargo bindgen pkg-config \
+            libglib2.0-dev libnss3-dev libatk1.0-dev libatk-bridge2.0-dev \
+            libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
+            libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
+            libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
+            libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
+            libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libpng-dev \
+            libwebp-dev libxml2-dev libxslt1-dev libopus-dev zlib1g-dev libzstd-dev
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-state-${{ inputs.arch }}
@@ -178,11 +204,19 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
-      - name: Free disk & add swap
+      - name: Free disk, add swap, and install system toolchain/libs
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            ninja-build zstd clang lld llvm nodejs rustc cargo bindgen pkg-config \
+            libglib2.0-dev libnss3-dev libatk1.0-dev libatk-bridge2.0-dev \
+            libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
+            libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
+            libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
+            libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
+            libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libpng-dev \
+            libwebp-dev libxml2-dev libxslt1-dev libopus-dev zlib1g-dev libzstd-dev
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-state-${{ inputs.arch }}
@@ -215,11 +249,19 @@ jobs:
       status: ${{ steps.chunk.outputs.status }}
     steps:
       - uses: actions/checkout@v4
-      - name: Free disk & add swap
+      - name: Free disk, add swap, and install system toolchain/libs
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo fallocate -l 14G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            ninja-build zstd clang lld llvm nodejs rustc cargo bindgen pkg-config \
+            libglib2.0-dev libnss3-dev libatk1.0-dev libatk-bridge2.0-dev \
+            libcups2-dev libdrm-dev libgbm-dev libpango1.0-dev libcairo2-dev \
+            libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
+            libasound2-dev libpulse-dev libudev-dev libpipewire-0.3-dev \
+            libbrotli-dev libdav1d-dev libflac-dev libfontconfig-dev \
+            libfreetype-dev libharfbuzz-dev libjpeg-turbo8-dev libpng-dev \
+            libwebp-dev libxml2-dev libxslt1-dev libopus-dev zlib1g-dev libzstd-dev
       - uses: actions/download-artifact@v4
         with:
           name: stage1b-state-${{ inputs.arch }}
@@ -243,7 +285,7 @@ jobs:
           overwrite: true
 
   audit_and_package:
-    name: Privacy audit & package (${{ inputs.arch }})
+    name: FSDG binary audit & package (${{ inputs.arch }})
     if: ${{ inputs.mode == 'full-build' && !cancelled() && !failure() && contains(fromJSON('["success", "skipped"]'), needs.build_04.result) }}
     needs: [build_01, build_02, build_03, build_04]
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -254,28 +296,30 @@ jobs:
         with:
           name: stage1b-state-${{ inputs.arch }}
           path: ${{ runner.temp }}
-      - name: Audit binary & package drop-in engine tarball
+      - name: Audit binary (domains + ELF unbundle) & package drop-in engine tarball
         run: |
           set -euo pipefail
           source engine/ungoogled/versions.env
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           zstd -d -T0 "${RUNNER_TEMP}/engine-state-${{ inputs.arch }}.tar.zst" --stdout | tar -xf - -C "${RUNNER_TEMP}"
           out_dir="${RUNNER_TEMP}/work/src/out/Release_${cpu}"
-          pkg="pb-engine-ungoogled-${PB_CHROMIUM_VERSION}-linux-${{ inputs.arch }}"
+          pkg="pb-engine-ungoogled-fsdg-${PB_CHROMIUM_VERSION}-linux-${{ inputs.arch }}"
           stage="${RUNNER_TEMP}/${pkg}"
           mkdir -p "${stage}/Release" "${stage}/Resources" "${stage}/include"
           cp -a "${out_dir}/libcef.so" "${out_dir}/v8_context_snapshot.bin" "${out_dir}/"*.so* "${stage}/Release/" 2>/dev/null || true
           cp -a "${out_dir}/"*.pak "${out_dir}/icudtl.dat" "${out_dir}/locales" "${stage}/Resources/" 2>/dev/null || true
           cp -a "${RUNNER_TEMP}/work/src/cef/include/." "${stage}/include/"
           chmod +x engine/ungoogled/scripts/audit_domains.sh
-          PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh "${stage}"
+          PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh \
+            --check-elf-unbundle="${stage}/Release/libcef.so" \
+            "${stage}"
           tar -cJf "${RUNNER_TEMP}/${pkg}.tar.xz" -C "${RUNNER_TEMP}" "${pkg}"
           (cd "${RUNNER_TEMP}" && sha256sum "${pkg}.tar.xz" > "${pkg}.tar.xz.sha256")
           ls -lh "${RUNNER_TEMP}/${pkg}.tar.xz"
       - uses: actions/upload-artifact@v4
         with:
-          name: pb-engine-ungoogled-linux-${{ inputs.arch }}
+          name: pb-engine-ungoogled-fsdg-linux-${{ inputs.arch }}
           path: |
-            ${{ runner.temp }}/pb-engine-ungoogled-*.tar.xz
-            ${{ runner.temp }}/pb-engine-ungoogled-*.tar.xz.sha256
+            ${{ runner.temp }}/pb-engine-ungoogled-fsdg-*.tar.xz
+            ${{ runner.temp }}/pb-engine-ungoogled-fsdg-*.tar.xz.sha256
           retention-days: 30

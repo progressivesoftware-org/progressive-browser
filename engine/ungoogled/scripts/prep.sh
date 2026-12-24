@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# prep.sh: prepares and audits the Stage 1b ungoogled-chromium + CEF + PB tree.
+# prep.sh: prepares and audits the Stage 1b FSDG / GNU Guix-parity
+# ungoogled-chromium + CEF + Progressive Browser engine tree (zero depot_tools,
+# zero Google prebuilt toolchains/sysroot).
+#
 # Modes:
-#   --mode=patch-audit : fast CI verification of pinned revisions, args.gn,
-#                        and live hunk-level patch application against upstream
-#                        Chromium tag sources (0 conflicts required).
-#   --mode=full        : downloads Chromium lite tarball, prunes binaries, runs
-#                        domain substitution, applies filtered u-c + CEF + PB
-#                        patch series, and runs gn gen.
+#   --mode=patch-audit : fast CI verification of cryptographic pins (SHA-256 +
+#                        commit SHAs), GN FSDG invariants, system_libs.txt vs
+#                        upstream replace_gn_files.py, FSDG prune+audit
+#                        self-test, and live hunk-level patch application
+#                        against upstream Chromium tag sources (0 conflicts).
+#   --mode=full        : downloads & SHA-256 verifies Chromium lite tarball,
+#                        runs ungoogled-chromium pruning/patching/domain-sub,
+#                        applies filtered CEF + PB patch series, runs FSDG
+#                        pruning + system library unbundling + FSDG source
+#                        audit gate, and runs system `gn gen` with system
+#                        clang/lld/rustc/bindgen.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${ENGINE_DIR}/../.." && pwd)"
 # shellcheck source=../versions.env
 source "${ENGINE_DIR}/versions.env"
 
@@ -33,28 +42,53 @@ done
 
 mkdir -p "${WORK_DIR}"
 
-echo "=== Progressive Browser Stage 1b Prep (${MODE}) ==="
+echo "=== Progressive Browser Stage 1b FSDG Prep (${MODE}) ==="
 echo "Chromium:           ${PB_CHROMIUM_VERSION}"
-echo "ungoogled-chromium: ${PB_UNGOOGLED_TAG}"
-echo "CEF branch:         ${PB_CEF_BRANCH}"
+echo "Tarball SHA-256:    ${PB_CHROMIUM_TARBALL_SHA256}"
+echo "ungoogled-chromium: ${PB_UNGOOGLED_TAG} (${PB_UNGOOGLED_COMMIT})"
+echo "CEF branch:         ${PB_CEF_BRANCH} (${PB_CEF_COMMIT})"
 echo "Target CPU:         ${TARGET_CPU}"
 
-# 1. Clone pinned ungoogled-chromium and CEF metadata (shallow).
+# 1. Clone pinned ungoogled-chromium and CEF revisions and verify exact commit SHAs.
 UC_DIR="${WORK_DIR}/ungoogled-chromium"
 CEF_DIR="${WORK_DIR}/cef"
 
-if [ ! -d "${UC_DIR}/.git" ]; then
-  git clone --depth 1 --branch "${PB_UNGOOGLED_TAG}" "${PB_UNGOOGLED_REPO}" "${UC_DIR}"
-fi
-if [ ! -d "${CEF_DIR}/.git" ]; then
-  git clone --depth 1 --branch "${PB_CEF_BRANCH}" "${PB_CEF_REPO}" "${CEF_DIR}"
-fi
+clone_pinned() {
+  local repo="$1" ref="$2" expected_sha="$3" dst="$4"
+  if [ ! -d "${dst}/.git" ]; then
+    git clone --depth 1 --branch "${ref}" "${repo}" "${dst}"
+  fi
+  local got_sha
+  got_sha="$(git -C "${dst}" rev-parse HEAD)"
+  if [ "${got_sha}" != "${expected_sha}" ]; then
+    echo "Fetching exact pinned commit ${expected_sha} (branch tip was ${got_sha})..."
+    git -C "${dst}" fetch --depth 1 origin "${expected_sha}"
+    git -C "${dst}" checkout --detach "${expected_sha}"
+    got_sha="$(git -C "${dst}" rev-parse HEAD)"
+  fi
+  if [ "${got_sha}" != "${expected_sha}" ]; then
+    echo "ERROR: ${dst} commit mismatch: expected ${expected_sha}, got ${got_sha}" >&2
+    exit 1
+  fi
+  echo "Verified pinned git commit for $(basename "${dst}"): ${got_sha}"
+}
 
-# 2. Verify Chromium tarball availability (HEAD check).
-echo "Checking Chromium lite tarball availability..."
+clone_pinned "${PB_UNGOOGLED_REPO}" "${PB_UNGOOGLED_TAG}" "${PB_UNGOOGLED_COMMIT}" "${UC_DIR}"
+clone_pinned "${PB_CEF_REPO}" "${PB_CEF_BRANCH}" "${PB_CEF_COMMIT}" "${CEF_DIR}"
+
+# 2. Verify Chromium tarball availability and official SHA-256 checksum match.
+echo "Verifying Chromium lite tarball availability and upstream SHA-256..."
 curl -fsSI --retry 3 --retry-delay 5 "${PB_CHROMIUM_TARBALL_URL}" | head -n 5
+UPSTREAM_SHA256="$(curl -fsSL --retry 3 --retry-delay 5 "${PB_CHROMIUM_TARBALL_HASHES_URL}" | awk '$1 == "sha256" { print $2 }')"
+if [ "${UPSTREAM_SHA256}" != "${PB_CHROMIUM_TARBALL_SHA256}" ]; then
+  echo "ERROR: Chromium tarball SHA-256 mismatch!" >&2
+  echo "  pinned:   ${PB_CHROMIUM_TARBALL_SHA256}" >&2
+  echo "  upstream: ${UPSTREAM_SHA256}" >&2
+  exit 1
+fi
+echo "Verified upstream Chromium SHA-256 matches versions.env: ${UPSTREAM_SHA256}"
 
-# 3. Validate GN arguments baseline syntax (key = value).
+# 3. Validate GN arguments syntax (key = value, no duplicates).
 python3 - "${ENGINE_DIR}/args.gn" <<'PY'
 import re, sys
 path = sys.argv[1]
@@ -73,7 +107,36 @@ with open(path, encoding="utf-8") as f:
 print(f"Validated {len(seen)} GN arguments in {path}")
 PY
 
-# 4. Live hunk-level verification against upstream Chromium tag sources.
+# 4. Validate system_libs.txt against upstream Chromium's replace_gn_files.py.
+python3 - "${ENGINE_DIR}/system_libs.txt" "${PB_CHROMIUM_VERSION}" <<'PY'
+import ast, base64, sys, urllib.request
+libs_path, ver = sys.argv[1:3]
+req = [l.split("#", 1)[0].strip() for l in open(libs_path, encoding="utf-8") if l.split("#", 1)[0].strip()]
+url = f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{ver}/build/linux/unbundle/replace_gn_files.py?format=TEXT"
+src = base64.b64decode(urllib.request.urlopen(url, timeout=20).read()).decode("utf-8")
+tree = ast.parse(src)
+repl = None
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for t in node.targets:
+            if isinstance(t, ast.Name) and t.id == "REPLACEMENTS":
+                repl = ast.literal_eval(node.value)
+if not isinstance(repl, dict):
+    sys.exit("Failed to parse REPLACEMENTS dict from upstream replace_gn_files.py")
+missing = [lib for lib in req if lib not in repl]
+if missing:
+    sys.exit(f"Unsupported libraries in system_libs.txt for Chromium {ver}: {missing}")
+print(f"Verified all {len(req)} unbundled system libraries against Chromium {ver} replace_gn_files.py")
+PY
+
+# 5. Run FSDG & GNU Guix policy + synthetic prune/audit self-test.
+FSDG_REPORT="${WORK_DIR}/fsdg-audit-report.md"
+python3 "${SCRIPT_DIR}/audit_fsdg_sources.py" \
+  --repo-root "${REPO_ROOT}" \
+  --self-test \
+  --report "${FSDG_REPORT}"
+
+# 6. Live hunk-level verification against upstream Chromium tag sources.
 REPORT="${WORK_DIR}/patch-overlap-report.md"
 python3 - "${ENGINE_DIR}" "${UC_DIR}" "${CEF_DIR}" "${PB_CHROMIUM_VERSION}" "${WORK_DIR}/hunk-check" "${REPORT}" <<'PY'
 import base64, os, shutil, subprocess, sys, urllib.request
@@ -243,15 +306,18 @@ if failures:
 PY
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  cat "${FSDG_REPORT}" >> "${GITHUB_STEP_SUMMARY}"
+  echo "" >> "${GITHUB_STEP_SUMMARY}"
   cat "${REPORT}" >> "${GITHUB_STEP_SUMMARY}"
 fi
 
 if [ "${MODE}" = "patch-audit" ]; then
-  echo "Live hunk patch audit PASSED with 0 conflicts."
+  echo "FSDG & live hunk patch audit PASSED with 0 conflicts."
   exit 0
 fi
 
-# 5. Full build preparation: download Chromium lite tarball, prune, substitute, patch, gn gen.
+# 7. Full FSDG build preparation: download & verify SHA-256, ungoogle, patch,
+#    FSDG prune, unbundle system libraries, strict FSDG source audit, system gn gen.
 SRC_DIR="${WORK_DIR}/src"
 TARBALL="${WORK_DIR}/chromium-${PB_CHROMIUM_VERSION}-lite.tar.xz"
 
@@ -259,6 +325,7 @@ if [ ! -d "${SRC_DIR}/chrome" ]; then
   echo "Downloading Chromium ${PB_CHROMIUM_VERSION} lite tarball..."
   curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors \
     -o "${TARBALL}" "${PB_CHROMIUM_TARBALL_URL}"
+  echo "${PB_CHROMIUM_TARBALL_SHA256}  ${TARBALL}" | sha256sum -c -
   mkdir -p "${SRC_DIR}"
   tar -xJf "${TARBALL}" --strip-components=1 -C "${SRC_DIR}"
   rm -f "${TARBALL}"
@@ -313,10 +380,62 @@ while IFS= read -r patch_file; do
   patch -d "${SRC_DIR}" -p1 < "${ENGINE_DIR}/patches/${patch_file}"
 done < "${ENGINE_DIR}/patches/series"
 
-# Generate GN build directory.
+# 8. GNU Guix / FSDG source pruning + system library unbundling.
+echo "Running FSDG pruning (Guix %denied-files + bundled libs + opaque blobs)..."
+python3 "${SCRIPT_DIR}/prune_fsdg.py" \
+  --src "${SRC_DIR}" \
+  --denied-list "${ENGINE_DIR}/fsdg_denied_paths.txt" \
+  --system-libs "${ENGINE_DIR}/system_libs.txt"
+
+echo "Replacing bundled GN files with system library shims..."
+mapfile -t SYS_LIBS < <(grep -v '^[[:space:]]*#' "${ENGINE_DIR}/system_libs.txt" | awk 'NF {print $1}')
+python3 "${SRC_DIR}/build/linux/unbundle/replace_gn_files.py" \
+  --system-libraries "${SYS_LIBS[@]}"
+
+# 9. Strict pre-build FSDG source tree audit gate (must find 0 blobs/denied paths).
+python3 "${SCRIPT_DIR}/audit_fsdg_sources.py" \
+  --repo-root "${REPO_ROOT}" \
+  --tree "${SRC_DIR}" \
+  --report "${FSDG_REPORT}"
+
+# Link system nodejs into the path Chromium build scripts expect (symlink only,
+# created strictly after the FSDG source tree audit passes).
+if command -v node >/dev/null 2>&1; then
+  mkdir -p "${SRC_DIR}/third_party/node/linux/node-linux-x64/bin" \
+           "${SRC_DIR}/third_party/node/linux/node-linux-arm64/bin"
+  ln -sf "$(command -v node)" "${SRC_DIR}/third_party/node/linux/node-linux-x64/bin/node"
+  ln -sf "$(command -v node)" "${SRC_DIR}/third_party/node/linux/node-linux-arm64/bin/node"
+fi
+
+# 10. Generate GN build directory using strictly system FOSS toolchains (no depot_tools).
 OUT_DIR="${SRC_DIR}/out/Release_${TARGET_CPU}"
 mkdir -p "${OUT_DIR}"
 cp "${ENGINE_DIR}/args.gn" "${OUT_DIR}/args.gn"
-echo "target_cpu = \"${TARGET_CPU}\"" >> "${OUT_DIR}/args.gn"
+
+CLANG_BIN="$(command -v clang)"
+CLANG_PREFIX="$(cd "$(dirname "${CLANG_BIN}")/.." && pwd)"
+CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
+{
+  echo "target_cpu = \"${TARGET_CPU}\""
+  echo "clang_base_path = \"${CLANG_PREFIX}\""
+  echo "clang_version = ${CLANG_MAJOR}"
+} >> "${OUT_DIR}/args.gn"
+
+if command -v rustc >/dev/null 2>&1; then
+  RUST_SYSROOT="$(rustc --print sysroot)"
+  RUSTC_VER="$(rustc --version)"
+  echo "rust_sysroot_absolute = \"${RUST_SYSROOT}\"" >> "${OUT_DIR}/args.gn"
+  echo "rustc_version = \"${RUSTC_VER}\"" >> "${OUT_DIR}/args.gn"
+fi
+if command -v bindgen >/dev/null 2>&1; then
+  BINDGEN_ROOT="$(cd "$(dirname "$(command -v bindgen)")/.." && pwd)"
+  echo "rust_bindgen_root = \"${BINDGEN_ROOT}\"" >> "${OUT_DIR}/args.gn"
+fi
+
+export CC="${CLANG_BIN}"
+export CXX="$(command -v clang++)"
+export AR="$(command -v llvm-ar || command -v ar)"
+export NM="$(command -v llvm-nm || command -v nm)"
+
 (cd "${SRC_DIR}" && gn gen "${OUT_DIR}")
-echo "Prepared build tree at ${OUT_DIR}"
+echo "Prepared FSDG-verified build tree at ${OUT_DIR}"

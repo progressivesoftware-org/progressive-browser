@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Paths unconditionally purged from the Chromium source tree before gn gen
+# to enforce GNU Guix / FSF FSDG source freedom parity:
+# - Non-free assets (e.g. HarveyRayner.svg in blink/perf_tests)
+# - Prebuilt third-party binaries, models, and Google-supplied toolchains
+# - Proprietary DRM / Widevine CDM integration artifacts
+
+# 1. GNU Guix %denied-files (gnu/packages/chromium.scm)
+third_party/blink/perf_tests
+third_party/devtools-frontend/src/node_modules/esbuild
+third_party/oak/src/mcp
+third_party/tflite/src/tensorflow/lite/experimental/acceleration/compatibility
+third_party/tflite/src/tensorflow/lite/experimental/acceleration/mini_benchmark/models
+
+# 2. Prebuilt Google toolchains, sysroots, and binary PGO profiles (strictly forbidden)
+third_party/llvm-build
+third_party/rust-toolchain
+third_party/node/linux
+third_party/node/mac
+third_party/node/win
+build/linux/debian_bullseye_amd64-sysroot
+build/linux/debian_bullseye_arm64-sysroot
+build/linux/debian_sid_amd64-sysroot
+build/linux/debian_sid_arm64-sysroot
+chrome/build/pgo_profiles
+
+# 3. Proprietary Widevine CDM / DRM binary stubs & non-free unrar
+third_party/widevine/cdm/linux
+third_party/widevine/cdm/mac
+third_party/widevine/cdm/win
+third_party/unrar

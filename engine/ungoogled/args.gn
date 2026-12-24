@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Hardened GN arguments for Progressive Browser Stage 1b (Ungoogled-CEF Linux).
-# Tuned for privacy (ungoogled baseline) and 16 GB RAM free GitHub Actions runners.
+# Hardened FSDG / GNU Guix-grade GN arguments for Progressive Browser Stage 1b.
+# Enforces zero Google prebuilt toolchains/sysroots, zero DRM/CDM/Widevine,
+# zero Safe Browsing / unrar / Google APIs, system library unbundling, and
+# memory-safe compilation on 16 GB RAM free GitHub Actions runners.
 
 # ---- Build type & CI memory safety ----
 is_debug = false
@@ -10,19 +12,38 @@ dcheck_always_on = false
 symbol_level = 0
 blink_symbol_level = 0
 v8_symbol_level = 0
+v8_enable_backtrace = false
+v8_drumbrake_bounds_checks = true
+v8_use_metagen_instance_types = false
 use_thin_lto = false
 chrome_pgo_phase = 0
 enable_precompiled_headers = false
 treat_warnings_as_errors = false
+fatal_linker_warnings = false
 use_lld = true
-use_sysroot = true
+is_cfi = false
+enable_iterator_debugging = false
+blink_enable_generated_code_formatting = false
+optimize_webui = false
 
-# ---- Ungoogled / Privacy hardening ----
+# ---- Pure FOSS / System Toolchain (GNU Guix FSDG parity: zero Google blobs) ----
+use_sysroot = false
+use_custom_libcxx = false
+custom_toolchain = "//build/toolchain/linux/unbundle:default"
+host_toolchain = "//build/toolchain/linux/unbundle:default"
+is_clang = true
+clang_use_chrome_plugins = false
+clang_warning_suppression_file = ""
+use_unofficial_version_number = false
+
+# ---- Ungoogled / Privacy / FSDG hardening ----
 google_api_key = ""
 google_default_client_id = ""
 google_default_client_secret = ""
 use_official_google_api_keys = false
+disable_fieldtrial_testing_config = true
 safe_browsing_mode = 0
+safe_browsing_use_unrar = false
 enable_reporting = false
 enable_mdns = false
 enable_service_discovery = false
@@ -31,26 +52,47 @@ enable_remoting = false
 enable_reading_list = false
 enable_vr = false
 enable_nacl = false
-enable_widevine = false
-bundle_widevine_cdm = false
+enable_enterprise_companion = false
 enable_hangout_services_extension = false
 enable_clickonce = false
 enable_gwp_asan = false
 enable_rust_crash = false
 enable_background_mode = false
 enable_background_contents = false
+webnn_use_tflite = false
+webnn_use_litert = false
+build_tflite_with_xnnpack = false
 
-# ---- Pure FOSS media baseline ----
+# ---- Zero DRM / CDM / Proprietary Codecs (Strict FSDG baseline) ----
+enable_widevine = false
+bundle_widevine_cdm = false
+enable_library_cdms = false
+enable_cdm_host_verification = false
+enable_cdm_storage_id = false
 proprietary_codecs = false
 ffmpeg_branding = "Chromium"
 
+# ---- Skip unused test harnesses to reduce build size & attack surface ----
+build_dawn_tests = false
+angle_has_histograms = false
+angle_build_tests = false
+build_angle_perftests = false
+enable_perfetto_unittests = false
+skia_enable_skshapper_tests = false
+tint_build_unittests = false
+enable_nocompile_tests = false
+enable_screen_ai_browsertests = false
+use_qt5 = false
+use_qt6 = false
+
 # ---- CEF Alloy / OSR Linux configuration ----
 enable_cef = true
-is_clang = true
 use_ozone = true
 ozone_platform_x11 = true
 ozone_platform_wayland = true
 ozone_platform_headless = true
+rtc_use_pipewire = true
+rtc_link_pipewire = true
 enable_print_preview = false
 enable_extensions = false
 enable_pdf = true

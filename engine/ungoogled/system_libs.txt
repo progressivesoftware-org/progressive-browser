@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# System libraries unbundled via Chromium's build/linux/unbundle/replace_gn_files.py
+# (aligned with GNU Guix gnu/packages/chromium.scm and Ubuntu 24.04 FOSS packages).
+# Validated automatically against upstream Chromium's replace_gn_files.py in CI.
+brotli
+dav1d
+flac
+fontconfig
+freetype
+harfbuzz
+libdrm
+libjpeg
+libpng
+libwebp
+libxml
+libxslt
+opus
+zlib
+zstd
