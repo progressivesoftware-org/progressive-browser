@@ -91,7 +91,7 @@ if [ ! -x /usr/local/bin/gn ]; then
 #define LAST_COMMIT_POSITION "2300 (progressive-browser-foss)"
 #endif
 EOF
-    ninja -C out -j"$(nproc)"
+    ninja -C out -j"$(nproc)" gn
     sudo install -m 0755 out/gn /usr/local/bin/gn
   )
   rm -rf "${GN_SRC}"
