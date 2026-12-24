@@ -348,13 +348,52 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     if (const auto *v = root->get("default_zoom_percent"); v && v->as_int())
       state.prefs.default_zoom_percent =
           static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 50, 200));
+    if (const auto *v = root->get("zoom_text_only"); v && v->as_bool())
+      state.prefs.zoom_text_only = *v->as_bool();
     if (const auto *v = root->get("open_links_in_tabs"); v && v->as_bool())
       state.prefs.open_links_in_tabs = *v->as_bool();
     if (const auto *v = root->get("switch_to_new_tabs"); v && v->as_bool())
       state.prefs.switch_to_new_tabs = *v->as_bool();
+    if (const auto *v = root->get("confirm_close_multiple_tabs");
+        v && v->as_bool())
+      state.prefs.confirm_close_multiple_tabs = *v->as_bool();
+    if (const auto *v = root->get("enable_container_tabs"); v && v->as_bool())
+      state.prefs.enable_container_tabs = *v->as_bool();
+    if (const auto *v = root->get("downloads_always_ask"); v && v->as_bool())
+      state.prefs.downloads_always_ask = *v->as_bool();
     if (const auto *v = root->get("downloads_dir");
         v && v->as_string() && !v->as_string()->empty())
       state.prefs.downloads_dir = *v->as_string();
+    if (const auto *v = root->get("default_font_family");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.default_font_family = *v->as_string();
+    if (const auto *v = root->get("default_font_size"); v && v->as_int())
+      state.prefs.default_font_size =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 10, 32));
+    if (const auto *v = root->get("accept_languages");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.accept_languages = *v->as_string();
+    if (const auto *v = root->get("spellcheck_enabled"); v && v->as_bool())
+      state.prefs.spellcheck_enabled = *v->as_bool();
+    if (const auto *v = root->get("browsing_autoscroll"); v && v->as_bool())
+      state.prefs.browsing_autoscroll = *v->as_bool();
+    if (const auto *v = root->get("browsing_smooth_scroll"); v && v->as_bool())
+      state.prefs.browsing_smooth_scroll = *v->as_bool();
+    if (const auto *v = root->get("caret_browsing"); v && v->as_bool())
+      state.prefs.caret_browsing = *v->as_bool();
+    if (const auto *v = root->get("find_as_you_type"); v && v->as_bool())
+      state.prefs.find_as_you_type = *v->as_bool();
+    if (const auto *v = root->get("proxy_mode"); v && v->as_int())
+      state.prefs.proxy_mode =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 3));
+    if (const auto *v = root->get("proxy_server"); v && v->as_string())
+      state.prefs.proxy_server = *v->as_string();
+    if (const auto *v = root->get("doh_mode"); v && v->as_int())
+      state.prefs.doh_mode =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
+    if (const auto *v = root->get("doh_provider");
+        v && v->as_string() && !v->as_string()->empty())
+      state.prefs.doh_provider = *v->as_string();
     if (const auto *v = root->get("homepage_url");
         v && v->as_string() && !v->as_string()->empty())
       state.prefs.homepage_url = *v->as_string();
@@ -371,6 +410,9 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.search_engine = *v->as_string();
     if (const auto *v = root->get("separate_search_bar"); v && v->as_bool())
       state.prefs.separate_search_bar = *v->as_bool();
+    if (const auto *v = root->get("provide_search_suggestions");
+        v && v->as_bool())
+      state.prefs.provide_search_suggestions = *v->as_bool();
     if (const auto *v = root->get("suggest_open_tabs"); v && v->as_bool())
       state.prefs.suggest_open_tabs = *v->as_bool();
     if (const auto *v = root->get("suggest_bookmarks"); v && v->as_bool())
@@ -379,7 +421,9 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.suggest_history = *v->as_bool();
     if (const auto *v = root->get("tracking_protection"); v && v->as_int())
       state.prefs.tracking_protection =
-          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 3));
+    if (const auto *v = root->get("block_tracking_content"); v && v->as_bool())
+      state.prefs.block_tracking_content = *v->as_bool();
     if (const auto *v = root->get("https_only"); v && v->as_bool())
       state.prefs.https_only = *v->as_bool();
     if (const auto *v = root->get("send_dnt"); v && v->as_bool())
@@ -400,10 +444,33 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     if (const auto *v = root->get("webrtc_disable_non_proxied_udp");
         v && v->as_bool())
       state.prefs.webrtc_disable_non_proxied_udp = *v->as_bool();
+    if (const auto *v = root->get("perm_geolocation"); v && v->as_int())
+      state.prefs.perm_geolocation =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 1, 3));
+    if (const auto *v = root->get("perm_camera"); v && v->as_int())
+      state.prefs.perm_camera =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 1, 3));
+    if (const auto *v = root->get("perm_microphone"); v && v->as_int())
+      state.prefs.perm_microphone =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 1, 3));
+    if (const auto *v = root->get("perm_notifications"); v && v->as_int())
+      state.prefs.perm_notifications =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 1, 3));
+    if (const auto *v = root->get("perm_autoplay"); v && v->as_int())
+      state.prefs.perm_autoplay =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
+    if (const auto *v = root->get("perm_clipboard"); v && v->as_int())
+      state.prefs.perm_clipboard =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 1, 3));
+    if (const auto *v = root->get("history_mode"); v && v->as_int())
+      state.prefs.history_mode =
+          static_cast<int>(std::clamp<std::int64_t>(*v->as_int(), 0, 2));
     if (const auto *v = root->get("save_history"); v && v->as_bool())
       state.prefs.save_history = *v->as_bool();
     if (const auto *v = root->get("clear_history_on_close"); v && v->as_bool())
       state.prefs.clear_history_on_close = *v->as_bool();
+    if (const auto *v = root->get("clear_cookies_on_close"); v && v->as_bool())
+      state.prefs.clear_cookies_on_close = *v->as_bool();
     if (const auto *v = root->get("ephemeral_engine_cache"); v && v->as_bool())
       state.prefs.ephemeral_engine_cache = *v->as_bool();
     if (state.vertical_tabs)
@@ -567,9 +634,25 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"sidebar_expanded\": " + bstr(state.sidebar_expanded) + ",\n";
   prefs_json += "  \"restore_session\": " + bstr(state.prefs.restore_session) + ",\n";
   prefs_json += "  \"default_zoom_percent\": " + std::to_string(state.prefs.default_zoom_percent) + ",\n";
+  prefs_json += "  \"zoom_text_only\": " + bstr(state.prefs.zoom_text_only) + ",\n";
   prefs_json += "  \"open_links_in_tabs\": " + bstr(state.prefs.open_links_in_tabs) + ",\n";
   prefs_json += "  \"switch_to_new_tabs\": " + bstr(state.prefs.switch_to_new_tabs) + ",\n";
+  prefs_json += "  \"confirm_close_multiple_tabs\": " + bstr(state.prefs.confirm_close_multiple_tabs) + ",\n";
+  prefs_json += "  \"enable_container_tabs\": " + bstr(state.prefs.enable_container_tabs) + ",\n";
+  prefs_json += "  \"downloads_always_ask\": " + bstr(state.prefs.downloads_always_ask) + ",\n";
   prefs_json += "  \"downloads_dir\": " + detail::escape_json(state.prefs.downloads_dir) + ",\n";
+  prefs_json += "  \"default_font_family\": " + detail::escape_json(state.prefs.default_font_family) + ",\n";
+  prefs_json += "  \"default_font_size\": " + std::to_string(state.prefs.default_font_size) + ",\n";
+  prefs_json += "  \"accept_languages\": " + detail::escape_json(state.prefs.accept_languages) + ",\n";
+  prefs_json += "  \"spellcheck_enabled\": " + bstr(state.prefs.spellcheck_enabled) + ",\n";
+  prefs_json += "  \"browsing_autoscroll\": " + bstr(state.prefs.browsing_autoscroll) + ",\n";
+  prefs_json += "  \"browsing_smooth_scroll\": " + bstr(state.prefs.browsing_smooth_scroll) + ",\n";
+  prefs_json += "  \"caret_browsing\": " + bstr(state.prefs.caret_browsing) + ",\n";
+  prefs_json += "  \"find_as_you_type\": " + bstr(state.prefs.find_as_you_type) + ",\n";
+  prefs_json += "  \"proxy_mode\": " + std::to_string(state.prefs.proxy_mode) + ",\n";
+  prefs_json += "  \"proxy_server\": " + detail::escape_json(state.prefs.proxy_server) + ",\n";
+  prefs_json += "  \"doh_mode\": " + std::to_string(state.prefs.doh_mode) + ",\n";
+  prefs_json += "  \"doh_provider\": " + detail::escape_json(state.prefs.doh_provider) + ",\n";
   prefs_json += "  \"homepage_url\": " + detail::escape_json(state.prefs.homepage_url) + ",\n";
   prefs_json += "  \"newtab_use_home\": " + bstr(state.prefs.newtab_use_home) + ",\n";
   prefs_json += "  \"home_show_search\": " + bstr(state.prefs.home_show_search) + ",\n";
@@ -577,10 +660,12 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"home_show_recent\": " + bstr(state.prefs.home_show_recent) + ",\n";
   prefs_json += "  \"search_engine\": " + detail::escape_json(state.prefs.search_engine) + ",\n";
   prefs_json += "  \"separate_search_bar\": " + bstr(state.prefs.separate_search_bar) + ",\n";
+  prefs_json += "  \"provide_search_suggestions\": " + bstr(state.prefs.provide_search_suggestions) + ",\n";
   prefs_json += "  \"suggest_open_tabs\": " + bstr(state.prefs.suggest_open_tabs) + ",\n";
   prefs_json += "  \"suggest_bookmarks\": " + bstr(state.prefs.suggest_bookmarks) + ",\n";
   prefs_json += "  \"suggest_history\": " + bstr(state.prefs.suggest_history) + ",\n";
   prefs_json += "  \"tracking_protection\": " + std::to_string(state.prefs.tracking_protection) + ",\n";
+  prefs_json += "  \"block_tracking_content\": " + bstr(state.prefs.block_tracking_content) + ",\n";
   prefs_json += "  \"https_only\": " + bstr(state.prefs.https_only) + ",\n";
   prefs_json += "  \"send_dnt\": " + bstr(state.prefs.send_dnt) + ",\n";
   prefs_json += "  \"send_gpc\": " + bstr(state.prefs.send_gpc) + ",\n";
@@ -590,8 +675,16 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"block_popups\": " + bstr(state.prefs.block_popups) + ",\n";
   prefs_json += "  \"javascript_enabled\": " + bstr(state.prefs.javascript_enabled) + ",\n";
   prefs_json += "  \"webrtc_disable_non_proxied_udp\": " + bstr(state.prefs.webrtc_disable_non_proxied_udp) + ",\n";
+  prefs_json += "  \"perm_geolocation\": " + std::to_string(state.prefs.perm_geolocation) + ",\n";
+  prefs_json += "  \"perm_camera\": " + std::to_string(state.prefs.perm_camera) + ",\n";
+  prefs_json += "  \"perm_microphone\": " + std::to_string(state.prefs.perm_microphone) + ",\n";
+  prefs_json += "  \"perm_notifications\": " + std::to_string(state.prefs.perm_notifications) + ",\n";
+  prefs_json += "  \"perm_autoplay\": " + std::to_string(state.prefs.perm_autoplay) + ",\n";
+  prefs_json += "  \"perm_clipboard\": " + std::to_string(state.prefs.perm_clipboard) + ",\n";
+  prefs_json += "  \"history_mode\": " + std::to_string(state.prefs.history_mode) + ",\n";
   prefs_json += "  \"save_history\": " + bstr(state.prefs.save_history) + ",\n";
   prefs_json += "  \"clear_history_on_close\": " + bstr(state.prefs.clear_history_on_close) + ",\n";
+  prefs_json += "  \"clear_cookies_on_close\": " + bstr(state.prefs.clear_cookies_on_close) + ",\n";
   prefs_json += "  \"ephemeral_engine_cache\": " + bstr(state.prefs.ephemeral_engine_cache) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))

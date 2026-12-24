@@ -59,6 +59,7 @@ static int g_download_count = 0;
 static pthread_mutex_t g_policy_mu = PTHREAD_MUTEX_INITIALIZER;
 static pb_engine_policy g_policy = {
     .tracking_protection = 1,
+    .block_tracking_content = 1,
     .https_only = 0,
     .send_dnt = 1,
     .send_gpc = 1,
@@ -68,7 +69,24 @@ static pb_engine_policy g_policy = {
     .javascript_enabled = 1,
     .webrtc_disable_non_proxied_udp = 1,
     .block_popups = 1,
+    .downloads_always_ask = 0,
     .downloads_dir = "~/Downloads",
+    .default_font_family = "Sans-serif",
+    .default_font_size = 16,
+    .accept_languages = "en-US,en",
+    .spellcheck_enabled = 1,
+    .caret_browsing = 0,
+    .smooth_scroll = 1,
+    .proxy_mode = 0,
+    .proxy_server = "",
+    .doh_mode = 1,
+    .doh_template = "https://mozilla.cloudflare-dns.com/dns-query",
+    .perm_geolocation = 3,
+    .perm_camera = 3,
+    .perm_microphone = 3,
+    .perm_notifications = 2,
+    .perm_autoplay = 1,
+    .perm_clipboard = 3,
 };
 
 static pb_engine_policy snapshot_policy(void) {
@@ -911,7 +929,7 @@ static int CEF_CALLBACK download_on_before_download(
   if (callback) {
     cef_string_t cef_path = {0};
     set_cef_string(&cef_path, full_path);
-    callback->cont(callback, &cef_path, 0);
+    callback->cont(callback, &cef_path, pol.downloads_always_ask ? 1 : 0);
     cef_string_clear(&cef_path);
     callback->base.release(&callback->base);
   }
@@ -1004,13 +1022,17 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
     if (u)
       cef_string_userfree_free(u);
 
+    int effective_etp =
+        pol.tracking_protection == 3
+            ? (pol.block_tracking_content ? 1 : 0)
+            : pol.tracking_protection;
     if (pol.block_hyperlink_auditing && rtype == RT_PING) {
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
-    } else if (pol.tracking_protection > 0 && rtype != RT_MAIN_FRAME &&
-               is_tracker_url(url_buf, pol.tracking_protection)) {
+    } else if (effective_etp > 0 && rtype != RT_MAIN_FRAME &&
+               is_tracker_url(url_buf, effective_etp)) {
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
@@ -1045,6 +1067,14 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         cef_string_t k = {0}, v = {0};
         set_cef_string(&k, "Sec-GPC");
         set_cef_string(&v, "1");
+        request->set_header_by_name(request, &k, &v, 1);
+        cef_string_clear(&k);
+        cef_string_clear(&v);
+      }
+      if (pol.accept_languages[0] != '\0') {
+        cef_string_t k = {0}, v = {0};
+        set_cef_string(&k, "Accept-Language");
+        set_cef_string(&v, pol.accept_languages);
         request->set_header_by_name(request, &k, &v, 1);
         cef_string_clear(&k);
         cef_string_clear(&v);
@@ -1309,6 +1339,50 @@ static void set_pref_str(cef_preference_manager_t *pm, const char *key,
   cef_string_clear(&err);
 }
 
+static void set_pref_proxy(cef_preference_manager_t *pm, int mode,
+                           const char *server) {
+  if (!pm)
+    return;
+  cef_dictionary_value_t *dict = cef_dictionary_value_create();
+  if (!dict)
+    return;
+  const char *mode_str = "direct";
+  if (mode == 1)
+    mode_str = "auto_detect";
+  else if (mode == 2)
+    mode_str = "system";
+  else if (mode == 3 && server && server[0] != '\0')
+    mode_str = "fixed_servers";
+
+  cef_string_t mk = {0}, mv = {0};
+  set_cef_string(&mk, "mode");
+  set_cef_string(&mv, mode_str);
+  dict->set_string(dict, &mk, &mv);
+  cef_string_clear(&mk);
+  cef_string_clear(&mv);
+
+  if (mode == 3 && server && server[0] != '\0') {
+    cef_string_t sk = {0}, sv = {0};
+    set_cef_string(&sk, "server");
+    set_cef_string(&sv, server);
+    dict->set_string(dict, &sk, &sv);
+    cef_string_clear(&sk);
+    cef_string_clear(&sv);
+  }
+
+  cef_value_t *v = cef_value_create();
+  if (!v) {
+    dict->base.release(&dict->base);
+    return;
+  }
+  v->set_dictionary(v, dict);
+  cef_string_t k = {0}, err = {0};
+  set_cef_string(&k, "proxy");
+  pm->set_preference(pm, &k, v, &err);
+  cef_string_clear(&k);
+  cef_string_clear(&err);
+}
+
 static void apply_prefs_to_context(cef_request_context_t *ctx,
                                    const pb_engine_policy *pol) {
   if (!ctx || !pol)
@@ -1325,6 +1399,37 @@ static void apply_prefs_to_context(cef_request_context_t *ctx,
   set_pref_str(pm, "webrtc.ip_handling_policy",
                pol->webrtc_disable_non_proxied_udp ? "disable_non_proxied_udp"
                                                    : "default");
+  // Permissions (1=Allow, 2=Block, 3=Ask)
+  set_pref_int(pm, "profile.default_content_setting_values.geolocation",
+               pol->perm_geolocation > 0 ? pol->perm_geolocation : 3);
+  set_pref_int(pm, "profile.default_content_setting_values.media_stream_camera",
+               pol->perm_camera > 0 ? pol->perm_camera : 3);
+  set_pref_int(pm, "profile.default_content_setting_values.media_stream_mic",
+               pol->perm_microphone > 0 ? pol->perm_microphone : 3);
+  set_pref_int(pm, "profile.default_content_setting_values.notifications",
+               pol->perm_notifications > 0 ? pol->perm_notifications : 2);
+  set_pref_int(pm, "profile.default_content_setting_values.sound",
+               pol->perm_autoplay >= 1 ? 2 : 1);
+  set_pref_int(pm, "profile.default_content_setting_values.clipboard",
+               pol->perm_clipboard > 0 ? pol->perm_clipboard : 3);
+  // Language, fonts, and browsing accessibility
+  if (pol->default_font_size >= 10 && pol->default_font_size <= 32)
+    set_pref_int(pm, "webkit.webprefs.default_font_size",
+                 pol->default_font_size);
+  if (pol->default_font_family[0] != '\0')
+    set_pref_str(pm, "webkit.webprefs.fonts.standard.Zyyy",
+                 pol->default_font_family);
+  if (pol->accept_languages[0] != '\0')
+    set_pref_str(pm, "intl.accept_languages", pol->accept_languages);
+  set_pref_bool(pm, "browser.enable_spellchecking", pol->spellcheck_enabled);
+  set_pref_bool(pm, "settings.a11y.enable_caret_browsing", pol->caret_browsing);
+  // Network Settings: live Proxy & DNS-over-HTTPS
+  set_pref_proxy(pm, pol->proxy_mode, pol->proxy_server);
+  const char *doh_str =
+      pol->doh_mode == 2 ? "secure" : (pol->doh_mode == 1 ? "automatic" : "off");
+  set_pref_str(pm, "dns_over_https.mode", doh_str);
+  if (pol->doh_mode > 0 && pol->doh_template[0] != '\0')
+    set_pref_str(pm, "dns_over_https.templates", pol->doh_template);
 }
 
 void pb_engine_apply_policy(const pb_engine_policy *policy) {
@@ -1590,6 +1695,10 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   bsettings.background_color = 0xFFFFFFFFu;
   bsettings.javascript =
       pol.javascript_enabled ? STATE_ENABLED : STATE_DISABLED;
+  if (pol.default_font_size >= 10 && pol.default_font_size <= 32)
+    bsettings.default_font_size = pol.default_font_size;
+  if (pol.default_font_family[0] != '\0')
+    set_cef_string(&bsettings.standard_font_family, pol.default_font_family);
 
   cef_string_t cef_url = {0};
   set_cef_string(&cef_url, url && url[0] ? url : "about:blank");
@@ -1599,6 +1708,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   cef_browser_t *created = cef_browser_host_create_browser_sync(
       &win_info, &tab->client.base, &cef_url, &bsettings, NULL, req_ctx);
   cef_string_clear(&cef_url);
+  cef_string_clear(&bsettings.standard_font_family);
 
   if (!created) {
     tab_release(tab);

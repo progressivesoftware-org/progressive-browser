@@ -63,6 +63,7 @@ struct download_snapshot {
 
 struct engine_policy {
   int tracking_protection = 1;
+  bool block_tracking_content = true;
   bool https_only = false;
   bool send_dnt = true;
   bool send_gpc = true;
@@ -72,7 +73,24 @@ struct engine_policy {
   bool javascript_enabled = true;
   bool webrtc_disable_non_proxied_udp = true;
   bool block_popups = true;
+  bool downloads_always_ask = false;
   std::string downloads_dir = "~/Downloads";
+  std::string default_font_family = "Sans-serif";
+  int default_font_size = 16;
+  std::string accept_languages = "en-US,en";
+  bool spellcheck_enabled = true;
+  bool caret_browsing = false;
+  bool smooth_scroll = true;
+  int proxy_mode = 0;
+  std::string proxy_server;
+  int doh_mode = 1;
+  std::string doh_template = "https://mozilla.cloudflare-dns.com/dns-query";
+  int perm_geolocation = 3;
+  int perm_camera = 3;
+  int perm_microphone = 3;
+  int perm_notifications = 2;
+  int perm_autoplay = 1;
+  int perm_clipboard = 3;
 };
 
 class live_backend {
@@ -113,7 +131,15 @@ public:
 
   void apply_policy(const engine_policy &pol) {
     pb_engine_policy raw{};
+    const auto copy_str = [](char *dst, std::size_t cap,
+                             const std::string &src) {
+      const std::size_t n = std::min(src.size(), cap - 1);
+      if (n > 0)
+        std::memcpy(dst, src.data(), n);
+      dst[n] = '\0';
+    };
     raw.tracking_protection = pol.tracking_protection;
+    raw.block_tracking_content = pol.block_tracking_content ? 1 : 0;
     raw.https_only = pol.https_only ? 1 : 0;
     raw.send_dnt = pol.send_dnt ? 1 : 0;
     raw.send_gpc = pol.send_gpc ? 1 : 0;
@@ -124,10 +150,26 @@ public:
     raw.webrtc_disable_non_proxied_udp =
         pol.webrtc_disable_non_proxied_udp ? 1 : 0;
     raw.block_popups = pol.block_popups ? 1 : 0;
-    const std::size_t n =
-        std::min(pol.downloads_dir.size(), sizeof(raw.downloads_dir) - 1);
-    std::memcpy(raw.downloads_dir, pol.downloads_dir.data(), n);
-    raw.downloads_dir[n] = '\0';
+    raw.downloads_always_ask = pol.downloads_always_ask ? 1 : 0;
+    copy_str(raw.downloads_dir, sizeof(raw.downloads_dir), pol.downloads_dir);
+    copy_str(raw.default_font_family, sizeof(raw.default_font_family),
+             pol.default_font_family);
+    raw.default_font_size = pol.default_font_size;
+    copy_str(raw.accept_languages, sizeof(raw.accept_languages),
+             pol.accept_languages);
+    raw.spellcheck_enabled = pol.spellcheck_enabled ? 1 : 0;
+    raw.caret_browsing = pol.caret_browsing ? 1 : 0;
+    raw.smooth_scroll = pol.smooth_scroll ? 1 : 0;
+    raw.proxy_mode = pol.proxy_mode;
+    copy_str(raw.proxy_server, sizeof(raw.proxy_server), pol.proxy_server);
+    raw.doh_mode = pol.doh_mode;
+    copy_str(raw.doh_template, sizeof(raw.doh_template), pol.doh_template);
+    raw.perm_geolocation = pol.perm_geolocation;
+    raw.perm_camera = pol.perm_camera;
+    raw.perm_microphone = pol.perm_microphone;
+    raw.perm_notifications = pol.perm_notifications;
+    raw.perm_autoplay = pol.perm_autoplay;
+    raw.perm_clipboard = pol.perm_clipboard;
     pb_engine_apply_policy(&raw);
   }
 

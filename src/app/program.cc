@@ -186,6 +186,7 @@ struct program {
   void sync_engine_policy() {
     engine::engine_policy pol{
         .tracking_protection = state.prefs.tracking_protection,
+        .block_tracking_content = state.prefs.block_tracking_content,
         .https_only = state.prefs.https_only,
         .send_dnt = state.prefs.send_dnt,
         .send_gpc = state.prefs.send_gpc,
@@ -196,7 +197,25 @@ struct program {
         .webrtc_disable_non_proxied_udp =
             state.prefs.webrtc_disable_non_proxied_udp,
         .block_popups = state.prefs.block_popups,
+        .downloads_always_ask = state.prefs.downloads_always_ask,
         .downloads_dir = state.prefs.downloads_dir,
+        .default_font_family = state.prefs.default_font_family,
+        .default_font_size = state.prefs.default_font_size,
+        .accept_languages = state.prefs.accept_languages,
+        .spellcheck_enabled = state.prefs.spellcheck_enabled,
+        .caret_browsing = state.prefs.caret_browsing,
+        .smooth_scroll = state.prefs.browsing_smooth_scroll,
+        .proxy_mode = state.prefs.proxy_mode,
+        .proxy_server = state.prefs.proxy_server,
+        .doh_mode = state.prefs.doh_mode,
+        .doh_template =
+            std::string(doh_provider_template(state.prefs.doh_provider)),
+        .perm_geolocation = state.prefs.perm_geolocation,
+        .perm_camera = state.prefs.perm_camera,
+        .perm_microphone = state.prefs.perm_microphone,
+        .perm_notifications = state.prefs.perm_notifications,
+        .perm_autoplay = state.prefs.perm_autoplay,
+        .perm_clipboard = state.prefs.perm_clipboard,
     };
     engine.apply_policy(pol);
   }
@@ -204,6 +223,8 @@ struct program {
   void closing() {
     if (state.prefs.clear_history_on_close)
       state.history_log.clear();
+    if (state.prefs.clear_cookies_on_close)
+      engine.clear_cookies("all");
     flush_profile();
     engine.shutdown();
   }
@@ -265,22 +286,26 @@ struct program {
   void navigate_active(std::string target) {
     if (target.empty())
       return;
-    const bool looks_like_url =
-        target.find("://") != std::string::npos ||
-        target.starts_with("about:") || target.starts_with("data:") ||
-        (target.find(' ') == std::string::npos &&
-         (target.find('.') != std::string::npos ||
-          target.starts_with("localhost")));
-    if (!looks_like_url) {
-      target = build_search_url(state.prefs.search_engine, target);
-    } else if (target.find("://") == std::string::npos &&
-               !target.starts_with("about:") && !target.starts_with("data:")) {
-      target = "https://" + target;
-    } else if (state.prefs.https_only && target.starts_with("http://") &&
-               !target.starts_with("http://localhost") &&
-               !target.starts_with("http://127.") &&
-               !target.starts_with("http://[::1]")) {
-      target = "https://" + target.substr(7);
+    if (const auto sc = parse_search_shortcut(target)) {
+      target = build_search_url(sc->engine, sc->query);
+    } else {
+      const bool looks_like_url =
+          target.find("://") != std::string::npos ||
+          target.starts_with("about:") || target.starts_with("data:") ||
+          (target.find(' ') == std::string::npos &&
+           (target.find('.') != std::string::npos ||
+            target.starts_with("localhost")));
+      if (!looks_like_url) {
+        target = build_search_url(state.prefs.search_engine, target);
+      } else if (target.find("://") == std::string::npos &&
+                 !target.starts_with("about:") && !target.starts_with("data:")) {
+        target = "https://" + target;
+      } else if (state.prefs.https_only && target.starts_with("http://") &&
+                 !target.starts_with("http://localhost") &&
+                 !target.starts_with("http://127.") &&
+                 !target.starts_with("http://[::1]")) {
+        target = "https://" + target.substr(7);
+      }
     }
 
     if (tab *active = state.current_tab()) {
@@ -615,6 +640,14 @@ struct program {
               dismiss_overlays();
               mark_dirty();
             },
+            [&](const set_vertical_tabs &r) {
+              state.vertical_tabs = r.enabled;
+              if (state.vertical_tabs) {
+                state.sidebar_open = true;
+                state.sidebar_expanded = true;
+              }
+              mark_dirty();
+            },
             [&](const set_sidebar_panel &r) {
               if (state.active_sidebar_panel == r.panel) {
                 state.active_sidebar_panel = sidebar_panel::none;
@@ -795,6 +828,7 @@ struct program {
             },
             [&](const set_prefs_section &r) {
               state.prefs_section = r.section;
+              ++state.prefs_section_rev;
               if (const tab *active = state.current_tab();
                   active && active->url != "about:preferences") {
                 open_or_focus_internal("about:preferences", "Settings");
@@ -817,6 +851,10 @@ struct program {
               }
               mark_dirty();
             },
+            [&](const toggle_pref_zoom_text_only &) {
+              state.prefs.zoom_text_only = !state.prefs.zoom_text_only;
+              mark_dirty();
+            },
             [&](const toggle_pref_open_links_in_tabs &) {
               state.prefs.open_links_in_tabs = !state.prefs.open_links_in_tabs;
               mark_dirty();
@@ -825,12 +863,122 @@ struct program {
               state.prefs.switch_to_new_tabs = !state.prefs.switch_to_new_tabs;
               mark_dirty();
             },
+            [&](const toggle_pref_confirm_close_tabs &) {
+              state.prefs.confirm_close_multiple_tabs =
+                  !state.prefs.confirm_close_multiple_tabs;
+              mark_dirty();
+            },
+            [&](const toggle_pref_container_tabs &) {
+              state.prefs.enable_container_tabs =
+                  !state.prefs.enable_container_tabs;
+              mark_dirty();
+            },
+            [&](const set_downloads_always_ask &r) {
+              state.prefs.downloads_always_ask = r.ask;
+              sync_engine_policy();
+              mark_dirty();
+            },
             [&](const set_downloads_dir &r) {
               if (!r.dir.empty()) {
                 state.prefs.downloads_dir = r.dir;
+                state.prefs.downloads_always_ask = false;
                 sync_engine_policy();
                 mark_dirty();
               }
+            },
+            [&](const cycle_default_font_family &) {
+              static constexpr std::array<const char *, 6> kFonts{
+                  "Sans-serif", "Serif", "Monospace",
+                  "Inter",      "Noto Sans", "DejaVu Sans"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kFonts.size(); ++i)
+                if (state.prefs.default_font_family == kFonts[i])
+                  idx = (i + 1) % kFonts.size();
+              state.prefs.default_font_family = kFonts[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_default_font_size &) {
+              static constexpr std::array<int, 7> kSizes{12, 14, 16, 18,
+                                                         20, 22, 24};
+              std::size_t idx = 2;
+              for (std::size_t i = 0; i < kSizes.size(); ++i)
+                if (state.prefs.default_font_size == kSizes[i])
+                  idx = (i + 1) % kSizes.size();
+              state.prefs.default_font_size = kSizes[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_accept_languages &) {
+              static constexpr std::array<const char *, 6> kLangs{
+                  "en-US,en",       "ru-RU,ru,en-US,en", "de-DE,de,en",
+                  "fr-FR,fr,en",    "ja-JP,ja,en",       "es-ES,es,en"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kLangs.size(); ++i)
+                if (state.prefs.accept_languages == kLangs[i])
+                  idx = (i + 1) % kLangs.size();
+              state.prefs.accept_languages = kLangs[idx];
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_spellcheck &) {
+              state.prefs.spellcheck_enabled = !state.prefs.spellcheck_enabled;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_autoscroll &) {
+              state.prefs.browsing_autoscroll =
+                  !state.prefs.browsing_autoscroll;
+              mark_dirty();
+            },
+            [&](const toggle_pref_smooth_scroll &) {
+              state.prefs.browsing_smooth_scroll =
+                  !state.prefs.browsing_smooth_scroll;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_caret_browsing &) {
+              state.prefs.caret_browsing = !state.prefs.caret_browsing;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_find_as_you_type &) {
+              state.prefs.find_as_you_type = !state.prefs.find_as_you_type;
+              mark_dirty();
+            },
+            [&](const set_proxy_mode &r) {
+              state.prefs.proxy_mode = std::clamp(r.mode, 0, 3);
+              sync_engine_policy();
+              state.privacy_feedback =
+                  "Proxy updated: " +
+                  std::string(proxy_mode_name(state.prefs.proxy_mode));
+              mark_dirty();
+            },
+            [&](const set_proxy_server &r) {
+              state.prefs.proxy_server = r.server;
+              if (!r.server.empty())
+                state.prefs.proxy_mode = 3;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  r.server.empty() ? "Manual proxy cleared"
+                                   : ("Proxy applied live: " + r.server);
+              mark_dirty();
+            },
+            [&](const set_doh_mode &r) {
+              state.prefs.doh_mode = std::clamp(r.mode, 0, 2);
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_doh_provider &) {
+              static constexpr std::array<const char *, 4> kDoh{
+                  "cloudflare", "quad9", "mullvad", "nextdns"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kDoh.size(); ++i)
+                if (state.prefs.doh_provider == kDoh[i])
+                  idx = (i + 1) % kDoh.size();
+              state.prefs.doh_provider = kDoh[idx];
+              sync_engine_policy();
+              mark_dirty();
             },
             [&](const set_homepage_url &r) {
               if (!r.url.empty()) {
@@ -838,8 +986,29 @@ struct program {
                 mark_dirty();
               }
             },
+            [&](const set_homepage_to_current &) {
+              for (const tab &t : state.tabs) {
+                if (!is_internal_page(t.url) && !t.url.empty()) {
+                  state.prefs.homepage_url = t.url;
+                  mark_dirty();
+                  break;
+                }
+              }
+            },
+            [&](const restore_home_defaults &) {
+              state.prefs.homepage_url = "about:newtab";
+              state.prefs.newtab_use_home = true;
+              state.prefs.home_show_search = true;
+              state.prefs.home_show_shortcuts = true;
+              state.prefs.home_show_recent = true;
+              mark_dirty();
+            },
             [&](const toggle_pref_newtab_use_home &) {
               state.prefs.newtab_use_home = !state.prefs.newtab_use_home;
+              mark_dirty();
+            },
+            [&](const set_newtab_use_home &r) {
+              state.prefs.newtab_use_home = r.use_home;
               mark_dirty();
             },
             [&](const toggle_pref_home_show_search &) {
@@ -860,8 +1029,28 @@ struct program {
                 mark_dirty();
               }
             },
+            [&](const cycle_search_engine &) {
+              static constexpr std::array<const char *, 6> kSeq{
+                  "duckduckgo", "startpage", "brave",
+                  "kagi",       "wikipedia", "google"};
+              std::size_t idx = 0;
+              for (std::size_t i = 0; i < kSeq.size(); ++i)
+                if (state.prefs.search_engine == kSeq[i])
+                  idx = (i + 1) % kSeq.size();
+              state.prefs.search_engine = kSeq[idx];
+              mark_dirty();
+            },
             [&](const toggle_pref_separate_search_bar &) {
               state.prefs.separate_search_bar = !state.prefs.separate_search_bar;
+              mark_dirty();
+            },
+            [&](const set_separate_search_bar &r) {
+              state.prefs.separate_search_bar = r.separate;
+              mark_dirty();
+            },
+            [&](const toggle_pref_search_suggestions &) {
+              state.prefs.provide_search_suggestions =
+                  !state.prefs.provide_search_suggestions;
               mark_dirty();
             },
             [&](const toggle_pref_suggest_open_tabs &) {
@@ -877,8 +1066,12 @@ struct program {
               mark_dirty();
             },
             [&](const set_tracking_protection &r) {
-              state.prefs.tracking_protection = std::clamp(r.level, 0, 2);
-              if (state.prefs.tracking_protection == 2) {
+              state.prefs.tracking_protection = std::clamp(r.level, 0, 3);
+              if (state.prefs.tracking_protection == 1) {
+                state.prefs.block_tracking_content = true;
+                state.prefs.block_hyperlink_auditing = true;
+              } else if (state.prefs.tracking_protection == 2) {
+                state.prefs.block_tracking_content = true;
                 state.prefs.block_third_party_cookies = true;
                 state.prefs.block_hyperlink_auditing = true;
                 state.prefs.send_gpc = true;
@@ -887,8 +1080,20 @@ struct program {
               sync_engine_policy();
               mark_dirty();
             },
+            [&](const toggle_pref_block_tracking_content &) {
+              state.prefs.block_tracking_content =
+                  !state.prefs.block_tracking_content;
+              state.prefs.tracking_protection = 3;
+              sync_engine_policy();
+              mark_dirty();
+            },
             [&](const toggle_pref_https_only &) {
               state.prefs.https_only = !state.prefs.https_only;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const set_https_only &r) {
+              state.prefs.https_only = r.enabled;
               sync_engine_policy();
               mark_dirty();
             },
@@ -907,13 +1112,32 @@ struct program {
               sync_engine_policy();
               mark_dirty();
             },
+            [&](const cycle_history_mode &) {
+              state.prefs.history_mode = (state.prefs.history_mode + 1) % 3;
+              if (state.prefs.history_mode == 0) {
+                state.prefs.save_history = true;
+                state.prefs.clear_history_on_close = false;
+              } else if (state.prefs.history_mode == 1) {
+                state.prefs.save_history = false;
+                state.prefs.clear_history_on_close = true;
+                state.prefs.clear_cookies_on_close = true;
+              }
+              mark_dirty();
+            },
             [&](const toggle_pref_save_history &) {
               state.prefs.save_history = !state.prefs.save_history;
+              state.prefs.history_mode = 2;
               mark_dirty();
             },
             [&](const toggle_pref_clear_history_on_close &) {
               state.prefs.clear_history_on_close =
                   !state.prefs.clear_history_on_close;
+              state.prefs.history_mode = 2;
+              mark_dirty();
+            },
+            [&](const toggle_pref_clear_cookies_on_close &) {
+              state.prefs.clear_cookies_on_close =
+                  !state.prefs.clear_cookies_on_close;
               mark_dirty();
             },
             [&](const toggle_pref_ephemeral_cache &) {
@@ -946,6 +1170,43 @@ struct program {
             [&](const toggle_pref_webrtc_leak &) {
               state.prefs.webrtc_disable_non_proxied_udp =
                   !state.prefs.webrtc_disable_non_proxied_udp;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const cycle_permission &r) {
+              const auto next_ask_block_allow = [](int cur) {
+                if (cur == 3) return 2; // Ask -> Block
+                if (cur == 2) return 1; // Block -> Allow
+                return 3;               // Allow -> Ask
+              };
+              switch (r.which) {
+              case 0:
+                state.prefs.perm_geolocation =
+                    next_ask_block_allow(state.prefs.perm_geolocation);
+                break;
+              case 1:
+                state.prefs.perm_camera =
+                    next_ask_block_allow(state.prefs.perm_camera);
+                break;
+              case 2:
+                state.prefs.perm_microphone =
+                    next_ask_block_allow(state.prefs.perm_microphone);
+                break;
+              case 3:
+                state.prefs.perm_notifications =
+                    next_ask_block_allow(state.prefs.perm_notifications);
+                break;
+              case 4:
+                state.prefs.perm_autoplay =
+                    (state.prefs.perm_autoplay + 1) % 3;
+                break;
+              case 5:
+                state.prefs.perm_clipboard =
+                    next_ask_block_allow(state.prefs.perm_clipboard);
+                break;
+              default:
+                break;
+              }
               sync_engine_policy();
               mark_dirty();
             },

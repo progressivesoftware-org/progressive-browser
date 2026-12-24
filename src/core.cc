@@ -137,9 +137,29 @@ struct browser_prefs {
   // General & Tabs
   bool restore_session = true;
   int default_zoom_percent = 100;
+  bool zoom_text_only = false;
   bool open_links_in_tabs = true;
   bool switch_to_new_tabs = true;
+  bool confirm_close_multiple_tabs = false;
+  bool enable_container_tabs = true;
+  bool downloads_always_ask = false;
   std::string downloads_dir = "~/Downloads";
+
+  // Language, Fonts & Browsing
+  std::string default_font_family = "Sans-serif";
+  int default_font_size = 16;
+  std::string accept_languages = "en-US,en";
+  bool spellcheck_enabled = true;
+  bool browsing_autoscroll = true;
+  bool browsing_smooth_scroll = true;
+  bool caret_browsing = false;
+  bool find_as_you_type = false;
+
+  // Network Settings (Proxy & DNS over HTTPS)
+  int proxy_mode = 0; // 0=No proxy, 1=Auto-detect, 2=System, 3=Manual
+  std::string proxy_server;
+  int doh_mode = 1; // 0=Off, 1=Increased Protection, 2=Max Protection
+  std::string doh_provider = "cloudflare";
 
   // Home (about:newtab)
   std::string homepage_url = "about:newtab";
@@ -151,12 +171,14 @@ struct browser_prefs {
   // Search & Urlbar
   std::string search_engine = "duckduckgo";
   bool separate_search_bar = false;
+  bool provide_search_suggestions = false;
   bool suggest_open_tabs = true;
   bool suggest_bookmarks = true;
   bool suggest_history = true;
 
   // Privacy & Security (live-enforced in Chromium/CEF)
-  int tracking_protection = 1; // 0=Off, 1=Standard, 2=Strict
+  int tracking_protection = 1; // 0=Off, 1=Standard, 2=Strict, 3=Custom
+  bool block_tracking_content = true;
   bool https_only = false;
   bool send_dnt = true;
   bool send_gpc = true;
@@ -167,9 +189,19 @@ struct browser_prefs {
   bool javascript_enabled = true;
   bool webrtc_disable_non_proxied_udp = true;
 
-  // History & Profile
+  // Permissions (1=Allow, 2=Block, 3=Ask)
+  int perm_geolocation = 3;
+  int perm_camera = 3;
+  int perm_microphone = 3;
+  int perm_notifications = 2;
+  int perm_autoplay = 1; // 0=Allow Audio & Video, 1=Block Audio, 2=Block Audio & Video
+  int perm_clipboard = 3;
+
+  // History, Cookies & Profile
+  int history_mode = 0; // 0=Remember history, 1=Never remember, 2=Custom
   bool save_history = true;
   bool clear_history_on_close = false;
+  bool clear_cookies_on_close = false;
   bool ephemeral_engine_cache = false;
 };
 
@@ -185,6 +217,7 @@ struct browser_state {
   bool engine_persistent = false;
   std::string last_saved_status = "Unsaved";
   std::string prefs_section = "general"; // general|home|search|privacy|containers
+  std::uint64_t prefs_section_rev = 0;
   std::string config_filter;
   std::string privacy_feedback;
 
@@ -486,9 +519,11 @@ build_search_url(std::string_view engine_key, std::string_view query) {
 tracking_level_name(int level) noexcept {
   if (level <= 0)
     return "Off";
-  if (level >= 2)
+  if (level == 1)
+    return "Standard";
+  if (level == 2)
     return "Strict";
-  return "Standard";
+  return "Custom";
 }
 
 [[nodiscard]] constexpr std::string_view
@@ -498,6 +533,121 @@ referer_policy_name(int level) noexcept {
   if (level >= 2)
     return "Strip All";
   return "Origin Only (Cross-Site)";
+}
+
+[[nodiscard]] constexpr std::string_view proxy_mode_name(int mode) noexcept {
+  switch (mode) {
+  case 1: return "Auto-detect proxy";
+  case 2: return "Use system proxy";
+  case 3: return "Manual proxy";
+  default: return "No proxy";
+  }
+}
+
+[[nodiscard]] constexpr std::string_view doh_mode_name(int mode) noexcept {
+  switch (mode) {
+  case 0: return "Off";
+  case 2: return "Max Protection";
+  default: return "Increased Protection";
+  }
+}
+
+[[nodiscard]] constexpr std::string_view
+doh_provider_name(std::string_view key) noexcept {
+  if (key == "quad9")
+    return "Quad9 (9.9.9.9)";
+  if (key == "mullvad")
+    return "Mullvad DNS";
+  if (key == "nextdns")
+    return "NextDNS";
+  return "Cloudflare (1.1.1.1)";
+}
+
+[[nodiscard]] constexpr std::string_view
+doh_provider_template(std::string_view key) noexcept {
+  if (key == "quad9")
+    return "https://dns.quad9.net/dns-query";
+  if (key == "mullvad")
+    return "https://dns.mullvad.net/dns-query";
+  if (key == "nextdns")
+    return "https://dns.nextdns.io/dns-query";
+  return "https://mozilla.cloudflare-dns.com/dns-query";
+}
+
+[[nodiscard]] constexpr std::string_view history_mode_name(int mode) noexcept {
+  switch (mode) {
+  case 1: return "Never remember history";
+  case 2: return "Use custom settings for history";
+  default: return "Remember history";
+  }
+}
+
+[[nodiscard]] constexpr std::string_view
+permission_value_name(int val) noexcept {
+  if (val == 1)
+    return "Allow";
+  if (val == 2)
+    return "Block";
+  return "Ask";
+}
+
+[[nodiscard]] constexpr std::string_view
+autoplay_policy_name(int val) noexcept {
+  if (val <= 0)
+    return "Allow Audio and Video";
+  if (val >= 2)
+    return "Block Audio and Video";
+  return "Block Audio";
+}
+
+[[nodiscard]] constexpr std::string_view
+language_label(std::string_view code) noexcept {
+  if (code.starts_with("ru"))
+    return "Russian (ru-RU, en-US)";
+  if (code.starts_with("de"))
+    return "German (de-DE, en)";
+  if (code.starts_with("fr"))
+    return "French (fr-FR, en)";
+  if (code.starts_with("ja"))
+    return "Japanese (ja-JP, en)";
+  if (code.starts_with("es"))
+    return "Spanish (es-ES, en)";
+  return "English (United States)";
+}
+
+struct search_shortcut_match {
+  std::string_view engine;
+  std::string_view query;
+};
+
+[[nodiscard]] inline std::optional<search_shortcut_match>
+parse_search_shortcut(std::string_view input) noexcept {
+  while (!input.empty() && input.front() == ' ')
+    input.remove_prefix(1);
+  if (input.size() < 3 || input.front() != '@')
+    return std::nullopt;
+  const std::size_t sp = input.find(' ');
+  if (sp == std::string_view::npos)
+    return std::nullopt;
+  const std::string_view tag = input.substr(0, sp);
+  std::string_view rest = input.substr(sp + 1);
+  while (!rest.empty() && rest.front() == ' ')
+    rest.remove_prefix(1);
+  if (rest.empty())
+    return std::nullopt;
+  if (tag == "@ddg" || tag == "@duckduckgo")
+    return search_shortcut_match{"duckduckgo", rest};
+  if (tag == "@sp" || tag == "@startpage")
+    return search_shortcut_match{"startpage", rest};
+  if (tag == "@brave")
+    return search_shortcut_match{"brave", rest};
+  if (tag == "@kagi")
+    return search_shortcut_match{"kagi", rest};
+  if (tag == "@wiki" || tag == "@wikipedia")
+    return search_shortcut_match{"wikipedia", rest};
+  if (tag == "@google" || tag == "@g")
+    return search_shortcut_match{"google", rest};
+  return std::nullopt;
 }
 
 // Splits a URL into (scheme_prefix, host, rest) for Firefox-style domain emphasis.

@@ -59,7 +59,8 @@ typedef struct pb_engine_download_info {
 } pb_engine_download_info;
 
 typedef struct pb_engine_policy {
-  int tracking_protection; // 0=off, 1=standard, 2=strict
+  int tracking_protection; // 0=off, 1=standard, 2=strict, 3=custom
+  int block_tracking_content;
   int https_only;
   int send_dnt;
   int send_gpc;
@@ -69,7 +70,24 @@ typedef struct pb_engine_policy {
   int javascript_enabled;
   int webrtc_disable_non_proxied_udp;
   int block_popups;
+  int downloads_always_ask;
   char downloads_dir[1024];
+  char default_font_family[64];
+  int default_font_size;
+  char accept_languages[128];
+  int spellcheck_enabled;
+  int caret_browsing;
+  int smooth_scroll;
+  int proxy_mode; // 0=direct, 1=auto_detect, 2=system, 3=fixed_servers
+  char proxy_server[256];
+  int doh_mode; // 0=off, 1=automatic, 2=secure
+  char doh_template[256];
+  int perm_geolocation;   // 1=allow, 2=block, 3=ask
+  int perm_camera;        // 1=allow, 2=block, 3=ask
+  int perm_microphone;    // 1=allow, 2=block, 3=ask
+  int perm_notifications; // 1=allow, 2=block, 3=ask
+  int perm_autoplay;      // 0=allow, 1=block audio, 2=block audio+video
+  int perm_clipboard;     // 1=allow, 2=block, 3=ask
 } pb_engine_policy;
 
 // Must be called at the very start of main() before SDL3/Skia initialization.

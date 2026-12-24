@@ -576,6 +576,12 @@ inline void emit_arc(std::vector<nodes::PathStep> &out, float x1, float y1,
       16.0f, 14.0f);
 }
 
+[[nodiscard]] inline IconShape checkmark() {
+  return detail::from_svg(
+      {"M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 1 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"},
+      16.0f, 11.5f);
+}
+
 [[nodiscard]] inline IconShape home() {
   return detail::from_svg(
       {"M8 1.25a1 1 0 0 1 .68.266l5.82 5.388a.75.75 0 0 1-1.018 1.102L13 7.56V13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.56l-.482.446A.75.75 0 0 1 1.5 6.904l5.82-5.388A1 1 0 0 1 8 1.25zm3.5 5.156L8 3.168 4.5 6.406V13a.5.5 0 0 0 .5.5h1.75v-3a1.25 1.25 0 0 1 2.5 0v3H11a.5.5 0 0 0 .5-.5V6.406z"},

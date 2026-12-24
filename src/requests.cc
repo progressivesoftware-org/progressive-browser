@@ -57,6 +57,9 @@ struct toggle_bookmarks_bar {};
 struct toggle_sidebar {};
 struct toggle_sidebar_expand {};
 struct toggle_vertical_tabs {};
+struct set_vertical_tabs {
+  bool enabled = false;
+};
 struct set_sidebar_panel {
   sidebar_panel panel = sidebar_panel::none;
 };
@@ -117,42 +120,85 @@ struct toggle_pref_restore_session {};
 struct set_default_zoom {
   int delta = 0; // 0 resets to 100%, +/-10 steps
 };
+struct toggle_pref_zoom_text_only {};
 struct toggle_pref_open_links_in_tabs {};
 struct toggle_pref_switch_to_new_tabs {};
+struct toggle_pref_confirm_close_tabs {};
+struct toggle_pref_container_tabs {};
+struct set_downloads_always_ask {
+  bool ask = false;
+};
 struct set_downloads_dir {
   std::string dir;
 };
+struct cycle_default_font_family {};
+struct cycle_default_font_size {};
+struct cycle_accept_languages {};
+struct toggle_pref_spellcheck {};
+struct toggle_pref_autoscroll {};
+struct toggle_pref_smooth_scroll {};
+struct toggle_pref_caret_browsing {};
+struct toggle_pref_find_as_you_type {};
+struct set_proxy_mode {
+  int mode = 0;
+};
+struct set_proxy_server {
+  std::string server;
+};
+struct set_doh_mode {
+  int mode = 1;
+};
+struct cycle_doh_provider {};
 struct set_homepage_url {
   std::string url;
 };
+struct set_homepage_to_current {};
+struct restore_home_defaults {};
 struct toggle_pref_newtab_use_home {};
+struct set_newtab_use_home {
+  bool use_home = true;
+};
 struct toggle_pref_home_show_search {};
 struct toggle_pref_home_show_shortcuts {};
 struct toggle_pref_home_show_recent {};
 struct set_search_engine {
   std::string engine;
 };
+struct cycle_search_engine {};
 struct toggle_pref_separate_search_bar {};
+struct set_separate_search_bar {
+  bool separate = false;
+};
+struct toggle_pref_search_suggestions {};
 struct toggle_pref_suggest_open_tabs {};
 struct toggle_pref_suggest_bookmarks {};
 struct toggle_pref_suggest_history {};
 struct set_tracking_protection {
-  int level = 1; // 0=off, 1=standard, 2=strict
+  int level = 1; // 0=off, 1=standard, 2=strict, 3=custom
 };
+struct toggle_pref_block_tracking_content {};
 struct toggle_pref_https_only {};
+struct set_https_only {
+  bool enabled = false;
+};
 struct toggle_pref_send_dnt {};
 struct toggle_pref_send_gpc {};
 struct set_referer_policy {
   int level = 1; // 0=default, 1=origin cross-site, 2=strip all
 };
+struct cycle_history_mode {};
 struct toggle_pref_save_history {};
 struct toggle_pref_clear_history_on_close {};
+struct toggle_pref_clear_cookies_on_close {};
 struct toggle_pref_ephemeral_cache {};
 struct toggle_pref_block_pings {};
 struct toggle_pref_block_3p_cookies {};
 struct toggle_pref_block_popups {};
 struct toggle_pref_javascript {};
 struct toggle_pref_webrtc_leak {};
+struct cycle_permission {
+  int which = 0; // 0=geo, 1=cam, 2=mic, 3=notif, 4=autoplay, 5=clipboard
+};
 struct set_config_filter {
   std::string query;
 };
@@ -190,6 +236,7 @@ using request = spl::variant<
     toggle_sidebar,
     toggle_sidebar_expand,
     toggle_vertical_tabs,
+    set_vertical_tabs,
     set_sidebar_panel,
     toggle_app_menu,
     toggle_identity_popup,
@@ -218,32 +265,59 @@ using request = spl::variant<
     set_prefs_section,
     toggle_pref_restore_session,
     set_default_zoom,
+    toggle_pref_zoom_text_only,
     toggle_pref_open_links_in_tabs,
     toggle_pref_switch_to_new_tabs,
+    toggle_pref_confirm_close_tabs,
+    toggle_pref_container_tabs,
+    set_downloads_always_ask,
     set_downloads_dir,
+    cycle_default_font_family,
+    cycle_default_font_size,
+    cycle_accept_languages,
+    toggle_pref_spellcheck,
+    toggle_pref_autoscroll,
+    toggle_pref_smooth_scroll,
+    toggle_pref_caret_browsing,
+    toggle_pref_find_as_you_type,
+    set_proxy_mode,
+    set_proxy_server,
+    set_doh_mode,
+    cycle_doh_provider,
     set_homepage_url,
+    set_homepage_to_current,
+    restore_home_defaults,
     toggle_pref_newtab_use_home,
+    set_newtab_use_home,
     toggle_pref_home_show_search,
     toggle_pref_home_show_shortcuts,
     toggle_pref_home_show_recent,
     set_search_engine,
+    cycle_search_engine,
     toggle_pref_separate_search_bar,
+    set_separate_search_bar,
+    toggle_pref_search_suggestions,
     toggle_pref_suggest_open_tabs,
     toggle_pref_suggest_bookmarks,
     toggle_pref_suggest_history,
     set_tracking_protection,
+    toggle_pref_block_tracking_content,
     toggle_pref_https_only,
+    set_https_only,
     toggle_pref_send_dnt,
     toggle_pref_send_gpc,
     set_referer_policy,
+    cycle_history_mode,
     toggle_pref_save_history,
     toggle_pref_clear_history_on_close,
+    toggle_pref_clear_cookies_on_close,
     toggle_pref_ephemeral_cache,
     toggle_pref_block_pings,
     toggle_pref_block_3p_cookies,
     toggle_pref_block_popups,
     toggle_pref_javascript,
     toggle_pref_webrtc_leak,
+    cycle_permission,
     set_config_filter,
     save_profile_now,
     clear_history,
