@@ -25,6 +25,9 @@ is_cfi = false
 enable_iterator_debugging = false
 blink_enable_generated_code_formatting = false
 optimize_webui = false
+use_typescript_go = false
+blink_heap_inside_shared_library = true
+enable_linux_installer = false
 
 # ---- Pure FOSS / System Toolchain (GNU Guix FSDG parity: zero Google blobs) ----
 use_sysroot = false
@@ -100,6 +103,6 @@ ozone_platform_wayland = true
 ozone_platform_headless = true
 rtc_use_pipewire = true
 rtc_link_pipewire = true
-enable_print_preview = false
-enable_extensions = false
+enable_print_preview = true
+enable_extensions = true
 enable_pdf = true

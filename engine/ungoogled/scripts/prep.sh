@@ -433,6 +433,14 @@ if fmt_bin:
     )
 open(path, "w", encoding="utf-8").write(txt)
 PY
+echo "Relaxing CEF's proprietary Widevine assert in src/cef/BUILD.gn (strict FSDG zero-DRM)..."
+python3 - "${SRC_DIR}/cef/BUILD.gn" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+txt = txt.replace("assert(enable_widevine)", "# FSDG zero-DRM: assert(enable_widevine) disabled by Progressive Browser")
+open(p, "w", encoding="utf-8").write(txt)
+PY
 echo "Generating CEF translated version & API headers..."
 (cd "${SRC_DIR}/cef" && python3 tools/version_manager.py -u --fast-check)
 python3 - "${SRC_DIR}/cef/patch/patch.cfg" "${ENGINE_DIR}/exclude_cef_patches.txt" <<'PY'
