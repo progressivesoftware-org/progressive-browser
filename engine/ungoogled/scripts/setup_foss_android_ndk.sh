@@ -82,13 +82,16 @@ while IFS= read -r rt_lib; do
   fi
 done < <(find "${MANDK_ROOT}" -name 'libclang_rt.*-android.a' -type f 2>/dev/null || true)
 
-# Point Chromium's //third_party/jdk/current to system FOSS OpenJDK.
-if command -v javac >/dev/null 2>&1; then
-  JAVAC_REAL="$(readlink -f "$(command -v javac)")"
-  JDK_HOME="$(cd "$(dirname "${JAVAC_REAL}")/.." && pwd)"
+# Point Chromium's //third_party/jdk/current to system FOSS OpenJDK (verified to provide javap).
+JAVAP_BIN="$(command -v javap 2>/dev/null || find /usr/lib/jvm -path '*/bin/javap' -type f 2>/dev/null | head -n 1 || true)"
+if [ -n "${JAVAP_BIN}" ]; then
+  JAVAP_REAL="$(readlink -f "${JAVAP_BIN}")"
+  JDK_HOME="$(cd "$(dirname "${JAVAP_REAL}")/.." && pwd)"
   mkdir -p "${SRC_DIR}/third_party/jdk"
+  rm -rf "${SRC_DIR}/third_party/jdk/current"
   ln -sfn "${JDK_HOME}" "${SRC_DIR}/third_party/jdk/current"
-  echo "  Linked FOSS OpenJDK -> ${JDK_HOME}"
+  test -x "${SRC_DIR}/third_party/jdk/current/bin/javap"
+  echo "  Linked FOSS OpenJDK -> ${JDK_HOME} (verified javap)"
 fi
 
 # Point Chromium's Android SDK build-tools and platform android.jar paths
@@ -129,6 +132,33 @@ if [ -n "${FOSS_ANDROID_JAR}" ]; then
   mkdir -p "${SRC_DIR}/third_party/android_system_sdk/cipd"
   ln -sfn "${FOSS_ANDROID_JAR}" "${SRC_DIR}/third_party/android_system_sdk/cipd/android_system.jar"
   echo "  Linked FOSS AOSP android.jar -> ${FOSS_ANDROID_JAR}"
+fi
+FOSS_FRAMEWORK_AIDL=""
+for cand in \
+  /usr/lib/android-sdk/platforms/android-*/framework.aidl \
+  /usr/share/android-sdk/platforms/android-*/framework.aidl; do
+  if [ -f "${cand}" ]; then
+    FOSS_FRAMEWORK_AIDL="${cand}"
+    break
+  fi
+done
+if [ -n "${FOSS_FRAMEWORK_AIDL}" ]; then
+  ln -sfn "${FOSS_FRAMEWORK_AIDL}" "${SDK_PLATFORM_DIR}/framework.aidl"
+  echo "  Linked FOSS AOSP framework.aidl -> ${FOSS_FRAMEWORK_AIDL}"
+else
+  cat > "${SDK_PLATFORM_DIR}/framework.aidl" <<'EOF'
+// Minimal FOSS AOSP framework parcelable declarations for aidl preprocessing.
+parcelable android.content.ComponentName;
+parcelable android.content.Intent;
+parcelable android.graphics.Rect;
+parcelable android.net.Uri;
+parcelable android.os.Bundle;
+parcelable android.os.Messenger;
+parcelable android.os.ParcelFileDescriptor;
+parcelable android.os.ResultReceiver;
+parcelable android.view.Surface;
+EOF
+  echo "  Generated minimal FOSS framework.aidl -> ${SDK_PLATFORM_DIR}/framework.aidl"
 fi
 
 # Ensure build/config/gclient_args.gni declares checkout_android = true.
