@@ -91,11 +91,16 @@ if command -v javac >/dev/null 2>&1; then
   echo "  Linked FOSS OpenJDK -> ${JDK_HOME}"
 fi
 
-# Point Chromium's aapt2 path to distro FOSS aapt2 if installed.
+# Point Chromium's aapt2 and protoc paths to distro FOSS tools if installed.
 if command -v aapt2 >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/android_build_tools/aapt2/cipd"
   ln -sfn "$(command -v aapt2)" "${SRC_DIR}/third_party/android_build_tools/aapt2/cipd/aapt2"
   echo "  Linked system aapt2 -> $(command -v aapt2)"
+fi
+if command -v protoc >/dev/null 2>&1; then
+  mkdir -p "${SRC_DIR}/third_party/android_build_tools/protoc/cipd"
+  ln -sfn "$(command -v protoc)" "${SRC_DIR}/third_party/android_build_tools/protoc/cipd/protoc"
+  echo "  Linked system protoc -> $(command -v protoc)"
 fi
 
 # Ensure build/config/gclient_args.gni declares checkout_android = true.

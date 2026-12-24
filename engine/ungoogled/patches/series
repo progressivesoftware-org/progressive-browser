@@ -4,6 +4,7 @@
 0002-cef-compat-disable-gaia-list-accounts.patch
 0003-pb-system-unbundle-compat.patch
 0004-pb-use-js-typescript.patch
+0005-pb-android-locales-compat.patch
 # 01xx: Progressive Browser privacy hardening patches
 0101-pb-disable-hyperlink-auditing.patch
 0102-pb-disable-legacy-client-hints.patch

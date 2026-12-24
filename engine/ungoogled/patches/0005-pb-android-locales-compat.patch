@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Restore Android _non_android_locales ("cy") subtraction in build/config/locales.gni.
+# ungoogled-chromium's enable-extra-locales.patch removes the entire `if (is_android) ... else ...`
+# block so desktop builds include extended locales, which leaves "cy" inside `extended_locales`
+# on Android and breaks //components/strings/BUILD.gn (`_xtb_locales -= [ "cy" ]`).
+# Restoring only the `if (is_android)` branch preserves desktop extra locales and fixes Android GN.
+
+--- a/build/config/locales.gni
++++ b/build/config/locales.gni
+@@ -184,6 +184,10 @@ _non_android_locales = [ "cy" ]
+ 
+ # Setup |platform_pak_locales| for each platform.
+ platform_pak_locales = all_chrome_locales
++if (is_android) {
++  platform_pak_locales -= _non_android_locales
++  extended_locales -= _non_android_locales
++}
+ 
+ # The base list for all platforms except Android excludes the extended locales.
+ # Add or subtract platform specific locales below.
