@@ -202,7 +202,7 @@ def parse_patch_by_file(path, base_prefix=""):
 excl_uc = set(read_list(os.path.join(engine_dir, "exclude_uc_patches.txt")))
 excl_cef = set(read_list(os.path.join(engine_dir, "exclude_cef_patches.txt")))
 pb_series = read_list(os.path.join(engine_dir, "patches/series"))
-uc_series = [p for p in read_list(os.path.join(uc_dir, "patches/series")) if p not in excl_uc]
+uc_series = read_list(os.path.join(uc_dir, "patches/series"))
 
 ns = {}
 with open(os.path.join(cef_dir, "patch/patch.cfg"), encoding="utf-8") as f:
@@ -215,6 +215,8 @@ for rel in uc_series:
     if not os.path.exists(full):
         sys.exit(f"Missing u-c patch in series: {rel}")
     for fn, chunks in parse_patch_by_file(full).items():
+        if rel in excl_uc and fn.startswith("chrome/browser/ui/views/"):
+            continue
         for c in chunks:
             uc_by_file.setdefault(fn, []).append((rel, c))
 
@@ -355,18 +357,37 @@ fi
 echo "Running ungoogled-chromium binary pruning..."
 python3 "${UC_DIR}/utils/prune_binaries.py" "${SRC_DIR}" "${UC_DIR}/pruning.list"
 
-echo "Applying filtered ungoogled-chromium patches..."
-FILTERED_UC_SERIES="${WORK_DIR}/uc_series_filtered"
-python3 - "${UC_DIR}/patches/series" "${ENGINE_DIR}/exclude_uc_patches.txt" "${FILTERED_UC_SERIES}" <<'PY'
-import sys
-excl = {l.split("#", 1)[0].strip() for l in open(sys.argv[2]) if l.split("#", 1)[0].strip()}
-with open(sys.argv[1]) as src, open(sys.argv[3], "w") as dst:
-    for line in src:
-        s = line.split("#", 1)[0].strip()
-        if s and s not in excl:
-            dst.write(s + "\n")
+echo "Applying ungoogled-chromium patches (stripping conflicting Views UI hunks)..."
+python3 - "${UC_DIR}/patches" "${ENGINE_DIR}/exclude_uc_patches.txt" <<'PY'
+import os, sys
+pdir, excl_path = sys.argv[1:3]
+excl = {l.split("#", 1)[0].strip() for l in open(excl_path, encoding="utf-8") if l.split("#", 1)[0].strip()}
+for rel in sorted(excl):
+    full = os.path.join(pdir, rel)
+    if not os.path.exists(full):
+        continue
+    lines = open(full, encoding="utf-8", errors="ignore").readlines()
+    out = []
+    skip = False
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            target = lines[i + 1][4:].strip().split("\t", 1)[0]
+            if target.startswith(("a/", "b/")):
+                target = target[2:]
+            skip = target.startswith("chrome/browser/ui/views/")
+            if not skip:
+                out.append(lines[i])
+                out.append(lines[i + 1])
+            i += 2
+            continue
+        if not skip:
+            out.append(lines[i])
+        i += 1
+    with open(full, "w", encoding="utf-8") as f:
+        f.writelines(out)
+    print(f"Stripped chrome/browser/ui/views/ hunks from {rel}")
 PY
-cp "${FILTERED_UC_SERIES}" "${UC_DIR}/patches/series"
 python3 "${UC_DIR}/utils/patches.py" apply "${SRC_DIR}" "${UC_DIR}/patches"
 
 echo "Running ungoogled-chromium domain substitution..."
