@@ -8,3 +8,6 @@ ozone_platform_headless = true
 ozone_platform_x11 = false
 ozone_platform_wayland = false
 enable_extensions = false
+enable_webui_bookmarks = false
+enable_webui_history = false
+enable_webui_ntp = false
