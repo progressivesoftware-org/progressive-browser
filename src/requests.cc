@@ -168,6 +168,18 @@ struct set_draft_perm_value {
   int value = 3;
 };
 struct commit_permission_dialog {};
+struct toggle_draft_image_opt {
+  int which = 0; // 0=all,1=webp,2=avif,3=gif,4=svg,5=png,6=jpeg,7=bmp_ico,8=strip_accept
+};
+struct commit_image_blocking {
+  std::string custom_exts;
+};
+struct toggle_pref_image_opt {
+  int which = 0; // 0=all,1=webp,2=avif,3=gif,4=svg,5=png,6=jpeg,7=bmp_ico,8=strip_accept
+};
+struct set_image_blocked_extensions {
+  std::string exts;
+};
 struct toggle_pref_restore_session {};
 struct set_default_zoom {
   int delta = 0; // 0 resets to 100%, +/-10 steps
@@ -354,6 +366,10 @@ using request = spl::variant<
     commit_clear_data,
     set_draft_perm_value,
     commit_permission_dialog,
+    toggle_draft_image_opt,
+    commit_image_blocking,
+    toggle_pref_image_opt,
+    set_image_blocked_extensions,
     toggle_pref_restore_session,
     set_default_zoom,
     toggle_pref_zoom_text_only,

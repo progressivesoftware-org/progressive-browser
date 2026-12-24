@@ -26,6 +26,7 @@ typedef struct pb_engine_tab_state {
   int find_active;
   int cursor_type;
   int blocked_trackers;
+  int blocked_images;
   int blocked_popups;
   int https_upgrades;
   uint64_t favicon_rev;
@@ -102,6 +103,16 @@ typedef struct pb_engine_policy {
   int fp_audio_noise;
   int fp_cap_hardware;
   int fp_spoof_timezone_utc;
+  int image_block_all;
+  int image_block_webp;
+  int image_block_avif;
+  int image_block_gif;
+  int image_block_svg;
+  int image_block_png;
+  int image_block_jpeg;
+  int image_block_bmp_ico;
+  int image_filter_strip_accept;
+  char image_blocked_extensions[512];
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

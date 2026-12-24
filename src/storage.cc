@@ -537,6 +537,28 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.fp_cap_hardware = *v->as_bool();
     if (const auto *v = root->get("fp_spoof_timezone_utc"); v && v->as_bool())
       state.prefs.fp_spoof_timezone_utc = *v->as_bool();
+    if (const auto *v = root->get("image_block_all"); v && v->as_bool())
+      state.prefs.image_block_all = *v->as_bool();
+    if (const auto *v = root->get("image_block_webp"); v && v->as_bool())
+      state.prefs.image_block_webp = *v->as_bool();
+    if (const auto *v = root->get("image_block_avif"); v && v->as_bool())
+      state.prefs.image_block_avif = *v->as_bool();
+    if (const auto *v = root->get("image_block_gif"); v && v->as_bool())
+      state.prefs.image_block_gif = *v->as_bool();
+    if (const auto *v = root->get("image_block_svg"); v && v->as_bool())
+      state.prefs.image_block_svg = *v->as_bool();
+    if (const auto *v = root->get("image_block_png"); v && v->as_bool())
+      state.prefs.image_block_png = *v->as_bool();
+    if (const auto *v = root->get("image_block_jpeg"); v && v->as_bool())
+      state.prefs.image_block_jpeg = *v->as_bool();
+    if (const auto *v = root->get("image_block_bmp_ico"); v && v->as_bool())
+      state.prefs.image_block_bmp_ico = *v->as_bool();
+    if (const auto *v = root->get("image_filter_strip_accept");
+        v && v->as_bool())
+      state.prefs.image_filter_strip_accept = *v->as_bool();
+    if (const auto *v = root->get("image_blocked_extensions");
+        v && v->as_string())
+      state.prefs.image_blocked_extensions = *v->as_string();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -777,7 +799,17 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"fp_webgl_mask\": " + bstr(state.prefs.fp_webgl_mask) + ",\n";
   prefs_json += "  \"fp_audio_noise\": " + bstr(state.prefs.fp_audio_noise) + ",\n";
   prefs_json += "  \"fp_cap_hardware\": " + bstr(state.prefs.fp_cap_hardware) + ",\n";
-  prefs_json += "  \"fp_spoof_timezone_utc\": " + bstr(state.prefs.fp_spoof_timezone_utc) + "\n";
+  prefs_json += "  \"fp_spoof_timezone_utc\": " + bstr(state.prefs.fp_spoof_timezone_utc) + ",\n";
+  prefs_json += "  \"image_block_all\": " + bstr(state.prefs.image_block_all) + ",\n";
+  prefs_json += "  \"image_block_webp\": " + bstr(state.prefs.image_block_webp) + ",\n";
+  prefs_json += "  \"image_block_avif\": " + bstr(state.prefs.image_block_avif) + ",\n";
+  prefs_json += "  \"image_block_gif\": " + bstr(state.prefs.image_block_gif) + ",\n";
+  prefs_json += "  \"image_block_svg\": " + bstr(state.prefs.image_block_svg) + ",\n";
+  prefs_json += "  \"image_block_png\": " + bstr(state.prefs.image_block_png) + ",\n";
+  prefs_json += "  \"image_block_jpeg\": " + bstr(state.prefs.image_block_jpeg) + ",\n";
+  prefs_json += "  \"image_block_bmp_ico\": " + bstr(state.prefs.image_block_bmp_ico) + ",\n";
+  prefs_json += "  \"image_filter_strip_accept\": " + bstr(state.prefs.image_filter_strip_accept) + ",\n";
+  prefs_json += "  \"image_blocked_extensions\": " + detail::escape_json(state.prefs.image_blocked_extensions) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

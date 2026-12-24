@@ -222,6 +222,17 @@ struct program {
       state.draft_perm_value = state.prefs.perm_autoplay;
     } else if (d == prefs_dialog::perm_clipboard) {
       state.draft_perm_value = state.prefs.perm_clipboard;
+    } else if (d == prefs_dialog::perm_images) {
+      state.draft_image_block_all = state.prefs.image_block_all;
+      state.draft_image_block_webp = state.prefs.image_block_webp;
+      state.draft_image_block_avif = state.prefs.image_block_avif;
+      state.draft_image_block_gif = state.prefs.image_block_gif;
+      state.draft_image_block_svg = state.prefs.image_block_svg;
+      state.draft_image_block_png = state.prefs.image_block_png;
+      state.draft_image_block_jpeg = state.prefs.image_block_jpeg;
+      state.draft_image_block_bmp_ico = state.prefs.image_block_bmp_ico;
+      state.draft_image_filter_strip_accept =
+          state.prefs.image_filter_strip_accept;
     } else if (d == prefs_dialog::primary_password) {
       state.vault_status_msg.clear();
     }
@@ -290,6 +301,16 @@ struct program {
         .fp_audio_noise = state.prefs.fp_audio_noise,
         .fp_cap_hardware = state.prefs.fp_cap_hardware,
         .fp_spoof_timezone_utc = state.prefs.fp_spoof_timezone_utc,
+        .image_block_all = state.prefs.image_block_all,
+        .image_block_webp = state.prefs.image_block_webp,
+        .image_block_avif = state.prefs.image_block_avif,
+        .image_block_gif = state.prefs.image_block_gif,
+        .image_block_svg = state.prefs.image_block_svg,
+        .image_block_png = state.prefs.image_block_png,
+        .image_block_jpeg = state.prefs.image_block_jpeg,
+        .image_block_bmp_ico = state.prefs.image_block_bmp_ico,
+        .image_filter_strip_accept = state.prefs.image_filter_strip_accept,
+        .image_blocked_extensions = state.prefs.image_blocked_extensions,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -1117,6 +1138,103 @@ struct program {
               state.active_prefs_dialog = prefs_dialog::none;
               scene.clearFocus();
             },
+            [&](const toggle_draft_image_opt &r) {
+              switch (r.which) {
+              case 0:
+                state.draft_image_block_all = !state.draft_image_block_all;
+                break;
+              case 1:
+                state.draft_image_block_webp = !state.draft_image_block_webp;
+                break;
+              case 2:
+                state.draft_image_block_avif = !state.draft_image_block_avif;
+                break;
+              case 3:
+                state.draft_image_block_gif = !state.draft_image_block_gif;
+                break;
+              case 4:
+                state.draft_image_block_svg = !state.draft_image_block_svg;
+                break;
+              case 5:
+                state.draft_image_block_png = !state.draft_image_block_png;
+                break;
+              case 6:
+                state.draft_image_block_jpeg = !state.draft_image_block_jpeg;
+                break;
+              case 7:
+                state.draft_image_block_bmp_ico =
+                    !state.draft_image_block_bmp_ico;
+                break;
+              case 8:
+                state.draft_image_filter_strip_accept =
+                    !state.draft_image_filter_strip_accept;
+                break;
+              default:
+                break;
+              }
+            },
+            [&](const commit_image_blocking &r) {
+              state.prefs.image_block_all = state.draft_image_block_all;
+              state.prefs.image_block_webp = state.draft_image_block_webp;
+              state.prefs.image_block_avif = state.draft_image_block_avif;
+              state.prefs.image_block_gif = state.draft_image_block_gif;
+              state.prefs.image_block_svg = state.draft_image_block_svg;
+              state.prefs.image_block_png = state.draft_image_block_png;
+              state.prefs.image_block_jpeg = state.draft_image_block_jpeg;
+              state.prefs.image_block_bmp_ico = state.draft_image_block_bmp_ico;
+              state.prefs.image_filter_strip_accept =
+                  state.draft_image_filter_strip_accept;
+              state.prefs.image_blocked_extensions = r.custom_exts;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  "Image blocking updated: " +
+                  image_blocking_summary(state.prefs);
+              mark_dirty();
+              state.active_prefs_dialog = prefs_dialog::none;
+              scene.clearFocus();
+            },
+            [&](const toggle_pref_image_opt &r) {
+              switch (r.which) {
+              case 0:
+                state.prefs.image_block_all = !state.prefs.image_block_all;
+                break;
+              case 1:
+                state.prefs.image_block_webp = !state.prefs.image_block_webp;
+                break;
+              case 2:
+                state.prefs.image_block_avif = !state.prefs.image_block_avif;
+                break;
+              case 3:
+                state.prefs.image_block_gif = !state.prefs.image_block_gif;
+                break;
+              case 4:
+                state.prefs.image_block_svg = !state.prefs.image_block_svg;
+                break;
+              case 5:
+                state.prefs.image_block_png = !state.prefs.image_block_png;
+                break;
+              case 6:
+                state.prefs.image_block_jpeg = !state.prefs.image_block_jpeg;
+                break;
+              case 7:
+                state.prefs.image_block_bmp_ico =
+                    !state.prefs.image_block_bmp_ico;
+                break;
+              case 8:
+                state.prefs.image_filter_strip_accept =
+                    !state.prefs.image_filter_strip_accept;
+                break;
+              default:
+                break;
+              }
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const set_image_blocked_extensions &r) {
+              state.prefs.image_blocked_extensions = r.exts;
+              sync_engine_policy();
+              mark_dirty();
+            },
             [&](const toggle_pref_restore_session &) {
               state.prefs.restore_session = !state.prefs.restore_session;
               mark_dirty();
@@ -1722,6 +1840,7 @@ struct program {
       one.engine_can_go_back = snap->can_go_back;
       one.engine_can_go_forward = snap->can_go_forward;
       one.blocked_trackers = snap->blocked_trackers;
+      one.blocked_images = snap->blocked_images;
       one.blocked_popups = snap->blocked_popups;
       one.https_upgrades = snap->https_upgrades;
       if (snap->popup_rev != 0 && snap->popup_rev != one.last_popup_rev) {

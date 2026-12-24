@@ -2824,7 +2824,7 @@ struct about_scroll_body : scene::Node {
   text_pill_button fClearHistBtn{};
 
   nodes::Text fPrivPermTitle{"Permissions", 16.0f, 0u, true};
-  std::array<ff_perm_row, 6> fPermRows{};
+  std::array<ff_perm_row, 7> fPermRows{};
   ff_checkbox_row fOptBlockPopups{};
   ff_checkbox_row fOptJavascript{};
 
@@ -2869,14 +2869,14 @@ struct about_scroll_body : scene::Node {
   nodes::Text fContainersInfoText{"", 12.5f, 0u, false};
   std::array<container_manage_card, 4> fContainerCards{};
 
-  // ---- about:config section (56 live preferences) ----
+  // ---- about:config section (66 live preferences) ----
   bordered_box fConfigSearchBox{};
   nodes::Icon fConfigSearchIcon{icons::search_glass(), 0u};
   widgets::TextArea<noop_submit> fConfigSearchInput{
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 56> fConfigRows{};
+  std::array<config_pref_row, 66> fConfigRows{};
 
   nodes::Box<> fThumb{0u};
 
@@ -3579,6 +3579,10 @@ struct about_scroll_body : scene::Node {
           {"Privacy & Security > Permissions", "privacy", "Permission: Autoplay media",
            "permissions autoplay sound video", std::string(autoplay_policy_name(state.prefs.perm_autoplay)),
            "Settings...", open_prefs_dialog{prefs_dialog::perm_autoplay}},
+          {"Privacy & Security > Permissions", "privacy", "Permission: Images (Format & Extension Blocking)",
+           "permissions images pictures webp avif gif svg png jpeg jpg bmp ico heic jxl extension format mime block",
+           image_blocking_summary(state.prefs),
+           "Settings...", open_prefs_dialog{prefs_dialog::perm_images}},
           {"Privacy & Security > Permissions", "privacy", "Block pop-up windows",
            "permissions popup window open", onoff(state.prefs.block_popups),
            "Toggle", toggle_pref_block_popups{}},
@@ -3625,7 +3629,7 @@ struct about_scroll_body : scene::Node {
       fSearchResultsSummary.setText(
           shown == 0
               ? ("Sorry! There are no results in Settings for \"" + find_query +
-                 "\". Try about:config for all 56 preferences.")
+                 "\". Try about:config for all 66 preferences.")
               : ("Showing " + std::to_string(shown) + " matching setting" +
                  (shown == 1 ? "" : "s") + " across all categories:"));
       fSearchResultsSummary.setColour(p.text_muted);
@@ -4395,7 +4399,7 @@ struct about_scroll_body : scene::Node {
         std::string sub;
         prefs_dialog dlg;
       };
-      const std::array<perm_def, 6> pdefs{{
+      const std::array<perm_def, 7> pdefs{{
           {"Location",
            "Default: " +
                std::string(permission_value_name(state.prefs.perm_geolocation)) +
@@ -4426,6 +4430,10 @@ struct about_scroll_body : scene::Node {
                std::string(permission_value_name(state.prefs.perm_clipboard)) +
                "  —  Read or write system clipboard",
            prefs_dialog::perm_clipboard},
+          {"Images",
+           image_blocking_summary(state.prefs) +
+               "  —  Block images by format, MIME type, or file extension",
+           prefs_dialog::perm_images},
       }};
       for (std::size_t i = 0; i < pdefs.size(); ++i) {
         fPermRows[i].configure(sink, p, dark, pdefs[i].name, pdefs[i].sub,
@@ -4647,10 +4655,10 @@ struct about_scroll_body : scene::Node {
       content_bottom = cy + 24.0f;
     }
 
-    // ---- 8. about:config (Searchable 56 real preferences) ----
+    // ---- 8. about:config (Searchable 66 real preferences) ----
     if (is_config) {
       fSubheading.setText(
-          "56 typed Progressive Browser preferences — live-applied to UI & Chromium and saved to prefs.json.");
+          "66 typed Progressive Browser preferences — live-applied to UI & Chromium and saved to prefs.json.");
       fSubheading.setColour(p.text_muted);
       fSubheading.apply({.anchor = scene::anchor::kTopLeft,
                          .x = body_x,
@@ -4720,7 +4728,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 56> defs{{
+      const std::array<row_def, 66> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -4777,6 +4785,16 @@ struct about_scroll_body : scene::Node {
           {"privacy.resistFingerprinting.audio_noise", btxt(state.prefs.fp_audio_noise), "Toggle", toggle_pref_fp_audio{}},
           {"privacy.resistFingerprinting.cap_hardware", btxt(state.prefs.fp_cap_hardware), "Toggle", toggle_pref_fp_hardware{}},
           {"privacy.resistFingerprinting.spoof_timezone_utc", btxt(state.prefs.fp_spoof_timezone_utc), "Toggle", toggle_pref_fp_timezone{}},
+          {"permissions.image.block_all", btxt(state.prefs.image_block_all), "Toggle", toggle_pref_image_opt{0}},
+          {"permissions.image.block_webp", btxt(state.prefs.image_block_webp), "Toggle", toggle_pref_image_opt{1}},
+          {"permissions.image.block_avif", btxt(state.prefs.image_block_avif), "Toggle", toggle_pref_image_opt{2}},
+          {"permissions.image.block_gif", btxt(state.prefs.image_block_gif), "Toggle", toggle_pref_image_opt{3}},
+          {"permissions.image.block_svg", btxt(state.prefs.image_block_svg), "Toggle", toggle_pref_image_opt{4}},
+          {"permissions.image.block_png", btxt(state.prefs.image_block_png), "Toggle", toggle_pref_image_opt{5}},
+          {"permissions.image.block_jpeg", btxt(state.prefs.image_block_jpeg), "Toggle", toggle_pref_image_opt{6}},
+          {"permissions.image.block_bmp_ico", btxt(state.prefs.image_block_bmp_ico), "Toggle", toggle_pref_image_opt{7}},
+          {"permissions.image.strip_accept_header", btxt(state.prefs.image_filter_strip_accept), "Toggle", toggle_pref_image_opt{8}},
+          {"permissions.image.blocked_extensions", state.prefs.image_blocked_extensions.empty() ? "(none)" : state.prefs.image_blocked_extensions, "Edit...", open_prefs_dialog{prefs_dialog::perm_images}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();
@@ -5136,6 +5154,31 @@ struct ff_subdialog_body : scene::Node {
       "Stage 1b patch 0105 enforces PB_PROFILE_NSS_DIR inside crypto::GetDefaultNSSConfigDirectory() and NSS_NoDB_Init() in --ephemeral mode.",
       11.5f, 0u, false};
 
+  // ---- Image Format & Extension Blocking SubDialog ----
+  nodes::Text fImgDesc{
+      "Block images by format, MIME type, or extension (URL/data-URI cancel + Accept negotiation + Content-Type drop).",
+      12.5f, 0u, false};
+  ff_checkbox_row fImgAllOpt{};
+  nodes::Text fImgFormatsLbl{"Block specific image formats:", 13.0f, 0u, true};
+  ff_checkbox_row fImgWebpOpt{};
+  ff_checkbox_row fImgAvifOpt{};
+  ff_checkbox_row fImgGifOpt{};
+  ff_checkbox_row fImgSvgOpt{};
+  ff_checkbox_row fImgPngOpt{};
+  ff_checkbox_row fImgJpegOpt{};
+  ff_checkbox_row fImgBmpIcoOpt{};
+  nodes::Box<> fImgDiv{0u};
+  nodes::Text fImgCustomLbl{
+      "Additional blocked extensions (comma- or space-separated):", 12.5f, 0u,
+      true};
+  bordered_box fImgCustomBox{};
+  widgets::TextArea<noop_submit> fImgCustomInput{
+      widgets::Theme{}, "e.g. heic, heif, jxl, tiff, psd, qoi", noop_submit{}};
+  nodes::Text fImgCustomHint{
+      "Matches URL path extensions, CDN query params (?format=...), data:image/..., and HTTP Content-Type / Content-Disposition.",
+      11.5f, 0u, false};
+  ff_checkbox_row fImgStripAcceptOpt{};
+
   nodes::Box<> fThumb{0u};
 
   ff_subdialog_body() {
@@ -5152,6 +5195,7 @@ struct ff_subdialog_body : scene::Node {
     fPwCurInput.setSingleLine(true);
     fPwNewInput.setSingleLine(true);
     fPwConfInput.setSingleLine(true);
+    fImgCustomInput.setSingleLine(true);
     fPwDesc.setElided(true);
     fPwCryptoNote.setElided(true);
     fPwErrorText.setElided(true);
@@ -5160,6 +5204,8 @@ struct ff_subdialog_body : scene::Node {
     fCertPathText.setElided(true);
     fCertEnvText.setElided(true);
     fCertNoteText.setElided(true);
+    fImgDesc.setElided(true);
+    fImgCustomHint.setElided(true);
     fNoProxyEx1.setElided(true);
     fNoProxyEx2.setElided(true);
     fLangDesc.setElided(true);
@@ -5254,6 +5300,10 @@ struct ff_subdialog_body : scene::Node {
 
   [[nodiscard]] std::string current_languages_text() const {
     return fLangCustomInput.plainText();
+  }
+
+  [[nodiscard]] std::string current_image_extensions_text() const {
+    return fImgCustomInput.plainText();
   }
 
   [[nodiscard]] commit_primary_password
@@ -5357,6 +5407,23 @@ struct ff_subdialog_body : scene::Node {
     fCertPathText.apply({.visible = false});
     fCertEnvText.apply({.visible = false});
     fCertNoteText.apply({.visible = false});
+
+    fImgDesc.apply({.visible = false});
+    fImgAllOpt.hide();
+    fImgFormatsLbl.apply({.visible = false});
+    fImgWebpOpt.hide();
+    fImgAvifOpt.hide();
+    fImgGifOpt.hide();
+    fImgSvgOpt.hide();
+    fImgPngOpt.hide();
+    fImgJpegOpt.hide();
+    fImgBmpIcoOpt.hide();
+    fImgDiv.apply({.visible = false});
+    fImgCustomLbl.apply({.visible = false});
+    fImgCustomBox.apply({.visible = false});
+    fImgCustomInput.apply({.visible = false});
+    fImgCustomHint.apply({.visible = false});
+    fImgStripAcceptOpt.hide();
   }
 
   void configure(requests *sink, const browser_state &state,
@@ -5393,6 +5460,7 @@ struct ff_subdialog_body : scene::Node {
       fPwCurInput.setText({});
       fPwNewInput.setText({});
       fPwConfInput.setText({});
+      fImgCustomInput.setText(state.prefs.image_blocked_extensions);
     }
 
     hide_all();
@@ -5955,6 +6023,98 @@ struct ff_subdialog_body : scene::Node {
       cy += 28.0f;
     }
 
+    // ---- 8. Image Format & Extension Blocking SubDialog ----
+    if (dlg == prefs_dialog::perm_images) {
+      fImgDesc.setColour(p.text_dim);
+      fImgDesc.apply({.anchor = scene::anchor::kTopLeft,
+                      .x = pad,
+                      .y = cy + sy,
+                      .maxWidth = bw,
+                      .visible = true});
+      cy += 26.0f;
+
+      fImgAllOpt.configure(
+          sink, p, dark, "Block all images on all websites",
+          "Enables Chromium content setting and cancels all image and data:image requests.",
+          state.draft_image_block_all, toggle_draft_image_opt{0}, pad, cy + sy,
+          bw);
+      cy += 48.0f;
+
+      fImgFormatsLbl.setColour(p.text);
+      fImgFormatsLbl.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = pad,
+                            .y = cy + sy,
+                            .visible = true});
+      cy += 24.0f;
+
+      const float col_w = std::max(120.0f, (bw - 12.0f) * 0.5f);
+      const float col2_x = pad + col_w + 12.0f;
+      fImgWebpOpt.configure(sink, p, dark, "WebP (.webp, image/webp)", "",
+                            state.draft_image_block_webp,
+                            toggle_draft_image_opt{1}, pad, cy + sy, col_w);
+      fImgAvifOpt.configure(sink, p, dark, "AVIF (.avif, image/avif)", "",
+                            state.draft_image_block_avif,
+                            toggle_draft_image_opt{2}, col2_x, cy + sy, col_w);
+      cy += 30.0f;
+
+      fImgGifOpt.configure(sink, p, dark, "GIF (.gif, image/gif)", "",
+                           state.draft_image_block_gif,
+                           toggle_draft_image_opt{3}, pad, cy + sy, col_w);
+      fImgSvgOpt.configure(sink, p, dark, "SVG (.svg/.svgz, image/svg+xml)", "",
+                           state.draft_image_block_svg,
+                           toggle_draft_image_opt{4}, col2_x, cy + sy, col_w);
+      cy += 30.0f;
+
+      fImgPngOpt.configure(sink, p, dark, "PNG / APNG (.png, image/png)", "",
+                           state.draft_image_block_png,
+                           toggle_draft_image_opt{5}, pad, cy + sy, col_w);
+      fImgJpegOpt.configure(sink, p, dark, "JPEG (.jpg, .jpeg, .jfif)", "",
+                            state.draft_image_block_jpeg,
+                            toggle_draft_image_opt{6}, col2_x, cy + sy, col_w);
+      cy += 30.0f;
+
+      fImgBmpIcoOpt.configure(sink, p, dark, "BMP / ICO (.bmp, .ico, .cur)", "",
+                              state.draft_image_block_bmp_ico,
+                              toggle_draft_image_opt{7}, pad, cy + sy, bw);
+      cy += 36.0f;
+
+      fImgDiv.setColour(p.chrome_separator);
+      fImgDiv.apply({.anchor = scene::anchor::kTopLeft,
+                     .x = pad,
+                     .y = cy + sy,
+                     .width = bw,
+                     .height = 1.0f,
+                     .relativeSize = scene::axes::kNone,
+                     .visible = true});
+      cy += 12.0f;
+
+      fImgCustomLbl.setColour(p.text);
+      fImgCustomLbl.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = pad,
+                           .y = cy + sy,
+                           .maxWidth = bw,
+                           .visible = true});
+      cy += 20.0f;
+      place_input(fImgCustomBox, fImgCustomInput, pad, cy, bw, true);
+      cy += 32.0f;
+
+      fImgCustomHint.setColour(p.text_muted);
+      fImgCustomHint.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = pad,
+                            .y = cy + sy,
+                            .maxWidth = bw,
+                            .visible = true});
+      cy += 24.0f;
+
+      fImgStripAcceptOpt.configure(
+          sink, p, dark,
+          "Strip blocked formats from outgoing HTTP Accept header",
+          "Asks CDNs (Cloudflare, Imgix, Wikipedia, Reddit) to serve an allowed fallback format instead of broken images.",
+          state.draft_image_filter_strip_accept, toggle_draft_image_opt{8}, pad,
+          cy + sy, bw);
+      cy += 48.0f;
+    }
+
     if (fScroll.update_extents(height, cy))
       this->markDamaged();
     fScroll.configure_thumb(fThumb, p.text_muted, width, true);
@@ -6051,6 +6211,23 @@ struct ff_subdialog_body : scene::Node {
     f(fCertPathText);
     f(fCertEnvText);
     f(fCertNoteText);
+
+    f(fImgDesc);
+    f(fImgAllOpt);
+    f(fImgFormatsLbl);
+    f(fImgWebpOpt);
+    f(fImgAvifOpt);
+    f(fImgGifOpt);
+    f(fImgSvgOpt);
+    f(fImgPngOpt);
+    f(fImgJpegOpt);
+    f(fImgBmpIcoOpt);
+    f(fImgDiv);
+    f(fImgCustomLbl);
+    f(fImgCustomBox);
+    f(fImgCustomInput);
+    f(fImgCustomHint);
+    f(fImgStripAcceptOpt);
 
     f(fThumb);
   }
@@ -6180,6 +6357,12 @@ struct ff_prefs_subdialog : scene::Node {
       desired_w = 520.0f;
       desired_h = 316.0f;
       break;
+    case prefs_dialog::perm_images:
+      title = "Settings — Image Format & Extension Blocking";
+      primary_lbl = "Save Changes";
+      desired_w = 576.0f;
+      desired_h = 520.0f;
+      break;
     default:
       break;
     }
@@ -6287,6 +6470,11 @@ struct ff_prefs_subdialog : scene::Node {
       on_primary = [sink]() {
         if (sink)
           sink->ask(close_prefs_dialog{});
+      };
+    } else if (dlg == prefs_dialog::perm_images) {
+      on_primary = [this, sink]() {
+        if (sink)
+          sink->ask(commit_image_blocking{fBody.current_image_extensions_text()});
       };
     } else {
       on_primary = [sink]() {
@@ -6942,10 +7130,12 @@ struct scrollable_identity_popup : scene::Node {
         std::nullopt, true);
 
     const int bt = active ? active->blocked_trackers : 0;
+    const int bi = active ? active->blocked_images : 0;
     const int bp = active ? active->blocked_popups : 0;
     const int hu = active ? active->https_upgrades : 0;
-    fBlockedStats.setText("Page blocked: " + std::to_string(bt) +
-                          " trackers  |  " + std::to_string(bp) +
+    fBlockedStats.setText("Blocked: " + std::to_string(bt) +
+                          " trackers  |  " + std::to_string(bi) +
+                          " images  |  " + std::to_string(bp) +
                           " popups  |  " + std::to_string(hu) + " HTTPS");
     fBlockedStats.setColour(p.accent);
     fBlockedStats.apply({.anchor = scene::anchor::kTopLeft,
@@ -8600,7 +8790,7 @@ struct browser_window : scene::Node {
     const float id_btn_y = urlbar_y + 3.0f;
     const bool shield_accent =
         state.identity_popup_open ||
-        (active && active->blocked_trackers > 0);
+        (active && (active->blocked_trackers > 0 || active->blocked_images > 0));
     fShieldBtn.configure(
         sink, toggle_identity_popup{}, urlbar_x + 3.0f, id_btn_y, 24.0f,
         id_btn_h, m.button_radius, 14.5f,

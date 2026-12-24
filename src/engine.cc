@@ -29,6 +29,7 @@ struct tab_snapshot {
   int find_active = 0;
   int cursor_type = 0;
   int blocked_trackers = 0;
+  int blocked_images = 0;
   int blocked_popups = 0;
   int https_upgrades = 0;
   std::uint64_t favicon_rev = 0;
@@ -105,6 +106,16 @@ struct engine_policy {
   bool fp_audio_noise = true;
   bool fp_cap_hardware = true;
   bool fp_spoof_timezone_utc = false;
+  bool image_block_all = false;
+  bool image_block_webp = false;
+  bool image_block_avif = false;
+  bool image_block_gif = false;
+  bool image_block_svg = false;
+  bool image_block_png = false;
+  bool image_block_jpeg = false;
+  bool image_block_bmp_ico = false;
+  bool image_filter_strip_accept = true;
+  std::string image_blocked_extensions;
   std::string profile_key_file;
 };
 
@@ -201,6 +212,17 @@ public:
     raw.fp_audio_noise = pol.fp_audio_noise ? 1 : 0;
     raw.fp_cap_hardware = pol.fp_cap_hardware ? 1 : 0;
     raw.fp_spoof_timezone_utc = pol.fp_spoof_timezone_utc ? 1 : 0;
+    raw.image_block_all = pol.image_block_all ? 1 : 0;
+    raw.image_block_webp = pol.image_block_webp ? 1 : 0;
+    raw.image_block_avif = pol.image_block_avif ? 1 : 0;
+    raw.image_block_gif = pol.image_block_gif ? 1 : 0;
+    raw.image_block_svg = pol.image_block_svg ? 1 : 0;
+    raw.image_block_png = pol.image_block_png ? 1 : 0;
+    raw.image_block_jpeg = pol.image_block_jpeg ? 1 : 0;
+    raw.image_block_bmp_ico = pol.image_block_bmp_ico ? 1 : 0;
+    raw.image_filter_strip_accept = pol.image_filter_strip_accept ? 1 : 0;
+    copy_str(raw.image_blocked_extensions, sizeof(raw.image_blocked_extensions),
+             pol.image_blocked_extensions);
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);
@@ -398,6 +420,7 @@ public:
     out.find_active = raw.find_active;
     out.cursor_type = raw.cursor_type;
     out.blocked_trackers = raw.blocked_trackers;
+    out.blocked_images = raw.blocked_images;
     out.blocked_popups = raw.blocked_popups;
     out.https_upgrades = raw.https_upgrades;
     out.favicon_rev = raw.favicon_rev;

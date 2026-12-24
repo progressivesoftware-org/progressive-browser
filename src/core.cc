@@ -67,6 +67,7 @@ enum class prefs_dialog {
   perm_notifications,
   perm_autoplay,
   perm_clipboard,
+  perm_images,
 };
 
 struct tab_id {
@@ -88,6 +89,7 @@ struct tab {
   bool engine_can_go_forward = false;
   int zoom_percent = 100;
   int blocked_trackers = 0;
+  int blocked_images = 0;
   int blocked_popups = 0;
   int https_upgrades = 0;
   tab_container container = tab_container::none;
@@ -254,6 +256,18 @@ struct browser_prefs {
   bool fp_audio_noise = true;
   bool fp_cap_hardware = true;
   bool fp_spoof_timezone_utc = false;
+
+  // Image Type & Extension Blocking (live 3-layer Chromium filter)
+  bool image_block_all = false;
+  bool image_block_webp = false;
+  bool image_block_avif = false;
+  bool image_block_gif = false;
+  bool image_block_svg = false;
+  bool image_block_png = false;
+  bool image_block_jpeg = false;
+  bool image_block_bmp_ico = false;
+  bool image_filter_strip_accept = true;
+  std::string image_blocked_extensions;
 };
 
 struct browser_state {
@@ -286,6 +300,15 @@ struct browser_state {
   bool draft_proxy_socks_remote_dns = true;
   std::string draft_accept_languages = "en-US,en";
   int draft_perm_value = 3;
+  bool draft_image_block_all = false;
+  bool draft_image_block_webp = false;
+  bool draft_image_block_avif = false;
+  bool draft_image_block_gif = false;
+  bool draft_image_block_svg = false;
+  bool draft_image_block_png = false;
+  bool draft_image_block_jpeg = false;
+  bool draft_image_block_bmp_ico = false;
+  bool draft_image_filter_strip_accept = true;
   bool clear_data_cookies = true;
   bool clear_data_cache = true;
   bool clear_data_history = false;
@@ -619,6 +642,7 @@ referer_policy_name(int level) noexcept {
   if (text == "perm_notifications") return prefs_dialog::perm_notifications;
   if (text == "perm_autoplay") return prefs_dialog::perm_autoplay;
   if (text == "perm_clipboard") return prefs_dialog::perm_clipboard;
+  if (text == "perm_images") return prefs_dialog::perm_images;
   return prefs_dialog::none;
 }
 
@@ -752,6 +776,37 @@ autoplay_policy_name(int val) noexcept {
   if (val >= 2)
     return "Block Audio and Video";
   return "Block Audio";
+}
+
+[[nodiscard]] inline std::string
+image_blocking_summary(const browser_prefs &prefs) {
+  if (prefs.image_block_all)
+    return "Block all images";
+  std::string out;
+  const auto append = [&](std::string_view token) {
+    if (!out.empty())
+      out += ", ";
+    out.append(token);
+  };
+  if (prefs.image_block_webp) append("WebP");
+  if (prefs.image_block_avif) append("AVIF");
+  if (prefs.image_block_gif) append("GIF");
+  if (prefs.image_block_svg) append("SVG");
+  if (prefs.image_block_png) append("PNG");
+  if (prefs.image_block_jpeg) append("JPEG");
+  if (prefs.image_block_bmp_ico) append("BMP/ICO");
+  std::string custom;
+  for (char c : prefs.image_blocked_extensions) {
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+      custom.push_back(c);
+  }
+  while (!custom.empty() && (custom.front() == ',' || custom.front() == ';'))
+    custom.erase(custom.begin());
+  while (!custom.empty() && (custom.back() == ',' || custom.back() == ';'))
+    custom.pop_back();
+  if (!custom.empty())
+    append("+" + custom);
+  return out.empty() ? "Allow all" : ("Blocking: " + out);
 }
 
 [[nodiscard]] constexpr std::string_view

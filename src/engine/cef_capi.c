@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "pb_engine_capi.h"
+#include "pb_image_filter.h"
 
 #include <limits.h>
 #include <math.h>
@@ -36,6 +37,8 @@
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
 #include "include/capi/cef_resource_request_handler_capi.h"
+#include "include/capi/cef_response_capi.h"
+#include "include/capi/cef_response_filter_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/cef_api_hash.h"
 #include "include/cef_version.h"
@@ -101,6 +104,16 @@ static pb_engine_policy g_policy = {
     .fp_audio_noise = 1,
     .fp_cap_hardware = 1,
     .fp_spoof_timezone_utc = 0,
+    .image_block_all = 0,
+    .image_block_webp = 0,
+    .image_block_avif = 0,
+    .image_block_gif = 0,
+    .image_block_svg = 0,
+    .image_block_png = 0,
+    .image_block_jpeg = 0,
+    .image_block_bmp_ico = 0,
+    .image_filter_strip_accept = 1,
+    .image_blocked_extensions = "",
     .profile_key_file = "",
 };
 
@@ -655,6 +668,7 @@ static void CEF_CALLBACK display_on_address_change(cef_display_handler_t *self,
     extract_url_host(next_url, new_host, sizeof(new_host));
     if (strcmp(old_host, new_host) != 0) {
       tab->state.blocked_trackers = 0;
+      tab->state.blocked_images = 0;
       tab->state.blocked_popups = 0;
       tab->state.https_upgrades = 0;
     }
@@ -1049,6 +1063,90 @@ static void CEF_CALLBACK download_on_download_updated(
 
 // ---- cef_request_handler_t & cef_resource_request_handler_t ----------------
 
+static pb_img_req_kind classify_img_req(cef_resource_type_t rtype) {
+  switch (rtype) {
+  case RT_IMAGE:
+  case RT_FAVICON:
+    return PB_IMG_REQ_IMAGE;
+  case RT_SUB_RESOURCE:
+  case RT_PREFETCH:
+  case RT_OBJECT:
+  case RT_MEDIA:
+  case RT_XHR:
+    return PB_IMG_REQ_SUBRESOURCE;
+  case RT_MAIN_FRAME:
+  case RT_SUB_FRAME:
+    return PB_IMG_REQ_NAVIGATION;
+  default:
+    return PB_IMG_REQ_IGNORE;
+  }
+}
+
+typedef struct pb_drop_response_filter {
+  cef_response_filter_t base;
+  atomic_int ref_count;
+} pb_drop_response_filter;
+
+static void CEF_CALLBACK drop_filter_add_ref(cef_base_ref_counted_t *self) {
+  pb_drop_response_filter *f = (pb_drop_response_filter *)self;
+  atomic_fetch_add(&f->ref_count, 1);
+}
+
+static int CEF_CALLBACK drop_filter_release(cef_base_ref_counted_t *self) {
+  pb_drop_response_filter *f = (pb_drop_response_filter *)self;
+  if (atomic_fetch_sub(&f->ref_count, 1) == 1) {
+    free(f);
+    return 1;
+  }
+  return 0;
+}
+
+static int CEF_CALLBACK drop_filter_has_one(cef_base_ref_counted_t *self) {
+  pb_drop_response_filter *f = (pb_drop_response_filter *)self;
+  return atomic_load(&f->ref_count) == 1;
+}
+
+static int CEF_CALLBACK drop_filter_has_any(cef_base_ref_counted_t *self) {
+  pb_drop_response_filter *f = (pb_drop_response_filter *)self;
+  return atomic_load(&f->ref_count) > 0;
+}
+
+static int CEF_CALLBACK drop_filter_init(cef_response_filter_t *self) {
+  (void)self;
+  return 1;
+}
+
+static cef_response_filter_status_t CEF_CALLBACK drop_filter_filter(
+    cef_response_filter_t *self, void *data_in, size_t data_in_size,
+    size_t *data_in_read, void *data_out, size_t data_out_size,
+    size_t *data_out_written) {
+  (void)self;
+  (void)data_in;
+  (void)data_out;
+  (void)data_out_size;
+  if (data_in_read)
+    *data_in_read = data_in_size;
+  if (data_out_written)
+    *data_out_written = 0;
+  return RESPONSE_FILTER_DONE;
+}
+
+static cef_response_filter_t *pb_create_drop_response_filter(void) {
+  pb_drop_response_filter *f =
+      (pb_drop_response_filter *)calloc(1, sizeof(pb_drop_response_filter));
+  if (!f)
+    return NULL;
+  atomic_init(&f->ref_count, 1);
+  f->base.base.size = sizeof(cef_response_filter_t);
+  f->base.base.add_ref = drop_filter_add_ref;
+  f->base.base.release = drop_filter_release;
+  f->base.base.has_one_ref = drop_filter_has_one;
+  f->base.base.has_at_least_one_ref = drop_filter_has_any;
+  f->base.init_filter = drop_filter_init;
+  f->base.filter = drop_filter_filter;
+  return &f->base;
+}
+
 static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
     cef_resource_request_handler_t *self, cef_browser_t *browser,
     cef_frame_t *frame, cef_request_t *request, cef_callback_t *callback) {
@@ -1057,6 +1155,7 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
   if (request) {
     pb_engine_policy pol = snapshot_policy();
     cef_resource_type_t rtype = request->get_resource_type(request);
+    pb_img_req_kind img_kind = classify_img_req(rtype);
     cef_string_userfree_t u = request->get_url(request);
     char url_buf[2048] = "";
     copy_cef_string_to_buf(u, url_buf, sizeof(url_buf));
@@ -1078,7 +1177,27 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
+    } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_images++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
     } else {
+      // Layer 2: HTTP Accept header negotiation for image requests so CDNs
+      // serve allowed fallback formats instead of blocked ones.
+      if (img_kind == PB_IMG_REQ_IMAGE) {
+        char accept_buf[256] = "";
+        if (pb_image_filter_build_accept(&pol, accept_buf,
+                                         sizeof(accept_buf))) {
+          cef_string_t k = {0}, v = {0};
+          set_cef_string(&k, "Accept");
+          set_cef_string(&v, accept_buf);
+          request->set_header_by_name(request, &k, &v, 1);
+          cef_string_clear(&k);
+          cef_string_clear(&v);
+        }
+      }
+
       // HTTPS-Only Mode upgrade for top-level non-local HTTP navigations.
       if (pol.https_only && rtype == RT_MAIN_FRAME &&
           strncmp(url_buf, "http://", 7) == 0 &&
@@ -1143,6 +1262,53 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
   if (browser)
     browser->base.release(&browser->base);
   return rv;
+}
+
+static cef_response_filter_t *CEF_CALLBACK resreq_get_resource_response_filter(
+    cef_resource_request_handler_t *self, cef_browser_t *browser,
+    cef_frame_t *frame, cef_request_t *request, cef_response_t *response) {
+  pb_engine_tab *tab = ((pb_resreq_wrap *)self)->owner;
+  cef_response_filter_t *filter = NULL;
+  if (request && response) {
+    pb_engine_policy pol = snapshot_policy();
+    if (pb_image_filter_is_active(&pol)) {
+      pb_img_req_kind img_kind =
+          classify_img_req(request->get_resource_type(request));
+      if (img_kind != PB_IMG_REQ_IGNORE) {
+        char mime_buf[128] = "";
+        cef_string_userfree_t m = response->get_mime_type(response);
+        copy_cef_string_to_buf(m, mime_buf, sizeof(mime_buf));
+        if (m)
+          cef_string_userfree_free(m);
+
+        char disp_buf[256] = "";
+        cef_string_t dk = {0};
+        set_cef_string(&dk, "Content-Disposition");
+        cef_string_userfree_t dv = response->get_header_by_name(response, &dk);
+        cef_string_clear(&dk);
+        copy_cef_string_to_buf(dv, disp_buf, sizeof(disp_buf));
+        if (dv)
+          cef_string_userfree_free(dv);
+
+        if (pb_image_filter_should_block_response(mime_buf, disp_buf, img_kind,
+                                                  &pol)) {
+          pthread_mutex_lock(&tab->mu);
+          tab->state.blocked_images++;
+          pthread_mutex_unlock(&tab->mu);
+          filter = pb_create_drop_response_filter();
+        }
+      }
+    }
+  }
+  if (response)
+    response->base.release(&response->base);
+  if (request)
+    request->base.release(&request->base);
+  if (frame)
+    frame->base.release(&frame->base);
+  if (browser)
+    browser->base.release(&browser->base);
+  return filter;
 }
 
 static cef_resource_request_handler_t *CEF_CALLBACK
@@ -1487,6 +1653,8 @@ static void apply_prefs_to_context(cef_request_context_t *ctx,
                 pol->block_third_party_cookies);
   set_pref_int(pm, "profile.default_content_setting_values.javascript",
                pol->javascript_enabled ? 1 : 2);
+  set_pref_int(pm, "profile.default_content_setting_values.images",
+               pol->image_block_all ? 2 : 1);
   set_pref_str(pm, "webrtc.ip_handling_policy",
                pol->webrtc_disable_non_proxied_udp ? "disable_non_proxied_udp"
                                                    : "default");
@@ -1787,6 +1955,8 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   tab->resreq_handler.base.base.has_at_least_one_ref = resreq_has_any;
   tab->resreq_handler.base.on_before_resource_load =
       resreq_on_before_resource_load;
+  tab->resreq_handler.base.get_resource_response_filter =
+      resreq_get_resource_response_filter;
 
   cef_window_info_t win_info = {0};
   win_info.size = sizeof(cef_window_info_t);
