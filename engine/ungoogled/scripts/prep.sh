@@ -476,13 +476,17 @@ python3 "${SCRIPT_DIR}/audit_fsdg_sources.py" \
   --tree "${SRC_DIR}" \
   --report "${FSDG_REPORT}"
 
-# Link system nodejs into the path Chromium build scripts expect (symlink only,
-# created strictly after the FSDG source tree audit passes).
+# Link system nodejs and python3 into the paths Chromium build scripts expect
+# (symlinks only, created strictly after the FSDG source tree audit passes).
 if command -v node >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/node/linux/node-linux-x64/bin" \
            "${SRC_DIR}/third_party/node/linux/node-linux-arm64/bin"
   ln -sf "$(command -v node)" "${SRC_DIR}/third_party/node/linux/node-linux-x64/bin/node"
   ln -sf "$(command -v node)" "${SRC_DIR}/third_party/node/linux/node-linux-arm64/bin/node"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  mkdir -p "${SRC_DIR}/third_party/cpython3/host/bin"
+  ln -sf "$(command -v python3)" "${SRC_DIR}/third_party/cpython3/host/bin/python3"
 fi
 
 # 10. Generate GN build directory using strictly system FOSS toolchains (no depot_tools).
@@ -523,7 +527,7 @@ export BUILD_CXX="${CXX}"
 export BUILD_AR="${AR}"
 export BUILD_NM="${NM}"
 
-(cd "${SRC_DIR}" && gn gen "${OUT_DIR}")
+(cd "${SRC_DIR}" && gn gen --script-executable="$(command -v python3)" "${OUT_DIR}")
 
 # Reclaim temporary prep caches before archiving for chunked CI build jobs.
 rm -rf "${WORK_DIR}/hunk-check" "${WORK_DIR}/domsubcache.tar.gz" \
