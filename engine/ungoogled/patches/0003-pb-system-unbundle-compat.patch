@@ -151,3 +151,19 @@ Rust cxxbridge invocation with GNU Guix and Arch Linux system-toolchain builds:
  
    with open(rustc_print_cfg_path, 'r') as file:
      for line in file:
+
+--- a/chrome/browser/background/BUILD.gn
++++ b/chrome/browser/background/BUILD.gn
+@@ -117,5 +117,12 @@
+         "//testing/gtest",
+       ]
+     }
++  } else {
++    group("browser_tests") {
++      testonly = true
++    }
++    group("unit_tests") {
++      testonly = true
++    }
+   }
+ }
