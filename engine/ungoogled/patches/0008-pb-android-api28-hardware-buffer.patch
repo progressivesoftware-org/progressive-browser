@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Decouple AHardwareBuffer wrappers (Android API 26+) from build_info_aidl_native
-# (Android API 29+ libbinder_ndk) in base/BUILD.gn so `android_ndk_api_level = 28`
-# builds full Chromium //content/ + //gpu with zero libbinder_ndk / aidl --lang=ndk
-# dependency while retaining ScopedHardwareBufferHandle.
+# Support Android API 28 (`android_ndk_api_level = 28`) cleanly on pure-FOSS
+# AOSP NDK sysroots without `libbinder_ndk` or `aidl --lang=ndk`:
+#   1. Decouple AHardwareBuffer wrappers (Android API 26+) from
+#      `build_info_aidl_native` (API 29+) in base/BUILD.gn.
+#   2. Gate experimental `javaless_child_process_service.cc` and its
+#      `*_aidl_native` deps behind `android_ndk_api_level >= 29` in
+#      content/app/BUILD.gn.
 
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
@@ -15,3 +18,40 @@
        sources += [
          # Cronet uses lower NDK API level than is required for these files,
          # but it doesn't need AHardwareBuffer anyway.
+--- a/content/app/BUILD.gn
++++ b/content/app/BUILD.gn
+@@ -5,6 +5,9 @@
+ import("//build/config/apple/mobile_config.gni")
+ import("//build/config/chrome_build.gni")
+ import("//third_party/tflite/features.gni")
++if (is_android) {
++  import("//build/config/android/config.gni")
++}
+ 
+ extra_configs = [
+   "//content:content_implementation",
+@@ -118,17 +121,21 @@ target(link_target_type, "app") {
+       "android/content_jni_onload.cc",
+       "android/content_main_android.cc",
+       "android/content_main_android.h",
+-      "android/javaless_child_process_service.cc",
+       "android/library_loader_hooks.cc",
+       "android/library_loader_hooks.h",
+     ]
+     deps += [
+-      "//base:build_info_aidl_native",
+-      "//base:process_launcher_aidl_native",
+       "//content/common",
+       "//mojo/public/java/system:native_support",
+       "//ui/gl",
+     ]
++    if (android_ndk_api_level >= 29) {
++      sources += [ "android/javaless_child_process_service.cc" ]
++      deps += [
++        "//base:build_info_aidl_native",
++        "//base:process_launcher_aidl_native",
++      ]
++    }
+   }
+ 
+   if (is_mac) {
