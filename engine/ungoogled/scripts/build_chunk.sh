@@ -12,7 +12,29 @@ BUDGET_SECONDS="${4:-16800}" # 4h 40m leaves ~80m for zstd cache export & upload
 export PATH="/usr/local/bin:${HOME}/.cargo/bin:${PATH}"
 export RUSTC_BOOTSTRAP=1
 
+# Resolve and export pure FOSS system Clang toolchain identically to prep.sh so
+# any ninja-triggered `gn gen` regeneration under //build/toolchain/linux/unbundle
+# retains CC/CXX/AR/NM instead of clearing them.
+if [ -z "${CC:-}" ]; then
+  for cand in clang-23 clang-22 clang-21 clang-20 clang-19 clang; do
+    if command -v "${cand}" >/dev/null 2>&1; then
+      CC="$(command -v "${cand}")"
+      break
+    fi
+  done
+fi
+CLANG_VER_SUFFIX="${CC##*/clang}"
+export CC
+export CXX="${CXX:-$(command -v "clang++${CLANG_VER_SUFFIX}" || command -v clang++)}"
+export AR="${AR:-$(command -v "llvm-ar${CLANG_VER_SUFFIX}" || command -v llvm-ar || command -v ar)}"
+export NM="${NM:-$(command -v "llvm-nm${CLANG_VER_SUFFIX}" || command -v llvm-nm || command -v nm)}"
+export BUILD_CC="${CC}"
+export BUILD_CXX="${CXX}"
+export BUILD_AR="${AR}"
+export BUILD_NM="${NM}"
+
 echo "=== Progressive Browser Stage 1b Build Chunk ==="
+echo "Compiler:   ${CXX}"
 echo "Output dir: ${OUT_DIR}"
 echo "Target:     ${TARGET}"
 echo "Jobs:       -j${JOBS}"

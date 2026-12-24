@@ -56,22 +56,30 @@ sudo apt-get install -y --no-install-recommends \
 # Best-effort distro FOSS JS tooling for DevTools frontend (no bundled binaries).
 sudo apt-get install -y --no-install-recommends esbuild node-typescript || true
 
-# Prefer modern open-source upstream LLVM/Clang 21 (Apache-2.0) from apt.llvm.org
-# for Chromium 158 C++20/23 compatibility, with graceful fallback to distro clang.
+# Prefer modern open-source upstream LLVM/Clang 23 (Apache-2.0, matching GNU Guix
+# chromium.scm for Chromium 158 C++23 & UBSan flags) from apt.llvm.org, with
+# graceful fallback to Clang 22 / 21 / distro clang.
 CODENAME="$(lsb_release -cs)"
-if ! command -v clang-21 >/dev/null 2>&1; then
-  echo "Installing upstream FOSS LLVM/Clang 21 from apt.llvm.org (${CODENAME})..."
-  if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg; then
-    echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-21 main" \
-      | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
-    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21 libclang-21-dev libclang-rt-21-dev; then
-      echo "Installed upstream LLVM/Clang 21 + libclang + compiler-rt."
+if ! command -v clang-23 >/dev/null 2>&1; then
+  echo "Installing upstream FOSS LLVM/Clang 23 from apt.llvm.org (${CODENAME})..."
+  if curl -fsSL --connect-timeout 20 --max-time 60 https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg; then
+    echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-23 main" \
+      | sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+    if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-23 lld-23 llvm-23 clang-format-23 libclang-23-dev libclang-rt-23-dev; then
+      echo "Installed upstream LLVM/Clang 23 + libclang + compiler-rt."
     else
-      echo "LLVM 21 repo unavailable; falling back to distro clang/lld."
-      sudo rm -f /etc/apt/sources.list.d/llvm-21.list
-      sudo apt-get update
-      sudo apt-get install -y --no-install-recommends clang lld llvm clang-format libclang-dev libclang-rt-dev || \
-        sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
+      echo "LLVM 23 repo unavailable; falling back to LLVM 21 / distro clang."
+      sudo rm -f /etc/apt/sources.list.d/llvm-23.list
+      echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-21 main" \
+        | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
+      if sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-format-21 libclang-21-dev libclang-rt-21-dev; then
+        echo "Installed upstream LLVM/Clang 21 + libclang + compiler-rt."
+      else
+        sudo rm -f /etc/apt/sources.list.d/llvm-21.list
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends clang lld llvm clang-format libclang-dev libclang-rt-dev || \
+          sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
+      fi
     fi
   else
     sudo apt-get install -y --no-install-recommends clang lld llvm clang-format
@@ -80,7 +88,7 @@ fi
 
 # Ensure Chromium's build/config/clang/BUILD.gn can locate libclang_rt.builtins.a
 # under lib/<triple>/libclang_rt.builtins.a even on Debian/Ubuntu's lib/linux/ layout.
-CLANG_BIN="$(command -v clang-21 || command -v clang)"
+CLANG_BIN="$(command -v clang-23 || command -v clang-22 || command -v clang-21 || command -v clang)"
 CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
 CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
 CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
@@ -136,8 +144,8 @@ if [ ! -x "${FOSS_TOOLS_DIR}/bin/gn" ]; then
     echo "ERROR: GN commit mismatch: expected ${PB_GN_COMMIT}, got ${GOT_GN}" >&2
     exit 1
   fi
-  GN_CXX="$(command -v clang++-21 || command -v clang++ || command -v g++)"
-  GN_AR="$(command -v llvm-ar-21 || command -v llvm-ar || command -v ar)"
+  GN_CXX="$(command -v clang++-23 || command -v clang++-22 || command -v clang++-21 || command -v clang++ || command -v g++)"
+  GN_AR="$(command -v llvm-ar-23 || command -v llvm-ar-22 || command -v llvm-ar-21 || command -v llvm-ar || command -v ar)"
   (
     cd "${GN_SRC}"
     CXX="${GN_CXX}" AR="${GN_AR}" python3 build/gen.py --no-last-commit-position
@@ -197,7 +205,7 @@ fi
 sudo ln -sfn "${CRUBIT_OUT}" /usr/local/pb-crubit
 
 echo "=== Toolchain Summary ==="
-for c in clang-21 clang; do
+for c in clang-23 clang-22 clang-21 clang; do
   if command -v "${c}" >/dev/null 2>&1; then
     "${c}" --version | head -n 2
     break

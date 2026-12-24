@@ -82,6 +82,8 @@ jobs:
           echo "=== Ninja build graph dry-run check ==="
           ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" build.ninja
           ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -n -k 0 libcef | tail -n 20
+          echo "=== Compiler smoke-test (1 C++23 object) ==="
+          ninja -C "${RUNNER_TEMP}/work/src/out/Release_${cpu}" -j2 obj/third_party/abseil-cpp/absl/base/base/cycleclock.o
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
         run: |

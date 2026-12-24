@@ -401,7 +401,7 @@ python3 "${UC_DIR}/utils/domain_substitution.py" apply \
 # and Chromium gn gen both use distro/upstream LLVM (zero third_party/llvm-build).
 CLANG_BIN="${CC:-}"
 if [ -z "${CLANG_BIN}" ]; then
-  for cand in clang-22 clang-21 clang-20 clang-19 clang; do
+  for cand in clang-23 clang-22 clang-21 clang-20 clang-19 clang; do
     if command -v "${cand}" >/dev/null 2>&1; then
       CLANG_BIN="$(command -v "${cand}")"
       break
