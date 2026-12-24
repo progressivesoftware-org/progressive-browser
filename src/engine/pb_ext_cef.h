@@ -2092,7 +2092,7 @@ pb_ext_acquire_cookie_manager(const char *store_id) {
   if (!ctx)
     return NULL;
   cef_cookie_manager_t *cm = ctx->get_cookie_manager(ctx, NULL);
-  ctx->base.release(&ctx->base);
+  ctx->base.base.release(&ctx->base.base);
   return cm;
 }
 
