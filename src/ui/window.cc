@@ -2630,7 +2630,8 @@ struct about_scroll_body : scene::Node {
   // Common category heading.
   nodes::Text fHeading{"", 22.0f, 0u, false};
   nodes::Text fSubheading{"", 12.5f, 0u, false};
-  std::array<nodes::Box<>, 10> fDividers{
+  std::array<nodes::Box<>, 14> fDividers{
+      nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u},
       nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u},
       nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u}, nodes::Box<>{0u},
       nodes::Box<>{0u}, nodes::Box<>{0u}};
@@ -2803,6 +2804,17 @@ struct about_scroll_body : scene::Node {
   text_pill_button fSaveNowBtn{};
   ff_checkbox_row fOptClearCookiesOnClose{};
 
+  // Passwords & Local Primary Password Vault (Zero OS Keyring — Firefox parity)
+  nodes::Text fPrivPassTitle{"Passwords", 16.0f, 0u, true};
+  nodes::Text fPrivPassSub{
+      "Secrets and profile keys stay inside your profile folder — never sent to KWallet, GNOME Keyring, or XDG Secret Portal.",
+      12.5f, 0u, false};
+  bordered_box fVaultStatusCard{};
+  nodes::Text fVaultStatusText{"", 12.5f, 0u, true};
+  ff_checkbox_row fOptPrimaryPassword{};
+  text_pill_button fChangePrimaryPwBtn{};
+  text_pill_button fVaultLockToggleBtn{};
+
   nodes::Text fPrivHistoryTitle{"History", 16.0f, 0u, true};
   nodes::Text fHistoryModeLbl{"Progressive Browser will", 13.0f, 0u, false};
   ff_dropdown_btn fHistoryModeDrop{};
@@ -2821,6 +2833,26 @@ struct about_scroll_body : scene::Node {
   ff_radio_row fRadHttpsAll{};
   ff_radio_row fRadHttpsOff{};
 
+  // Cromite / RFP Anti-Fingerprinting Hardening
+  nodes::Text fPrivFpTitle{"Fingerprinting Protection (Cromite / RFP)", 16.0f, 0u, true};
+  nodes::Text fPrivFpSub{
+      "Engine-level anti-fingerprinting patches (Canvas/WebGL/Audio noise, hardware caps, UTC timezone) applied to Chromium.",
+      12.5f, 0u, false};
+  ff_checkbox_row fOptFpRfp{};
+  ff_checkbox_row fOptFpCanvas{};
+  ff_checkbox_row fOptFpWebgl{};
+  ff_checkbox_row fOptFpAudio{};
+  ff_checkbox_row fOptFpHardware{};
+  ff_checkbox_row fOptFpTimezone{};
+
+  // Certificates — Profile-Local NSS Isolation
+  nodes::Text fPrivCertTitle{"Certificates", 16.0f, 0u, true};
+  nodes::Text fPrivCertSub{
+      "Keep TLS trust databases self-contained per profile instead of sharing the host ~/.pki/nssdb.",
+      12.5f, 0u, false};
+  ff_checkbox_row fOptIsolateNss{};
+  text_pill_button fViewCertsBtn{};
+
   nodes::Text fPrivDohTitle{"DNS over HTTPS", 16.0f, 0u, true};
   nodes::Text fPrivDohSub{"Domain Name System (DNS) over HTTPS sends your request for a domain name through an encrypted connection.", 12.5f, 0u, false};
   bordered_box fDohStatusCard{};
@@ -2837,14 +2869,14 @@ struct about_scroll_body : scene::Node {
   nodes::Text fContainersInfoText{"", 12.5f, 0u, false};
   std::array<container_manage_card, 4> fContainerCards{};
 
-  // ---- about:config section (48 live preferences) ----
+  // ---- about:config section (56 live preferences) ----
   bordered_box fConfigSearchBox{};
   nodes::Icon fConfigSearchIcon{icons::search_glass(), 0u};
   widgets::TextArea<noop_submit> fConfigSearchInput{
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 48> fConfigRows{};
+  std::array<config_pref_row, 56> fConfigRows{};
 
   nodes::Box<> fThumb{0u};
 
@@ -2860,6 +2892,10 @@ struct about_scroll_body : scene::Node {
     fContainersInfoText.setElided(true);
     fSubheading.setElided(true);
     fPrivEtpSub.setElided(true);
+    fPrivPassSub.setElided(true);
+    fVaultStatusText.setElided(true);
+    fPrivFpSub.setElided(true);
+    fPrivCertSub.setElided(true);
     fPrivHttpsSub.setElided(true);
     fPrivDohSub.setElided(true);
     fNetSettingsDesc.setElided(true);
@@ -3078,6 +3114,13 @@ struct about_scroll_body : scene::Node {
     fClearCookiesBtn.apply({.visible = false});
     fSaveNowBtn.apply({.visible = false});
     fOptClearCookiesOnClose.hide();
+    fPrivPassTitle.apply({.visible = false});
+    fPrivPassSub.apply({.visible = false});
+    fVaultStatusCard.apply({.visible = false});
+    fVaultStatusText.apply({.visible = false});
+    fOptPrimaryPassword.hide();
+    fChangePrimaryPwBtn.apply({.visible = false});
+    fVaultLockToggleBtn.apply({.visible = false});
     fPrivHistoryTitle.apply({.visible = false});
     fHistoryModeLbl.apply({.visible = false});
     fHistoryModeDrop.hide();
@@ -3093,6 +3136,18 @@ struct about_scroll_body : scene::Node {
     fPrivHttpsSub.apply({.visible = false});
     fRadHttpsAll.hide();
     fRadHttpsOff.hide();
+    fPrivFpTitle.apply({.visible = false});
+    fPrivFpSub.apply({.visible = false});
+    fOptFpRfp.hide();
+    fOptFpCanvas.hide();
+    fOptFpWebgl.hide();
+    fOptFpAudio.hide();
+    fOptFpHardware.hide();
+    fOptFpTimezone.hide();
+    fPrivCertTitle.apply({.visible = false});
+    fPrivCertSub.apply({.visible = false});
+    fOptIsolateNss.hide();
+    fViewCertsBtn.apply({.visible = false});
     fPrivDohTitle.apply({.visible = false});
     fPrivDohSub.apply({.visible = false});
     fDohStatusCard.apply({.visible = false});
@@ -3533,6 +3588,19 @@ struct about_scroll_body : scene::Node {
           {"Privacy & Security > Security", "privacy", "HTTPS-Only Mode",
            "security https only ssl tls upgrade", onoff(state.prefs.https_only),
            "Toggle", toggle_pref_https_only{}},
+          {"Privacy & Security > Passwords", "privacy", "Use a Primary Password (Autonomous Local Vault)",
+           "primary master password vault encrypt keyring kwallet gnome",
+           state.vault_present ? (state.vault_unlocked ? "Unlocked" : "Locked") : "Off",
+           state.vault_present ? "Change..." : "Set...",
+           open_primary_password_dialog{state.vault_present ? 1 : 0}},
+          {"Privacy & Security > Fingerprinting", "privacy", "Cromite / RFP Anti-Fingerprinting (Canvas, WebGL, Audio, Hardware)",
+           "fingerprint canvas webgl audio noise hardware concurrency timezone utc cromite rfp",
+           onoff(state.prefs.fp_resist_fingerprinting),
+           "Toggle", toggle_pref_fp_rfp{}},
+          {"Privacy & Security > Certificates", "privacy", "Profile-Local NSS Certificate Store (ignore ~/.pki/nssdb)",
+           "certificates certdb nss nssdb pki tls autonomous profile",
+           onoff(state.prefs.isolate_nss_certdb),
+           "View...", open_prefs_dialog{prefs_dialog::certificates}},
           {"Privacy & Security", "privacy", "Prevent WebRTC local IP leaks",
            "webrtc udp ip leak vpn", onoff(state.prefs.webrtc_disable_non_proxied_udp),
            "Toggle", toggle_pref_webrtc_leak{}},
@@ -3557,7 +3625,7 @@ struct about_scroll_body : scene::Node {
       fSearchResultsSummary.setText(
           shown == 0
               ? ("Sorry! There are no results in Settings for \"" + find_query +
-                 "\". Try about:config for all 42 preferences.")
+                 "\". Try about:config for all 56 preferences.")
               : ("Showing " + std::to_string(shown) + " matching setting" +
                  (shown == 1 ? "" : "s") + " across all categories:"));
       fSearchResultsSummary.setColour(p.text_muted);
@@ -4219,6 +4287,71 @@ struct about_scroll_body : scene::Node {
       cy += 38.0f;
       place_divider();
 
+      // Passwords & Autonomous Local Primary Password Vault (Firefox parity)
+      place_h2(fPrivPassTitle);
+      fPrivPassSub.setColour(p.text_muted);
+      fPrivPassSub.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = body_x,
+                          .y = cy + sy,
+                          .maxWidth = body_w,
+                          .visible = true});
+      cy += 24.0f;
+      const std::string vault_line =
+          state.ephemeral_mode
+              ? "Vault: Ephemeral RAM-only session (Zero OS Keyring)"
+              : (state.vault_present
+                     ? (state.vault_unlocked
+                            ? "Vault: Unlocked  •  256-bit profile key active  (PBKDF2-310k + ChaCha20-Poly1305)"
+                            : "Vault: Locked (vault.pbenc)  •  PBKDF2-310k + ChaCha20-Poly1305  •  Zero OS Keyring")
+                     : std::string(
+                           "Vault: No Primary Password set  •  Zero OS Keyring  •  Crypto RFC self-test: ") +
+                           (state.vault_self_test_ok ? "PASS" : "FAIL"));
+      fVaultStatusCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = body_x,
+           .y = cy + sy,
+           .width = body_w,
+           .height = 36.0f,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = 6.0f,
+           .background = p.viewport_card_bg,
+           .border = scene::Border{.colour = p.viewport_card_border,
+                                   .width = 1.0f},
+           .visible = true});
+      fVaultStatusText.setText(vault_line);
+      fVaultStatusText.setColour(
+          state.vault_present && state.vault_unlocked ? p.accent : p.text_dim);
+      fVaultStatusText.apply({.anchor = scene::anchor::kTopLeft,
+                              .x = body_x + 14.0f,
+                              .y = cy + 10.0f + sy,
+                              .maxWidth = body_w - 28.0f,
+                              .visible = true});
+      cy += 44.0f;
+      fOptPrimaryPassword.configure(
+          sink, p, dark, "Use a Primary Password",
+          "Protects local profile secrets and 256-bit engine encryption key in vault.pbenc without OS keyrings.",
+          state.vault_present,
+          open_primary_password_dialog{state.vault_present ? 2 : 0}, body_x,
+          cy + sy, body_w);
+      cy += 46.0f;
+      if (!state.ephemeral_mode) {
+        if (state.vault_present) {
+          place_ff_btn(fChangePrimaryPwBtn, "Change Primary Password...",
+                       open_primary_password_dialog{1}, body_x + 26.0f, cy,
+                       194.0f, 30.0f);
+          if (state.vault_unlocked) {
+            place_ff_btn(fVaultLockToggleBtn, "Lock Vault", lock_vault{},
+                         body_x + 228.0f, cy, 108.0f, 30.0f);
+          } else {
+            place_ff_btn(fVaultLockToggleBtn, "Unlock Vault...",
+                         open_primary_password_dialog{3}, body_x + 228.0f, cy,
+                         124.0f, 30.0f);
+          }
+          cy += 40.0f;
+        }
+      }
+      place_divider();
+
       // History (Custom checkboxes only shown when "Use custom settings" is active!)
       place_h2(fPrivHistoryTitle);
       fHistoryModeLbl.setColour(p.text_dim);
@@ -4313,6 +4446,55 @@ struct about_scroll_body : scene::Node {
       cy += 38.0f;
       place_divider();
 
+      // Fingerprinting Protection (Cromite / RFP)
+      place_h2(fPrivFpTitle);
+      fPrivFpSub.setColour(p.text_muted);
+      fPrivFpSub.apply({.anchor = scene::anchor::kTopLeft,
+                        .x = body_x,
+                        .y = cy + sy,
+                        .maxWidth = body_w,
+                        .visible = true});
+      cy += 24.0f;
+      fOptFpRfp.configure(
+          sink, p, dark, "Enable Cromite / RFP anti-fingerprinting hardening",
+          "Applies Blink readback noise and hardware masking switches to Chromium (restart required for active tabs).",
+          state.prefs.fp_resist_fingerprinting, toggle_pref_fp_rfp{}, body_x,
+          cy + sy, body_w);
+      cy += 44.0f;
+      if (state.prefs.fp_resist_fingerprinting) {
+        fOptFpCanvas.configure(
+            sink, p, dark,
+            "Canvas 2D readback noise (defeats getImageData / toDataURL fingerprinting)",
+            "", state.prefs.fp_canvas_noise, toggle_pref_fp_canvas{},
+            body_x + 24.0f, cy + sy, body_w - 24.0f);
+        cy += 28.0f;
+        fOptFpWebgl.configure(
+            sink, p, dark,
+            "Mask WebGL UNMASKED_VENDOR / UNMASKED_RENDERER as Generic", "",
+            state.prefs.fp_webgl_mask, toggle_pref_fp_webgl{}, body_x + 24.0f,
+            cy + sy, body_w - 24.0f);
+        cy += 28.0f;
+        fOptFpAudio.configure(
+            sink, p, dark,
+            "AudioContext getChannelData / copyFromChannel noise injection", "",
+            state.prefs.fp_audio_noise, toggle_pref_fp_audio{}, body_x + 24.0f,
+            cy + sy, body_w - 24.0f);
+        cy += 28.0f;
+        fOptFpHardware.configure(
+            sink, p, dark,
+            "Cap navigator.hardwareConcurrency (4) and deviceMemory (8 GB)", "",
+            state.prefs.fp_cap_hardware, toggle_pref_fp_hardware{},
+            body_x + 24.0f, cy + sy, body_w - 24.0f);
+        cy += 28.0f;
+        fOptFpTimezone.configure(
+            sink, p, dark,
+            "Spoof timezone to UTC (TZ=UTC — takes effect on restart)", "",
+            state.prefs.fp_spoof_timezone_utc, toggle_pref_fp_timezone{},
+            body_x + 24.0f, cy + sy, body_w - 24.0f);
+        cy += 36.0f;
+      }
+      place_divider();
+
       // Security — HTTPS-Only Mode
       place_h2(fPrivHttpsTitle);
       fPrivHttpsSub.setColour(p.text_muted);
@@ -4331,6 +4513,27 @@ struct about_scroll_body : scene::Node {
                              !state.prefs.https_only, set_https_only{false},
                              body_x, cy + sy, body_w);
       cy += 38.0f;
+      place_divider();
+
+      // Certificates — Profile-Local NSS Isolation (Firefox parity)
+      place_h2(fPrivCertTitle);
+      fPrivCertSub.setColour(p.text_muted);
+      fPrivCertSub.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = body_x,
+                          .y = cy + sy,
+                          .maxWidth = body_w,
+                          .visible = true});
+      cy += 24.0f;
+      fOptIsolateNss.configure(
+          sink, p, dark,
+          "Isolate NSS certificate database inside profile (never touch host ~/.pki/nssdb)",
+          "Active path: " + state.nss_db_path, state.prefs.isolate_nss_certdb,
+          toggle_pref_isolate_nss{}, body_x, cy + sy, body_w);
+      cy += 48.0f;
+      place_ff_btn(fViewCertsBtn, "View Certificates...",
+                   open_prefs_dialog{prefs_dialog::certificates}, body_x, cy,
+                   152.0f, 30.0f);
+      cy += 42.0f;
       place_divider();
 
       // DNS over HTTPS (Authentic Firefox Privacy & Security location!)
@@ -4444,10 +4647,10 @@ struct about_scroll_body : scene::Node {
       content_bottom = cy + 24.0f;
     }
 
-    // ---- 8. about:config (Searchable 48 real preferences) ----
+    // ---- 8. about:config (Searchable 56 real preferences) ----
     if (is_config) {
       fSubheading.setText(
-          "48 typed Progressive Browser preferences — live-applied to UI & Chromium and saved to prefs.json.");
+          "56 typed Progressive Browser preferences — live-applied to UI & Chromium and saved to prefs.json.");
       fSubheading.setColour(p.text_muted);
       fSubheading.apply({.anchor = scene::anchor::kTopLeft,
                          .x = body_x,
@@ -4517,7 +4720,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 48> defs{{
+      const std::array<row_def, 56> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -4566,6 +4769,14 @@ struct about_scroll_body : scene::Node {
           {"privacy.donottrackheader.enabled", btxt(state.prefs.send_dnt), "Toggle", toggle_pref_send_dnt{}},
           {"network.http.referer.XOriginPolicy", std::string(referer_policy_name(state.prefs.trim_referer)), "Cycle", set_referer_policy{(state.prefs.trim_referer + 1) % 3}},
           {"media.peerconnection.ice.no_host", btxt(state.prefs.webrtc_disable_non_proxied_udp), "Toggle", toggle_pref_webrtc_leak{}},
+          {"security.primary_password.enabled", btxt(state.vault_present), state.vault_present ? "Change..." : "Set...", open_primary_password_dialog{state.vault_present ? 1 : 0}},
+          {"security.nss.isolate_profile_certdb", btxt(state.prefs.isolate_nss_certdb), "Toggle", toggle_pref_isolate_nss{}},
+          {"privacy.resistFingerprinting", btxt(state.prefs.fp_resist_fingerprinting), "Toggle", toggle_pref_fp_rfp{}},
+          {"privacy.resistFingerprinting.canvas_noise", btxt(state.prefs.fp_canvas_noise), "Toggle", toggle_pref_fp_canvas{}},
+          {"privacy.resistFingerprinting.webgl_mask", btxt(state.prefs.fp_webgl_mask), "Toggle", toggle_pref_fp_webgl{}},
+          {"privacy.resistFingerprinting.audio_noise", btxt(state.prefs.fp_audio_noise), "Toggle", toggle_pref_fp_audio{}},
+          {"privacy.resistFingerprinting.cap_hardware", btxt(state.prefs.fp_cap_hardware), "Toggle", toggle_pref_fp_hardware{}},
+          {"privacy.resistFingerprinting.spoof_timezone_utc", btxt(state.prefs.fp_spoof_timezone_utc), "Toggle", toggle_pref_fp_timezone{}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();
@@ -4742,6 +4953,13 @@ struct about_scroll_body : scene::Node {
     f(fClearCookiesBtn);
     f(fSaveNowBtn);
     f(fOptClearCookiesOnClose);
+    f(fPrivPassTitle);
+    f(fPrivPassSub);
+    f(fVaultStatusCard);
+    f(fVaultStatusText);
+    f(fOptPrimaryPassword);
+    f(fChangePrimaryPwBtn);
+    f(fVaultLockToggleBtn);
     f(fPrivHistoryTitle);
     f(fHistoryModeLbl);
     f(fHistoryModeDrop);
@@ -4757,6 +4975,18 @@ struct about_scroll_body : scene::Node {
     f(fPrivHttpsSub);
     f(fRadHttpsAll);
     f(fRadHttpsOff);
+    f(fPrivFpTitle);
+    f(fPrivFpSub);
+    f(fOptFpRfp);
+    f(fOptFpCanvas);
+    f(fOptFpWebgl);
+    f(fOptFpAudio);
+    f(fOptFpHardware);
+    f(fOptFpTimezone);
+    f(fPrivCertTitle);
+    f(fPrivCertSub);
+    f(fOptIsolateNss);
+    f(fViewCertsBtn);
     f(fPrivDohTitle);
     f(fPrivDohSub);
     f(fDohStatusCard);
@@ -4875,6 +5105,37 @@ struct ff_subdialog_body : scene::Node {
   ff_radio_row fPermRad1{};
   ff_radio_row fPermRad2{};
 
+  // ---- Primary Password SubDialog (1:1 Firefox changemp.xhtml / removemp.xhtml) ----
+  nodes::Text fPwDesc{"", 12.5f, 0u, false};
+  nodes::Text fPwCryptoNote{
+      "Encrypted locally in vault.pbenc via PBKDF2-HMAC-SHA256 (310,000 iterations) + ChaCha20-Poly1305 AEAD. Zero OS keyring access.",
+      11.5f, 0u, false};
+  nodes::Text fPwCurLbl{"Current password:", 12.5f, 0u, true};
+  bordered_box fPwCurBox{};
+  widgets::TextArea<noop_submit> fPwCurInput{
+      widgets::Theme{}, "Enter current Primary Password", noop_submit{}};
+  nodes::Text fPwNewLbl{"Enter new password:", 12.5f, 0u, true};
+  bordered_box fPwNewBox{};
+  widgets::TextArea<noop_submit> fPwNewInput{
+      widgets::Theme{}, "At least 4 characters", noop_submit{}};
+  nodes::Text fPwConfLbl{"Re-enter password:", 12.5f, 0u, true};
+  bordered_box fPwConfBox{};
+  widgets::TextArea<noop_submit> fPwConfInput{
+      widgets::Theme{}, "Confirm new Primary Password", noop_submit{}};
+  nodes::Text fPwErrorText{"", 12.5f, 0u, true};
+
+  // ---- Certificate Manager SubDialog (Profile-Local NSS Isolation) ----
+  nodes::Text fCertDesc{
+      "Progressive Browser isolates its TLS certificate store inside each profile so host ~/.pki/nssdb is never read or modified.",
+      12.5f, 0u, false};
+  bordered_box fCertInfoCard{};
+  nodes::Text fCertModeText{"", 13.0f, 0u, true};
+  nodes::Text fCertPathText{"", 12.0f, 0u, false};
+  nodes::Text fCertEnvText{"", 11.5f, 0u, false};
+  nodes::Text fCertNoteText{
+      "Stage 1b patch 0105 enforces PB_PROFILE_NSS_DIR inside crypto::GetDefaultNSSConfigDirectory() and NSS_NoDB_Init() in --ephemeral mode.",
+      11.5f, 0u, false};
+
   nodes::Box<> fThumb{0u};
 
   ff_subdialog_body() {
@@ -4888,6 +5149,17 @@ struct ff_subdialog_body : scene::Node {
     fPacInput.setSingleLine(true);
     fNoProxyInput.setSingleLine(true);
     fLangCustomInput.setSingleLine(true);
+    fPwCurInput.setSingleLine(true);
+    fPwNewInput.setSingleLine(true);
+    fPwConfInput.setSingleLine(true);
+    fPwDesc.setElided(true);
+    fPwCryptoNote.setElided(true);
+    fPwErrorText.setElided(true);
+    fCertDesc.setElided(true);
+    fCertModeText.setElided(true);
+    fCertPathText.setElided(true);
+    fCertEnvText.setElided(true);
+    fCertNoteText.setElided(true);
     fNoProxyEx1.setElided(true);
     fNoProxyEx2.setElided(true);
     fLangDesc.setElided(true);
@@ -4984,6 +5256,16 @@ struct ff_subdialog_body : scene::Node {
     return fLangCustomInput.plainText();
   }
 
+  [[nodiscard]] commit_primary_password
+  build_primary_password_commit(int mode) const {
+    return commit_primary_password{
+        .mode = mode,
+        .current_pw = fPwCurInput.plainText(),
+        .new_pw = fPwNewInput.plainText(),
+        .confirm_pw = fPwConfInput.plainText(),
+    };
+  }
+
   void hide_all() {
     fConnHeading.apply({.visible = false});
     fConnNoProxy.hide();
@@ -5055,6 +5337,26 @@ struct ff_subdialog_body : scene::Node {
     fPermRad0.hide();
     fPermRad1.hide();
     fPermRad2.hide();
+
+    fPwDesc.apply({.visible = false});
+    fPwCryptoNote.apply({.visible = false});
+    fPwCurLbl.apply({.visible = false});
+    fPwCurBox.apply({.visible = false});
+    fPwCurInput.apply({.visible = false});
+    fPwNewLbl.apply({.visible = false});
+    fPwNewBox.apply({.visible = false});
+    fPwNewInput.apply({.visible = false});
+    fPwConfLbl.apply({.visible = false});
+    fPwConfBox.apply({.visible = false});
+    fPwConfInput.apply({.visible = false});
+    fPwErrorText.apply({.visible = false});
+
+    fCertDesc.apply({.visible = false});
+    fCertInfoCard.apply({.visible = false});
+    fCertModeText.apply({.visible = false});
+    fCertPathText.apply({.visible = false});
+    fCertEnvText.apply({.visible = false});
+    fCertNoteText.apply({.visible = false});
   }
 
   void configure(requests *sink, const browser_state &state,
@@ -5088,6 +5390,9 @@ struct ff_subdialog_body : scene::Node {
       fNoProxyInput.setText(state.prefs.proxy_bypass_list);
       fLangCustomInput.setText(state.draft_accept_languages);
       fLastDraftLang = state.draft_accept_languages;
+      fPwCurInput.setText({});
+      fPwNewInput.setText({});
+      fPwConfInput.setText({});
     }
 
     hide_all();
@@ -5521,6 +5826,135 @@ struct ff_subdialog_body : scene::Node {
       }
     }
 
+    // ---- 6. Primary Password SubDialog (1:1 Firefox changemp / removemp) ----
+    if (dlg == prefs_dialog::primary_password) {
+      const int mode = state.vault_dialog_mode;
+      fPwDesc.setText(
+          mode == 0
+              ? "A Primary Password encrypts your 256-bit autonomous profile key and local vault without using any OS keyring."
+              : (mode == 1
+                     ? "Enter your current Primary Password and choose a new one (existing 256-bit profile key is preserved)."
+                     : (mode == 2
+                            ? "Enter your current Primary Password to remove vault protection and delete vault.pbenc."
+                            : "Enter your Primary Password to decrypt vault.pbenc and unlock your autonomous profile key.")));
+      fPwDesc.setColour(p.text_dim);
+      fPwDesc.apply({.anchor = scene::anchor::kTopLeft,
+                     .x = pad,
+                     .y = cy + sy,
+                     .maxWidth = bw,
+                     .visible = true});
+      cy += 24.0f;
+      fPwCryptoNote.setColour(p.text_muted);
+      fPwCryptoNote.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = pad,
+                           .y = cy + sy,
+                           .maxWidth = bw,
+                           .visible = true});
+      cy += 28.0f;
+
+      if (mode != 0) {
+        fPwCurLbl.setColour(p.text);
+        fPwCurLbl.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = pad,
+                         .y = cy + sy,
+                         .visible = true});
+        cy += 20.0f;
+        place_input(fPwCurBox, fPwCurInput, pad, cy, bw, true);
+        cy += 36.0f;
+      }
+      if (mode == 0 || mode == 1) {
+        fPwNewLbl.setColour(p.text);
+        fPwNewLbl.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = pad,
+                         .y = cy + sy,
+                         .visible = true});
+        cy += 20.0f;
+        place_input(fPwNewBox, fPwNewInput, pad, cy, bw, true);
+        cy += 36.0f;
+
+        fPwConfLbl.setColour(p.text);
+        fPwConfLbl.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = pad,
+                          .y = cy + sy,
+                          .visible = true});
+        cy += 20.0f;
+        place_input(fPwConfBox, fPwConfInput, pad, cy, bw, true);
+        cy += 36.0f;
+      }
+      if (!state.vault_status_msg.empty()) {
+        fPwErrorText.setText(state.vault_status_msg);
+        fPwErrorText.setColour(0xFFFF6B6Bu);
+        fPwErrorText.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = pad,
+                            .y = cy + sy,
+                            .maxWidth = bw,
+                            .visible = true});
+        cy += 24.0f;
+      }
+    }
+
+    // ---- 7. Certificate Manager SubDialog (Profile-Local NSS Isolation) ----
+    if (dlg == prefs_dialog::certificates) {
+      fCertDesc.setColour(p.text_dim);
+      fCertDesc.apply({.anchor = scene::anchor::kTopLeft,
+                       .x = pad,
+                       .y = cy + sy,
+                       .maxWidth = bw,
+                       .visible = true});
+      cy += 30.0f;
+
+      fCertInfoCard.apply(
+          {.anchor = scene::anchor::kTopLeft,
+           .x = pad,
+           .y = cy + sy,
+           .width = bw,
+           .height = 92.0f,
+           .relativeSize = scene::axes::kNone,
+           .cornerRadius = 6.0f,
+           .background = p.viewport_card_bg,
+           .border = scene::Border{.colour = p.viewport_card_border,
+                                   .width = 1.0f},
+           .visible = true});
+      fCertModeText.setText(
+          state.prefs.isolate_nss_certdb
+              ? (state.ephemeral_mode
+                     ? "Mode: Ephemeral RAM-Only (NSS_NoDB_Init — zero disk state)"
+                     : "Mode: Profile-Local Isolated NSS DB (0700 permissions)")
+              : "Mode: Host Shared (~/.pki/nssdb — isolation disabled)");
+      fCertModeText.setColour(state.prefs.isolate_nss_certdb ? p.accent : p.text);
+      fCertModeText.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = pad + 14.0f,
+                           .y = cy + 12.0f + sy,
+                           .maxWidth = bw - 28.0f,
+                           .visible = true});
+      fCertPathText.setText("Database path: " + state.nss_db_path);
+      fCertPathText.setColour(p.text);
+      fCertPathText.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = pad + 14.0f,
+                           .y = cy + 38.0f + sy,
+                           .maxWidth = bw - 28.0f,
+                           .visible = true});
+      fCertEnvText.setText(
+          state.prefs.isolate_nss_certdb
+              ? "Environment: PB_PROFILE_NSS_DIR + XDG_DATA_HOME pinned to profile"
+              : "Environment: Unpinned (Chromium uses host $HOME/.pki/nssdb)");
+      fCertEnvText.setColour(p.text_muted);
+      fCertEnvText.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = pad + 14.0f,
+                          .y = cy + 62.0f + sy,
+                          .maxWidth = bw - 28.0f,
+                          .visible = true});
+      cy += 106.0f;
+
+      fCertNoteText.setColour(p.text_muted);
+      fCertNoteText.apply({.anchor = scene::anchor::kTopLeft,
+                           .x = pad,
+                           .y = cy + sy,
+                           .maxWidth = bw,
+                           .visible = true});
+      cy += 28.0f;
+    }
+
     if (fScroll.update_extents(height, cy))
       this->markDamaged();
     fScroll.configure_thumb(fThumb, p.text_muted, width, true);
@@ -5598,6 +6032,26 @@ struct ff_subdialog_body : scene::Node {
     f(fPermRad1);
     f(fPermRad2);
 
+    f(fPwDesc);
+    f(fPwCryptoNote);
+    f(fPwCurLbl);
+    f(fPwCurBox);
+    f(fPwCurInput);
+    f(fPwNewLbl);
+    f(fPwNewBox);
+    f(fPwNewInput);
+    f(fPwConfLbl);
+    f(fPwConfBox);
+    f(fPwConfInput);
+    f(fPwErrorText);
+
+    f(fCertDesc);
+    f(fCertInfoCard);
+    f(fCertModeText);
+    f(fCertPathText);
+    f(fCertEnvText);
+    f(fCertNoteText);
+
     f(fThumb);
   }
 };
@@ -5660,6 +6114,35 @@ struct ff_prefs_subdialog : scene::Node {
       primary_lbl = "Clear";
       desired_w = 528.0f;
       desired_h = 324.0f;
+      break;
+    case prefs_dialog::primary_password:
+      if (state.vault_dialog_mode == 0) {
+        title = "Set Primary Password";
+        primary_lbl = "OK";
+        desired_w = 520.0f;
+        desired_h = 336.0f;
+      } else if (state.vault_dialog_mode == 1) {
+        title = "Change Primary Password";
+        primary_lbl = "OK";
+        desired_w = 520.0f;
+        desired_h = 392.0f;
+      } else if (state.vault_dialog_mode == 2) {
+        title = "Remove Primary Password";
+        primary_lbl = "Remove";
+        desired_w = 520.0f;
+        desired_h = 278.0f;
+      } else {
+        title = "Unlock Primary Password Vault";
+        primary_lbl = "Unlock";
+        desired_w = 520.0f;
+        desired_h = 278.0f;
+      }
+      break;
+    case prefs_dialog::certificates:
+      title = "Certificate Manager";
+      primary_lbl = "OK";
+      desired_w = 560.0f;
+      desired_h = 292.0f;
       break;
     case prefs_dialog::perm_location:
       title = "Settings — Location Permissions";
@@ -5793,6 +6276,17 @@ struct ff_prefs_subdialog : scene::Node {
       on_primary = [sink]() {
         if (sink)
           sink->ask(commit_clear_data{});
+      };
+    } else if (dlg == prefs_dialog::primary_password) {
+      const int vmode = state.vault_dialog_mode;
+      on_primary = [this, sink, vmode]() {
+        if (sink)
+          sink->ask(fBody.build_primary_password_commit(vmode));
+      };
+    } else if (dlg == prefs_dialog::certificates) {
+      on_primary = [sink]() {
+        if (sink)
+          sink->ask(close_prefs_dialog{});
       };
     } else {
       on_primary = [sink]() {

@@ -94,6 +94,14 @@ static pb_engine_policy g_policy = {
     .perm_notifications = 2,
     .perm_autoplay = 1,
     .perm_clipboard = 3,
+    .isolate_nss_certdb = 1,
+    .fp_resist_fingerprinting = 1,
+    .fp_canvas_noise = 1,
+    .fp_webgl_mask = 1,
+    .fp_audio_noise = 1,
+    .fp_cap_hardware = 1,
+    .fp_spoof_timezone_utc = 0,
+    .profile_key_file = "",
 };
 
 static pb_engine_policy snapshot_policy(void) {
@@ -284,6 +292,17 @@ static void CEF_CALLBACK app_on_before_command_line(
   append_switch(command_line, "disable-speech-api");
   append_switch_value(command_line, "password-store", "basic");
   append_switch(command_line, "use-mock-keychain");
+  // Cromite-grade anti-fingerprinting switches (read by Stage 1b Blink patches
+  // 0106/0107; enabled by default and disabled only on explicit opt-out).
+  pb_engine_policy pol = snapshot_policy();
+  if (!pol.fp_resist_fingerprinting || !pol.fp_canvas_noise)
+    append_switch(command_line, "pb-disable-canvas-noise");
+  if (!pol.fp_resist_fingerprinting || !pol.fp_webgl_mask)
+    append_switch(command_line, "pb-disable-webgl-mask");
+  if (!pol.fp_resist_fingerprinting || !pol.fp_audio_noise)
+    append_switch(command_line, "pb-disable-audio-noise");
+  if (!pol.fp_resist_fingerprinting || !pol.fp_cap_hardware)
+    append_switch(command_line, "pb-disable-hw-cap");
   if (getenv("WAYLAND_DISPLAY") != NULL) {
     append_switch(command_line, "disable-vulkan");
     append_switch_value(
@@ -1252,6 +1271,13 @@ int pb_engine_init(int argc, char **argv, int software_rendering,
 
   g_persistent_profile = 0;
   g_engine_root_dir[0] = '\0';
+  pb_engine_policy init_pol = snapshot_policy();
+  if (init_pol.fp_resist_fingerprinting && init_pol.fp_spoof_timezone_utc) {
+    setenv("TZ", "UTC", 1);
+  }
+  if (init_pol.profile_key_file[0] != '\0') {
+    setenv("PB_PROFILE_KEY_FILE", init_pol.profile_key_file, 1);
+  }
   if (profile_dir && profile_dir[0] != '\0') {
     char engine_cache[PATH_MAX + 32] = "";
     snprintf(g_engine_root_dir, sizeof(g_engine_root_dir), "%s/engine",
@@ -1261,14 +1287,39 @@ int pb_engine_init(int argc, char **argv, int software_rendering,
     mkdir(profile_dir, 0700);
     mkdir(g_engine_root_dir, 0700);
     mkdir(engine_cache, 0700);
+    if (init_pol.isolate_nss_certdb) {
+      // Profile-local NSS certificate DB (never share host ~/.pki/nssdb).
+      char nss_dir[PATH_MAX + 32] = "";
+      char xdg_data[PATH_MAX + 32] = "";
+      char xdg_pki[PATH_MAX + 48] = "";
+      char xdg_nss[PATH_MAX + 64] = "";
+      snprintf(nss_dir, sizeof(nss_dir), "%s/nssdb", profile_dir);
+      snprintf(xdg_data, sizeof(xdg_data), "%s/xdg-data", profile_dir);
+      snprintf(xdg_pki, sizeof(xdg_pki), "%s/xdg-data/pki", profile_dir);
+      snprintf(xdg_nss, sizeof(xdg_nss), "%s/xdg-data/pki/nssdb", profile_dir);
+      mkdir(nss_dir, 0700);
+      mkdir(xdg_data, 0700);
+      mkdir(xdg_pki, 0700);
+      mkdir(xdg_nss, 0700);
+      setenv("PB_PROFILE_NSS_DIR", nss_dir, 1);
+      setenv("XDG_DATA_HOME", xdg_data, 1);
+    }
     set_cef_string(&settings.root_cache_path, g_engine_root_dir);
     set_cef_string(&settings.cache_path, engine_cache);
     g_persistent_profile = 1;
   } else {
     // Ephemeral per-process root_cache_path with empty cache_path (RAM-only).
     snprintf(g_root_cache_dir, sizeof(g_root_cache_dir), "/tmp/pb-cef-XXXXXX");
-    if (mkdtemp(g_root_cache_dir) != NULL)
+    if (mkdtemp(g_root_cache_dir) != NULL) {
       set_cef_string(&settings.root_cache_path, g_root_cache_dir);
+      if (init_pol.isolate_nss_certdb) {
+        char xdg_data[PATH_MAX + 32] = "";
+        snprintf(xdg_data, sizeof(xdg_data), "%s/xdg-data", g_root_cache_dir);
+        mkdir(xdg_data, 0700);
+        setenv("PB_PROFILE_NSS_DIR", "none", 1);
+        setenv("XDG_DATA_HOME", xdg_data, 1);
+      }
+    }
   }
 
   int ok = cef_initialize(&args, &settings, &g_app.app, NULL);

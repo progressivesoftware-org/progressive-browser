@@ -98,6 +98,14 @@ struct engine_policy {
   int perm_notifications = 2;
   int perm_autoplay = 1;
   int perm_clipboard = 3;
+  bool isolate_nss_certdb = true;
+  bool fp_resist_fingerprinting = true;
+  bool fp_canvas_noise = true;
+  bool fp_webgl_mask = true;
+  bool fp_audio_noise = true;
+  bool fp_cap_hardware = true;
+  bool fp_spoof_timezone_utc = false;
+  std::string profile_key_file;
 };
 
 class live_backend {
@@ -186,6 +194,15 @@ public:
     raw.perm_notifications = pol.perm_notifications;
     raw.perm_autoplay = pol.perm_autoplay;
     raw.perm_clipboard = pol.perm_clipboard;
+    raw.isolate_nss_certdb = pol.isolate_nss_certdb ? 1 : 0;
+    raw.fp_resist_fingerprinting = pol.fp_resist_fingerprinting ? 1 : 0;
+    raw.fp_canvas_noise = pol.fp_canvas_noise ? 1 : 0;
+    raw.fp_webgl_mask = pol.fp_webgl_mask ? 1 : 0;
+    raw.fp_audio_noise = pol.fp_audio_noise ? 1 : 0;
+    raw.fp_cap_hardware = pol.fp_cap_hardware ? 1 : 0;
+    raw.fp_spoof_timezone_utc = pol.fp_spoof_timezone_utc ? 1 : 0;
+    copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
+             pol.profile_key_file);
     pb_engine_apply_policy(&raw);
   }
 

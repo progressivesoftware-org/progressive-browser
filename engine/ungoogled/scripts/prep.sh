@@ -358,6 +358,8 @@ python3 "${UC_DIR}/utils/domain_substitution.py" apply \
 echo "Integrating filtered CEF into src/cef..."
 rm -rf "${SRC_DIR}/cef"
 cp -a "${CEF_DIR}" "${SRC_DIR}/cef"
+echo "Generating CEF translated version & API headers..."
+(cd "${SRC_DIR}/cef" && python3 tools/version_manager.py -u --fast-check)
 python3 - "${SRC_DIR}/cef/patch/patch.cfg" "${ENGINE_DIR}/exclude_cef_patches.txt" <<'PY'
 import pprint, sys
 cfg_path, excl_path = sys.argv[1:3]
@@ -370,6 +372,7 @@ with open(cfg_path, "w") as f:
 print(f"Filtered CEF patch.cfg: {len(ns['patches'])} -> {len(filtered)} entries")
 PY
 (cd "${SRC_DIR}/cef" && python3 tools/patcher.py)
+rm -rf "${SRC_DIR}/cef/.git"
 
 # Apply Progressive Browser's own patch series (CEF compat + privacy patches).
 while IFS= read -r patch_file; do
@@ -412,30 +415,56 @@ OUT_DIR="${SRC_DIR}/out/Release_${TARGET_CPU}"
 mkdir -p "${OUT_DIR}"
 cp "${ENGINE_DIR}/args.gn" "${OUT_DIR}/args.gn"
 
-CLANG_BIN="$(command -v clang)"
-CLANG_PREFIX="$(cd "$(dirname "${CLANG_BIN}")/.." && pwd)"
+# Prefer the newest installed open-source system Clang (e.g. clang-21/20/19) if present.
+CLANG_BIN="${CC:-}"
+if [ -z "${CLANG_BIN}" ]; then
+  for cand in clang-22 clang-21 clang-20 clang-19 clang; do
+    if command -v "${cand}" >/dev/null 2>&1; then
+      CLANG_BIN="$(command -v "${cand}")"
+      break
+    fi
+  done
+fi
+CLANG_VER_SUFFIX="${CLANG_BIN##*/clang}"
+CLANGXX_BIN="${CXX:-$(command -v "clang++${CLANG_VER_SUFFIX}" || command -v clang++)}"
+LLVM_AR_BIN="${AR:-$(command -v "llvm-ar${CLANG_VER_SUFFIX}" || command -v llvm-ar || command -v ar)}"
+LLVM_NM_BIN="${NM:-$(command -v "llvm-nm${CLANG_VER_SUFFIX}" || command -v llvm-nm || command -v nm)}"
+CLANG_REAL="$(readlink -f "${CLANG_BIN}")"
+CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"
 CLANG_MAJOR="$("${CLANG_BIN}" -dumpversion | cut -d. -f1)"
+echo "Using system Clang: ${CLANG_BIN} (real=${CLANG_REAL}, prefix=${CLANG_PREFIX}, major=${CLANG_MAJOR})"
 {
   echo "target_cpu = \"${TARGET_CPU}\""
   echo "clang_base_path = \"${CLANG_PREFIX}\""
-  echo "clang_version = ${CLANG_MAJOR}"
+  echo "clang_version = \"${CLANG_MAJOR}\""
 } >> "${OUT_DIR}/args.gn"
 
 if command -v rustc >/dev/null 2>&1; then
   RUST_SYSROOT="$(rustc --print sysroot)"
   RUSTC_VER="$(rustc --version)"
+  echo "Using system Rust: ${RUSTC_VER} (sysroot=${RUST_SYSROOT})"
   echo "rust_sysroot_absolute = \"${RUST_SYSROOT}\"" >> "${OUT_DIR}/args.gn"
   echo "rustc_version = \"${RUSTC_VER}\"" >> "${OUT_DIR}/args.gn"
 fi
 if command -v bindgen >/dev/null 2>&1; then
-  BINDGEN_ROOT="$(cd "$(dirname "$(command -v bindgen)")/.." && pwd)"
+  BINDGEN_REAL="$(readlink -f "$(command -v bindgen)")"
+  BINDGEN_ROOT="$(cd "$(dirname "${BINDGEN_REAL}")/.." && pwd)"
+  echo "Using system bindgen: ${BINDGEN_REAL} (root=${BINDGEN_ROOT})"
   echo "rust_bindgen_root = \"${BINDGEN_ROOT}\"" >> "${OUT_DIR}/args.gn"
 fi
 
 export CC="${CLANG_BIN}"
-export CXX="$(command -v clang++)"
-export AR="$(command -v llvm-ar || command -v ar)"
-export NM="$(command -v llvm-nm || command -v nm)"
+export CXX="${CLANGXX_BIN}"
+export AR="${LLVM_AR_BIN}"
+export NM="${LLVM_NM_BIN}"
+export BUILD_CC="${CC}"
+export BUILD_CXX="${CXX}"
+export BUILD_AR="${AR}"
+export BUILD_NM="${NM}"
 
 (cd "${SRC_DIR}" && gn gen "${OUT_DIR}")
+
+# Reclaim temporary prep caches before archiving for chunked CI build jobs.
+rm -rf "${WORK_DIR}/hunk-check" "${WORK_DIR}/domsubcache.tar.gz" \
+       "${WORK_DIR}/uc_series_filtered" "${UC_DIR}" "${CEF_DIR}"
 echo "Prepared FSDG-verified build tree at ${OUT_DIR}"

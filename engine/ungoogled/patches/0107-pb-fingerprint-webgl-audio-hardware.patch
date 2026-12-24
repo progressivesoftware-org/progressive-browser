@@ -1,0 +1,131 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Cromite-grade WebGL, AudioContext, and Hardware fingerprint hardening
+
+Reduce browser fingerprint entropy across four major Blink surfaces:
+  1. WebGL WEBGL_debug_renderer_info: mask UNMASKED_VENDOR_WEBGL and
+     UNMASKED_RENDERER_WEBGL as "Generic" / "Generic Renderer" unless
+     --pb-disable-webgl-mask is passed.
+  2. WebAudio AudioBuffer: inject deterministic per-session +/-1e-7 noise
+     when materializing rendered AudioBus buffers unless
+     --pb-disable-audio-noise is passed.
+  3. navigator.hardwareConcurrency: return fixed 4 cores unless
+     --pb-disable-hw-cap is passed.
+  4. navigator.deviceMemory: return fixed 8.0 GB unless
+     --pb-disable-hw-cap is passed.
+
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -32,6 +32,7 @@
+ 
+ #include "base/bit_cast.h"
+ #include "base/byte_size.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -4295,6 +4296,10 @@
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++                "pb-disable-webgl-mask")) {
++          return WebGLAny(script_state, String("Generic Renderer"));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+@@ -4304,6 +4309,10 @@
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++                "pb-disable-webgl-mask")) {
++          return WebGLAny(script_state, String("Generic"));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+@@ -31,8 +31,10 @@
+ #include <memory>
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/rand_util.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_buffer_options.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
+@@ -188,6 +190,9 @@
+   // Copy audio data from the bus to the Float32Arrays we manage.
+   unsigned number_of_channels = bus->NumberOfChannels();
+   channels_.reserve(number_of_channels);
++  const bool pb_audio_noise =
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-audio-noise");
++  static const uint64_t kPbAudioSeed = base::RandUint64();
+   for (unsigned i = 0; i < number_of_channels; ++i) {
+     DOMFloat32Array* channel_data_array = CreateFloat32ArrayOrNull(
+         length_, InitializationPolicy::kDontInitialize);
+@@ -197,6 +202,22 @@
+       return;
+     }
+     channel_data_array->AsSpan().copy_from(bus->Channel(i)->Span());
++    if (pb_audio_noise) {
++      base::span<float> dst = channel_data_array->AsSpan();
++      for (size_t idx = 0; idx < dst.size(); ++idx) {
++        if (dst[idx] != 0.0f) {
++          uint64_t mix =
++              kPbAudioSeed ^ (static_cast<uint64_t>(i) * 0x9e3779b97f4a7c15ULL) ^
++              (static_cast<uint64_t>(idx) * 0xbf58476d1ce4e5b9ULL);
++          mix ^= (mix >> 30);
++          mix *= 0xbf58476d1ce4e5b9ULL;
++          const float delta =
++              (static_cast<float>(static_cast<int32_t>(mix & 0xFFu) - 128) / 128.0f) *
++              1e-7f;
++          dst[idx] += delta;
++        }
++      }
++    }
+     channels_.push_back(channel_data_array);
+   }
+ }
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -4,11 +4,15 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
++#include "base/command_line.h"
+ #include "base/system/sys_info.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-hw-cap")) {
++    return 4u;
++  }
+   return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
+ }
+ 
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -12,6 +13,9 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-hw-cap")) {
++    return 8.0f;
++  }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 

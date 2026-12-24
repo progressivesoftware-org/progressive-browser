@@ -7,3 +7,6 @@
 0102-pb-disable-legacy-client-hints.patch
 0103-pb-disable-beacon-api-by-default.patch
 0104-pb-disable-os-keyring.patch
+0105-pb-profile-local-nssdb-and-key.patch
+0106-pb-fingerprint-canvas-noise.patch
+0107-pb-fingerprint-webgl-audio-hardware.patch

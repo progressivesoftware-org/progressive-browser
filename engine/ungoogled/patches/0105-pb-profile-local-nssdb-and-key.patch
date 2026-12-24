@@ -1,0 +1,87 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Enforce profile-local NSS cert DB and per-profile AES-256-GCM key
+
+Keep Chromium profiles fully autonomous from host OS state (Firefox parity):
+  1. In crypto::GetDefaultNSSConfigDirectory, honor PB_PROFILE_NSS_DIR so
+     each profile maintains its own 0700 <profile>/nssdb instead of sharing
+     host ~/.pki/nssdb (and PB_PROFILE_NSS_DIR=none triggers NSS_NoDB_Init
+     for RAM-only ephemeral sessions).
+  2. In os_crypt_async::PosixKeyProvider::GetKey, optionally ingest a
+     one-shot 64-hex (256-bit) profile key from PB_PROFILE_KEY_FILE (unlinked
+     immediately after read) to encrypt cookies and tokens with AES-256-GCM
+     derived from the local Primary Password vault instead of hardcoded
+     "peanuts".
+
+--- a/crypto/nss_util.cc
++++ b/crypto/nss_util.cc
+@@ -56,6 +56,17 @@
+ }  // namespace
+ 
+ base::FilePath GetDefaultNSSConfigDirectory() {
++  // Progressive Browser: keep NSS certificate database strictly inside the
++  // active profile directory (never share or mutate host ~/.pki/nssdb).
++  if (auto env = base::Environment::Create()) {
++    if (auto pb_nss = env->GetVar("PB_PROFILE_NSS_DIR");
++        pb_nss && !pb_nss->empty()) {
++      if (*pb_nss == "none") {
++        return {};
++      }
++      return base::FilePath(*pb_nss);
++    }
++  }
+   // If the $HOME/.pki/nssdb directory already exists, use it
+   // for backwards compatibility.
+   if (auto nssdb_home = GetHomeNssdbDirectory();
+--- a/components/os_crypt/async/browser/posix_key_provider.cc
++++ b/components/os_crypt/async/browser/posix_key_provider.cc
+@@ -5,8 +5,15 @@
+ #include "components/os_crypt/async/browser/posix_key_provider.h"
+ 
+ #include <array>
++#include <string>
+ #include <utility>
++#include <vector>
+ 
++#include "base/environment.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "components/os_crypt/async/common/algorithm.mojom.h"
+ 
+ namespace os_crypt_async {
+@@ -15,6 +22,7 @@
+ 
+ // These constants are duplicated from the sync backend.
+ constexpr char kEncryptionTag[] = "v10";
++constexpr char kPbProfileEncryptionTag[] = "v12";
+ 
+ // PBKDF2-HMAC-SHA1(1 iteration, key = "peanuts", salt = "saltysalt")
+ constexpr auto kV10Key =
+@@ -28,6 +36,26 @@
+ PosixKeyProvider::~PosixKeyProvider() = default;
+ 
+ void PosixKeyProvider::GetKey(KeyCallback callback) {
++  // Progressive Browser: when unlocked via the autonomous Primary Password
++  // vault, ingest the one-shot 256-bit profile key and unlink it immediately.
++  if (auto env = base::Environment::Create()) {
++    if (auto key_file = env->GetVar("PB_PROFILE_KEY_FILE");
++        key_file && !key_file->empty()) {
++      const base::FilePath path(*key_file);
++      std::string hex_key;
++      const bool read_ok = base::ReadFileToStringWithMaxSize(path, &hex_key, 256);
++      base::DeleteFile(path);
++      std::vector<uint8_t> raw_key;
++      if (read_ok &&
++          base::HexStringToBytes(base::TrimWhitespaceASCII(hex_key, base::TRIM_ALL),
++                                 &raw_key) &&
++          raw_key.size() == 32) {
++        Encryptor::Key key(raw_key, mojom::Algorithm::kAES256GCM);
++        std::move(callback).Run(kPbProfileEncryptionTag, std::move(key));
++        return;
++      }
++    }
++  }
+   Encryptor::Key key(kV10Key, mojom::Algorithm::kAES128CBC);
+   std::move(callback).Run(kEncryptionTag, std::move(key));
+ }

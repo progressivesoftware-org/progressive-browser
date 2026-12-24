@@ -1,0 +1,138 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Cromite-grade Canvas 2D readback noise anti-fingerprinting
+
+Defeat Canvas 2D fingerprinting across getImageData(), toDataURL(), toBlob(),
+and OffscreenCanvas.convertToBlob() by applying subtle, deterministic
+per-session LSB perturbation (+/-1 on selected opaque RGB channels) during
+pixel readback. Enabled by default; opt out via --pb-disable-canvas-noise.
+
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -18,6 +18,8 @@
+ #include "base/byte_size.h"
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
++#include "base/compiler_specific.h"
+ #include "base/location.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -25,6 +27,7 @@
+ #include "base/notreached.h"
+ #include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/rand_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+@@ -934,6 +937,42 @@
+       SkIRect bounds =
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
++    } else if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++                   "pb-disable-canvas-noise") &&
++               (image_data_pixmap.colorType() == kRGBA_8888_SkColorType ||
++                image_data_pixmap.colorType() == kBGRA_8888_SkColorType)) {
++      // Progressive Browser (Cromite-grade Canvas noise): deterministic
++      // per-session +/-1 LSB perturbation on non-transparent pixels.
++      static const uint64_t kPbCanvasSeed = base::RandUint64();
++      const int w = image_data_pixmap.width();
++      const int h = image_data_pixmap.height();
++      const size_t stride = image_data_pixmap.rowBytes();
++      uint8_t* base_ptr =
++          static_cast<uint8_t*>(image_data_pixmap.writable_addr());
++      if (base_ptr && w > 0 && h > 0) {
++        for (int y = 0; y < h; ++y) {
++          uint8_t* row = UNSAFE_TODO(base_ptr + static_cast<size_t>(y) * stride);
++          for (int x = 0; x < w; ++x) {
++            uint8_t* px = UNSAFE_TODO(row + static_cast<size_t>(x) * 4u);
++            if (UNSAFE_TODO(px[3]) == 0) {
++              continue;
++            }
++            uint64_t mix = kPbCanvasSeed ^
++                           (static_cast<uint64_t>(x + sx) * 0x9e3779b97f4a7c15ULL) ^
++                           (static_cast<uint64_t>(y + sy) * 0xbf58476d1ce4e5b9ULL);
++            mix ^= (mix >> 30);
++            mix *= 0xbf58476d1ce4e5b9ULL;
++            mix ^= (mix >> 27);
++            if ((mix & 0x7u) == 0u) {
++              const size_t ch = static_cast<size_t>((mix >> 3) % 3u);
++              const uint8_t cur = UNSAFE_TODO(px[ch]);
++              if (cur > 1 && cur < 254) {
++                UNSAFE_TODO(px[ch]) = (mix & 0x100u) ? (cur + 1u) : (cur - 1u);
++              }
++            }
++          }
++        }
++      }
+     }
+   }
+ 
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -32,9 +32,11 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
++#include "base/rand_util.h"
+ #include "third_party/blink/renderer/platform/image-encoders/image_encoder_utils.h"
+ #include "third_party/blink/renderer/platform/wtf/text/base64.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+@@ -70,8 +72,12 @@
+       ImageEncoderUtils::GetColorInfoForEncoder(paint_image_info.colorInfo(),
+                                                 image->GetHdrMetadata());
+ 
++  const bool pb_apply_noise =
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-canvas-noise");
+   if (target_color_info != paint_image_info.colorInfo() ||
+-      paint_image.IsTextureBacked() || paint_image.IsLazyGenerated()) {
++      paint_image.IsTextureBacked() || paint_image.IsLazyGenerated() ||
++      pb_apply_noise) {
+     // Unpremul is handled upfront, using readPixels, which will correctly clamp
+     // premul color values that would otherwise cause overflows in the skia
+     // encoder unpremul logic.
+@@ -92,6 +98,39 @@
+       pixmap_.reset();
+       return;
+     }
++    if (pb_apply_noise &&
++        (pixmap_.colorType() == kRGBA_8888_SkColorType ||
++         pixmap_.colorType() == kBGRA_8888_SkColorType)) {
++      static const uint64_t kPbEncSeed = base::RandUint64();
++      const int w = pixmap_.width();
++      const int h = pixmap_.height();
++      const size_t stride = pixmap_.rowBytes();
++      uint8_t* base_ptr = static_cast<uint8_t*>(pixmap_.writable_addr());
++      if (base_ptr && w > 0 && h > 0) {
++        for (int y = 0; y < h; ++y) {
++          uint8_t* row = UNSAFE_TODO(base_ptr + static_cast<size_t>(y) * stride);
++          for (int x = 0; x < w; ++x) {
++            uint8_t* px = UNSAFE_TODO(row + static_cast<size_t>(x) * 4u);
++            if (UNSAFE_TODO(px[3]) == 0) {
++              continue;
++            }
++            uint64_t mix = kPbEncSeed ^
++                           (static_cast<uint64_t>(x) * 0x9e3779b97f4a7c15ULL) ^
++                           (static_cast<uint64_t>(y) * 0xbf58476d1ce4e5b9ULL);
++            mix ^= (mix >> 30);
++            mix *= 0xbf58476d1ce4e5b9ULL;
++            mix ^= (mix >> 27);
++            if ((mix & 0x7u) == 0u) {
++              const size_t ch = static_cast<size_t>((mix >> 3) % 3u);
++              const uint8_t cur = UNSAFE_TODO(px[ch]);
++              if (cur > 1 && cur < 254) {
++                UNSAFE_TODO(px[ch]) = (mix & 0x100u) ? (cur + 1u) : (cur - 1u);
++              }
++            }
++          }
++        }
++      }
++    }
+     MSAN_CHECK_MEM_IS_INITIALIZED(pixmap_.addr(), pixmap_.computeByteSize());
+     retained_image_ =
+         SkImages::RasterFromData(info, std::move(data), row_bytes);

@@ -95,6 +95,14 @@ typedef struct pb_engine_policy {
   int perm_notifications; // 1=allow, 2=block, 3=ask
   int perm_autoplay;      // 0=allow, 1=block audio, 2=block audio+video
   int perm_clipboard;     // 1=allow, 2=block, 3=ask
+  int isolate_nss_certdb; // 1=use <profile>/nssdb (or none in ephemeral), 0=host
+  int fp_resist_fingerprinting;
+  int fp_canvas_noise;
+  int fp_webgl_mask;
+  int fp_audio_noise;
+  int fp_cap_hardware;
+  int fp_spoof_timezone_utc;
+  char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 
 // Must be called at the very start of main() before SDL3/Skia initialization.

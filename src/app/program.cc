@@ -64,6 +64,7 @@ struct program {
       : state(initial_state()),
         initial_width(static_cast<float>(opts.width)),
         initial_height(static_cast<float>(opts.height)) {
+    state.vault_self_test_ok = storage::vault::self_test();
     state.ephemeral_mode = opts.ephemeral;
     if (!state.ephemeral_mode) {
       state.profile_dir = opts.profile_dir.empty()
@@ -71,10 +72,15 @@ struct program {
                               : opts.profile_dir;
       const bool loaded = storage::load_profile(state.profile_dir, state);
       state.last_saved_status = loaded ? "Loaded from profile" : "New profile";
+      state.vault_present = storage::vault::exists(state.profile_dir);
+      state.prefs.primary_password_enabled = state.vault_present;
     } else {
       state.profile_dir.clear();
       state.last_saved_status = "Ephemeral (RAM-only)";
+      state.vault_present = false;
+      state.prefs.primary_password_enabled = false;
     }
+    refresh_nss_path();
 
     // Explicit CLI overrides take precedence over persisted preferences.
     if (opts.era)
@@ -143,6 +149,9 @@ struct program {
         (!state.ephemeral_mode && !state.prefs.ephemeral_engine_cache)
             ? state.profile_dir
             : std::string{};
+    // Pre-apply policy before engine.start() so pb_engine_init() and subprocess
+    // command-line switches see isolate_nss_certdb, TZ=UTC, and fp_* flags.
+    sync_engine_policy();
     engine.start(opts.argc, opts.argv, opts.force_software, engine_profile);
     state.engine_persistent = engine.is_persistent();
     sync_engine_policy();
@@ -213,10 +222,28 @@ struct program {
       state.draft_perm_value = state.prefs.perm_autoplay;
     } else if (d == prefs_dialog::perm_clipboard) {
       state.draft_perm_value = state.prefs.perm_clipboard;
+    } else if (d == prefs_dialog::primary_password) {
+      state.vault_status_msg.clear();
+    }
+  }
+
+  void refresh_nss_path() {
+    if (!state.prefs.isolate_nss_certdb) {
+      state.nss_db_path = "Host shared (~/.pki/nssdb)";
+    } else if (state.ephemeral_mode || state.profile_dir.empty()) {
+      state.nss_db_path = "In-memory only (NSS_NoDB_Init)";
+    } else {
+      state.nss_db_path = state.profile_dir + "/nssdb";
     }
   }
 
   void sync_engine_policy() {
+    std::string key_file;
+    if (!state.ephemeral_mode && state.vault_unlocked &&
+        state.vault_profile_key_hex.size() == 64) {
+      key_file = storage::vault::export_engine_key_file(
+          state.profile_dir, state.vault_profile_key_hex);
+    }
     engine::engine_policy pol{
         .tracking_protection = state.prefs.tracking_protection,
         .block_tracking_content = state.prefs.block_tracking_content,
@@ -256,11 +283,21 @@ struct program {
         .perm_notifications = state.prefs.perm_notifications,
         .perm_autoplay = state.prefs.perm_autoplay,
         .perm_clipboard = state.prefs.perm_clipboard,
+        .isolate_nss_certdb = state.prefs.isolate_nss_certdb,
+        .fp_resist_fingerprinting = state.prefs.fp_resist_fingerprinting,
+        .fp_canvas_noise = state.prefs.fp_canvas_noise,
+        .fp_webgl_mask = state.prefs.fp_webgl_mask,
+        .fp_audio_noise = state.prefs.fp_audio_noise,
+        .fp_cap_hardware = state.prefs.fp_cap_hardware,
+        .fp_spoof_timezone_utc = state.prefs.fp_spoof_timezone_utc,
+        .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
   }
 
   void closing() {
+    storage::vault::secure_zero_str(state.vault_profile_key_hex);
+    state.vault_unlocked = false;
     if (state.prefs.clear_history_on_close)
       state.history_log.clear();
     if (state.prefs.clear_cookies_on_close)
@@ -1417,6 +1454,177 @@ struct program {
               state.prefs.webrtc_disable_non_proxied_udp =
                   !state.prefs.webrtc_disable_non_proxied_udp;
               sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const open_primary_password_dialog &r) {
+              if (state.ephemeral_mode) {
+                state.privacy_feedback =
+                    "Primary Password requires a persistent profile (disabled in --ephemeral mode).";
+                return;
+              }
+              dismiss_overlays();
+              state.vault_dialog_mode = std::clamp(r.mode, 0, 3);
+              seed_dialog_draft(prefs_dialog::primary_password, false);
+            },
+            [&](const commit_primary_password &r) {
+              if (state.ephemeral_mode || state.profile_dir.empty()) {
+                state.vault_status_msg =
+                    "Unavailable in ephemeral RAM-only mode.";
+                return;
+              }
+              if (r.mode == 0) {
+                // Set new Primary Password
+                if (r.new_pw.size() < 4) {
+                  state.vault_status_msg =
+                      "Primary Password must be at least 4 characters.";
+                  return;
+                }
+                if (r.new_pw != r.confirm_pw) {
+                  state.vault_status_msg = "Passwords do not match.";
+                  return;
+                }
+                storage::vault::vault_payload payload{
+                    .profile_key_hex = state.vault_profile_key_hex};
+                if (!storage::vault::save(state.profile_dir, r.new_pw,
+                                          payload)) {
+                  state.vault_status_msg = "Failed to write encrypted vault.pbenc.";
+                  return;
+                }
+                state.vault_profile_key_hex = std::move(payload.profile_key_hex);
+                state.vault_present = true;
+                state.vault_unlocked = true;
+                state.prefs.primary_password_enabled = true;
+                state.vault_status_msg.clear();
+                state.privacy_feedback =
+                    "Primary Password set (vault.pbenc encrypted with PBKDF2-310k + ChaCha20-Poly1305).";
+                sync_engine_policy();
+                flush_profile();
+                state.active_prefs_dialog = prefs_dialog::none;
+                scene.clearFocus();
+              } else if (r.mode == 1) {
+                // Change Primary Password
+                auto existing =
+                    storage::vault::unlock(state.profile_dir, r.current_pw);
+                if (!existing) {
+                  state.vault_status_msg = "Current password is incorrect.";
+                  return;
+                }
+                if (r.new_pw.size() < 4) {
+                  state.vault_status_msg =
+                      "New Primary Password must be at least 4 characters.";
+                  return;
+                }
+                if (r.new_pw != r.confirm_pw) {
+                  state.vault_status_msg = "New passwords do not match.";
+                  return;
+                }
+                if (!storage::vault::save(state.profile_dir, r.new_pw,
+                                          *existing)) {
+                  state.vault_status_msg = "Failed to re-encrypt vault.pbenc.";
+                  return;
+                }
+                state.vault_profile_key_hex = std::move(existing->profile_key_hex);
+                state.vault_unlocked = true;
+                state.vault_status_msg.clear();
+                state.privacy_feedback =
+                    "Primary Password changed (256-bit profile key preserved).";
+                sync_engine_policy();
+                flush_profile();
+                state.active_prefs_dialog = prefs_dialog::none;
+                scene.clearFocus();
+              } else if (r.mode == 2) {
+                // Remove Primary Password
+                auto existing =
+                    storage::vault::unlock(state.profile_dir, r.current_pw);
+                if (!existing) {
+                  state.vault_status_msg = "Current password is incorrect.";
+                  return;
+                }
+                storage::vault::secure_zero_str(existing->profile_key_hex);
+                storage::vault::secure_zero_str(state.vault_profile_key_hex);
+                storage::vault::remove(state.profile_dir);
+                state.vault_present = false;
+                state.vault_unlocked = false;
+                state.prefs.primary_password_enabled = false;
+                state.vault_status_msg.clear();
+                state.privacy_feedback =
+                    "Primary Password removed and vault.pbenc deleted.";
+                sync_engine_policy();
+                flush_profile();
+                state.active_prefs_dialog = prefs_dialog::none;
+                scene.clearFocus();
+              } else if (r.mode == 3) {
+                // Unlock existing vault
+                auto existing =
+                    storage::vault::unlock(state.profile_dir, r.current_pw);
+                if (!existing) {
+                  state.vault_status_msg = "Incorrect Primary Password.";
+                  return;
+                }
+                state.vault_profile_key_hex = std::move(existing->profile_key_hex);
+                state.vault_unlocked = true;
+                state.vault_status_msg.clear();
+                state.privacy_feedback =
+                    "Local vault unlocked (256-bit autonomous profile key active).";
+                sync_engine_policy();
+                state.active_prefs_dialog = prefs_dialog::none;
+                scene.clearFocus();
+              }
+            },
+            [&](const lock_vault &) {
+              storage::vault::secure_zero_str(state.vault_profile_key_hex);
+              state.vault_unlocked = false;
+              state.privacy_feedback =
+                  "Local vault locked (profile key zeroed in RAM).";
+            },
+            [&](const toggle_pref_isolate_nss &) {
+              state.prefs.isolate_nss_certdb = !state.prefs.isolate_nss_certdb;
+              refresh_nss_path();
+              sync_engine_policy();
+              state.privacy_feedback =
+                  state.prefs.isolate_nss_certdb
+                      ? "Profile-local NSS cert store enabled (takes full effect on restart)."
+                      : "Host shared ~/.pki/nssdb enabled (takes effect on restart).";
+              mark_dirty();
+            },
+            [&](const toggle_pref_fp_rfp &) {
+              state.prefs.fp_resist_fingerprinting =
+                  !state.prefs.fp_resist_fingerprinting;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  state.prefs.fp_resist_fingerprinting
+                      ? "Cromite / RFP anti-fingerprinting enabled (engine switches apply on restart)."
+                      : "Cromite / RFP anti-fingerprinting disabled (restart to apply).";
+              mark_dirty();
+            },
+            [&](const toggle_pref_fp_canvas &) {
+              state.prefs.fp_canvas_noise = !state.prefs.fp_canvas_noise;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_fp_webgl &) {
+              state.prefs.fp_webgl_mask = !state.prefs.fp_webgl_mask;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_fp_audio &) {
+              state.prefs.fp_audio_noise = !state.prefs.fp_audio_noise;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_fp_hardware &) {
+              state.prefs.fp_cap_hardware = !state.prefs.fp_cap_hardware;
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const toggle_pref_fp_timezone &) {
+              state.prefs.fp_spoof_timezone_utc =
+                  !state.prefs.fp_spoof_timezone_utc;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  state.prefs.fp_spoof_timezone_utc
+                      ? "UTC timezone spoofing (TZ=UTC) enabled — restart to apply."
+                      : "Host timezone restored — restart to apply.";
               mark_dirty();
             },
             [&](const cycle_permission &r) {

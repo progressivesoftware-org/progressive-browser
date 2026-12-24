@@ -59,6 +59,8 @@ enum class prefs_dialog {
   fonts,
   languages,
   clear_data,
+  primary_password,
+  certificates,
   perm_location,
   perm_camera,
   perm_microphone,
@@ -240,6 +242,18 @@ struct browser_prefs {
   bool clear_history_on_close = false;
   bool clear_cookies_on_close = false;
   bool ephemeral_engine_cache = false;
+
+  // Profile Autonomy: Local Primary Password Vault & Isolated NSS CertDB
+  bool primary_password_enabled = false;
+  bool isolate_nss_certdb = true;
+
+  // Cromite / RFP Anti-Fingerprinting Hardening (Stage 1b engine + runtime)
+  bool fp_resist_fingerprinting = true;
+  bool fp_canvas_noise = true;
+  bool fp_webgl_mask = true;
+  bool fp_audio_noise = true;
+  bool fp_cap_hardware = true;
+  bool fp_spoof_timezone_utc = false;
 };
 
 struct browser_state {
@@ -248,11 +262,18 @@ struct browser_state {
   ui_density density = ui_density::normal;
   browser_prefs prefs{};
 
-  // Profile persistence metadata.
+  // Profile persistence & autonomous local vault metadata.
   bool ephemeral_mode = false;
   std::string profile_dir;
   bool engine_persistent = false;
   std::string last_saved_status = "Unsaved";
+  bool vault_present = false;
+  bool vault_unlocked = false;
+  bool vault_self_test_ok = false;
+  int vault_dialog_mode = 0; // 0=set, 1=change, 2=remove, 3=unlock
+  std::string vault_profile_key_hex;
+  std::string vault_status_msg;
+  std::string nss_db_path;
   std::string prefs_section = "general"; // general|home|search|privacy|containers
   std::uint64_t prefs_section_rev = 0;
   prefs_dialog active_prefs_dialog = prefs_dialog::none;
@@ -590,6 +611,8 @@ referer_policy_name(int level) noexcept {
   if (text == "fonts") return prefs_dialog::fonts;
   if (text == "languages") return prefs_dialog::languages;
   if (text == "clear_data") return prefs_dialog::clear_data;
+  if (text == "primary_password") return prefs_dialog::primary_password;
+  if (text == "certificates") return prefs_dialog::certificates;
   if (text == "perm_location") return prefs_dialog::perm_location;
   if (text == "perm_camera") return prefs_dialog::perm_camera;
   if (text == "perm_microphone") return prefs_dialog::perm_microphone;

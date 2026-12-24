@@ -248,6 +248,23 @@ struct toggle_pref_block_3p_cookies {};
 struct toggle_pref_block_popups {};
 struct toggle_pref_javascript {};
 struct toggle_pref_webrtc_leak {};
+struct open_primary_password_dialog {
+  int mode = 0; // 0=set, 1=change, 2=remove, 3=unlock
+};
+struct commit_primary_password {
+  int mode = 0;
+  std::string current_pw;
+  std::string new_pw;
+  std::string confirm_pw;
+};
+struct lock_vault {};
+struct toggle_pref_isolate_nss {};
+struct toggle_pref_fp_rfp {};
+struct toggle_pref_fp_canvas {};
+struct toggle_pref_fp_webgl {};
+struct toggle_pref_fp_audio {};
+struct toggle_pref_fp_hardware {};
+struct toggle_pref_fp_timezone {};
 struct cycle_permission {
   int which = 0; // 0=geo, 1=cam, 2=mic, 3=notif, 4=autoplay, 5=clipboard
 };
@@ -391,6 +408,16 @@ using request = spl::variant<
     toggle_pref_block_popups,
     toggle_pref_javascript,
     toggle_pref_webrtc_leak,
+    open_primary_password_dialog,
+    commit_primary_password,
+    lock_vault,
+    toggle_pref_isolate_nss,
+    toggle_pref_fp_rfp,
+    toggle_pref_fp_canvas,
+    toggle_pref_fp_webgl,
+    toggle_pref_fp_audio,
+    toggle_pref_fp_hardware,
+    toggle_pref_fp_timezone,
     cycle_permission,
     set_config_filter,
     save_profile_now,
