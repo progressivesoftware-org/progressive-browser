@@ -109,11 +109,19 @@ PY
 
 # 4. Validate system_libs.txt against upstream Chromium's replace_gn_files.py.
 python3 - "${ENGINE_DIR}/system_libs.txt" "${PB_CHROMIUM_VERSION}" <<'PY'
-import ast, base64, sys, urllib.request
+import ast, base64, sys, time, urllib.error, urllib.request
 libs_path, ver = sys.argv[1:3]
 req = [l.split("#", 1)[0].strip() for l in open(libs_path, encoding="utf-8") if l.split("#", 1)[0].strip()]
 url = f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{ver}/build/linux/unbundle/replace_gn_files.py?format=TEXT"
-src = base64.b64decode(urllib.request.urlopen(url, timeout=20).read()).decode("utf-8")
+for attempt in range(5):
+    try:
+        src = base64.b64decode(urllib.request.urlopen(url, timeout=25).read()).decode("utf-8")
+        break
+    except urllib.error.HTTPError as e:
+        if e.code in (429, 500, 502, 503, 504) and attempt < 4:
+            time.sleep(2 ** (attempt + 1))
+            continue
+        raise
 tree = ast.parse(src)
 repl = None
 for node in tree.body:
@@ -136,10 +144,12 @@ python3 "${SCRIPT_DIR}/audit_fsdg_sources.py" \
   --self-test \
   --report "${FSDG_REPORT}"
 
-# 6. Live hunk-level verification against upstream Chromium tag sources.
+# 6. Live hunk-level verification against upstream Chromium tag sources
+#    (run in patch-audit mode; full mode patches the entire unpacked tarball directly).
 REPORT="${WORK_DIR}/patch-overlap-report.md"
+if [ "${MODE}" = "patch-audit" ]; then
 python3 - "${ENGINE_DIR}" "${UC_DIR}" "${CEF_DIR}" "${PB_CHROMIUM_VERSION}" "${WORK_DIR}/hunk-check" "${REPORT}" <<'PY'
-import base64, os, shutil, subprocess, sys, urllib.request
+import base64, os, shutil, subprocess, sys, time, urllib.error, urllib.request
 
 engine_dir, uc_dir, cef_dir, chromium_ver, check_dir, report_path = sys.argv[1:7]
 
@@ -241,8 +251,16 @@ for fn in targets:
     url = f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{chromium_ver}/{fn}?format=TEXT"
     dst = os.path.join(check_dir, fn)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    with urllib.request.urlopen(url, timeout=20) as r:
-        raw = base64.b64decode(r.read())
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(url, timeout=25) as r:
+                raw = base64.b64decode(r.read())
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and attempt < 4:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
     with open(dst, "wb") as out:
         out.write(raw)
 
@@ -304,11 +322,14 @@ print(text)
 if failures:
     sys.exit(f"{len(failures)} patch hunk conflict(s) detected!")
 PY
+fi
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   cat "${FSDG_REPORT}" >> "${GITHUB_STEP_SUMMARY}"
-  echo "" >> "${GITHUB_STEP_SUMMARY}"
-  cat "${REPORT}" >> "${GITHUB_STEP_SUMMARY}"
+  if [ -f "${REPORT}" ]; then
+    echo "" >> "${GITHUB_STEP_SUMMARY}"
+    cat "${REPORT}" >> "${GITHUB_STEP_SUMMARY}"
+  fi
 fi
 
 if [ "${MODE}" = "patch-audit" ]; then
