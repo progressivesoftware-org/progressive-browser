@@ -70,6 +70,8 @@ build_tflite_with_xnnpack = false
 # ---- OS Autonomy & Self-Contained Profile (Firefox parity: zero host leaks) ----
 use_mpris = false
 use_gio = false
+use_gtk = false
+cef_use_gtk = false
 use_bluez = false
 use_kerberos = false
 
