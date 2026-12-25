@@ -55,6 +55,9 @@ sudo apt-get install -y --no-install-recommends \
 
 # Pure-FOSS distro JS tooling (zero bundled esbuild/rollup/tsgo binaries).
 sudo apt-get install -y --no-install-recommends esbuild node-typescript rollup || true
+if ! command -v go >/dev/null 2>&1; then
+  sudo apt-get install -y --no-install-recommends golang-go
+fi
 
 # Additional pure-FOSS host tools when cross-targeting Android (android-content).
 if [ "${PB_TARGET:-}" = "android-content" ]; then

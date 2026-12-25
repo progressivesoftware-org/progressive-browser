@@ -517,6 +517,15 @@ if command -v gperf >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/gperf/cipd/bin"
   ln -sf "$(command -v gperf)" "${SRC_DIR}/third_party/gperf/cipd/bin/gperf"
 fi
+if command -v go >/dev/null 2>&1; then
+  GO_ROOT="$(go env GOROOT)"
+  mkdir -p "${SRC_DIR}/third_party/dawn/tools/golang"
+  rm -rf "${SRC_DIR}/third_party/dawn/tools/golang/linux-amd64" \
+         "${SRC_DIR}/third_party/dawn/tools/golang/linux-arm64"
+  ln -sfn "${GO_ROOT}" "${SRC_DIR}/third_party/dawn/tools/golang/linux-amd64"
+  ln -sfn "${GO_ROOT}" "${SRC_DIR}/third_party/dawn/tools/golang/linux-arm64"
+  echo "Linked pure-FOSS system Go GOROOT (${GO_ROOT}) for Dawn codegen"
+fi
 if command -v rustc >/dev/null 2>&1; then
   mkdir -p "${SRC_DIR}/third_party/rust-toolchain/bin"
   ln -sf "$(command -v rustc)" "${SRC_DIR}/third_party/rust-toolchain/bin/rustc"
