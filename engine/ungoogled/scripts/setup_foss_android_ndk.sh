@@ -113,7 +113,30 @@ if command -v aapt2 >/dev/null 2>&1; then
   ln -sfn "$(command -v aapt2)" "${SDK_BUILD_TOOLS}/aapt2"
   echo "  Linked system aapt2 -> $(command -v aapt2)"
 fi
-for tool in aidl zipalign dexdump; do
+if command -v aidl >/dev/null 2>&1; then
+  AIDL_BIN="$(command -v aidl)"
+  if [ ! -f "${SDK_BUILD_TOOLS}/aidl" ] || ! grep -q "PB_FOSS_AIDL_SHIM" "${SDK_BUILD_TOOLS}/aidl" 2>/dev/null; then
+    rm -f "${SDK_BUILD_TOOLS}/aidl"
+    cat > "${SDK_BUILD_TOOLS}/aidl" <<EOF
+#!/usr/bin/env bash
+# PB_FOSS_AIDL_SHIM: strips --omit_invocation when distro AOSP aidl (< Android 12) does not recognize it.
+set -euo pipefail
+args=()
+for a in "\$@"; do
+  if [ "\$a" = "--omit_invocation" ]; then
+    continue
+  fi
+  args+=("\$a")
+done
+exec "${AIDL_BIN}" "\${args[@]}"
+EOF
+    chmod +x "${SDK_BUILD_TOOLS}/aidl"
+    echo "  Installed FOSS aidl shim -> ${AIDL_BIN}"
+  else
+    echo "  Reusing existing FOSS aidl shim (mtime preserved)"
+  fi
+fi
+for tool in zipalign dexdump; do
   if command -v "${tool}" >/dev/null 2>&1; then
     ln -sfn "$(command -v "${tool}")" "${SDK_BUILD_TOOLS}/${tool}"
     echo "  Linked system ${tool} -> $(command -v "${tool}")"
@@ -187,11 +210,15 @@ for cand in \
     break
   fi
 done
-if [ -n "${FOSS_FRAMEWORK_AIDL}" ]; then
-  ln -sfn "${FOSS_FRAMEWORK_AIDL}" "${SDK_PLATFORM_DIR}/framework.aidl"
-  echo "  Linked FOSS AOSP framework.aidl -> ${FOSS_FRAMEWORK_AIDL}"
-else
-  cat > "${SDK_PLATFORM_DIR}/framework.aidl" <<'EOF'
+if [ ! -f "${SDK_PLATFORM_DIR}/framework.aidl" ] || ! grep -q "android\.window\.InputTransferToken" "${SDK_PLATFORM_DIR}/framework.aidl" 2>/dev/null; then
+  rm -f "${SDK_PLATFORM_DIR}/framework.aidl"
+  if [ -n "${FOSS_FRAMEWORK_AIDL}" ]; then
+    cp -f "${FOSS_FRAMEWORK_AIDL}" "${SDK_PLATFORM_DIR}/framework.aidl"
+    printf '\n// AOSP API 35+ parcelables needed by Chromium 158 //content AIDL\nparcelable android.window.InputTransferToken;\n' \
+      >> "${SDK_PLATFORM_DIR}/framework.aidl"
+    echo "  Augmented FOSS AOSP framework.aidl (${FOSS_FRAMEWORK_AIDL}) with android.window.InputTransferToken"
+  else
+    cat > "${SDK_PLATFORM_DIR}/framework.aidl" <<'EOF'
 // Minimal FOSS AOSP framework parcelable declarations for aidl preprocessing.
 parcelable android.content.ComponentName;
 parcelable android.content.Intent;
@@ -202,8 +229,12 @@ parcelable android.os.Messenger;
 parcelable android.os.ParcelFileDescriptor;
 parcelable android.os.ResultReceiver;
 parcelable android.view.Surface;
+parcelable android.window.InputTransferToken;
 EOF
-  echo "  Generated minimal FOSS framework.aidl -> ${SDK_PLATFORM_DIR}/framework.aidl"
+    echo "  Generated minimal FOSS framework.aidl -> ${SDK_PLATFORM_DIR}/framework.aidl"
+  fi
+else
+  echo "  Reusing existing augmented FOSS framework.aidl (mtime preserved)"
 fi
 
 # Ensure build/config/gclient_args.gni declares checkout_android = true.
