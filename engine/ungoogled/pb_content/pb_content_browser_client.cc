@@ -103,8 +103,9 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     }
 
     // 2. Shared 3-layer image filter: Layer 1 (URL/extension) & Layer 2 (Accept).
-    if (is_image && pb_image_filter_any_active(&pol_)) {
-      if (pb_image_filter_should_block_url(&pol_, url.spec().c_str())) {
+    if (is_image && pb_image_filter_is_active(&pol_)) {
+      if (pb_image_filter_should_block_url(url.spec().c_str(),
+                                           PB_IMG_REQ_IMAGE, &pol_)) {
         delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                    "PB-Content image filter Layer 1");
         return;
@@ -139,11 +140,16 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     (void)defer;
     if (!is_image_ || !response_head || !response_head->headers)
       return;
-    if (!pb_image_filter_any_active(&pol_))
+    if (!pb_image_filter_is_active(&pol_))
       return;
     std::string mime;
-    if (response_head->headers->GetMimeType(&mime) &&
-        pb_image_filter_should_block_mime(&pol_, mime.c_str())) {
+    std::string disp;
+    response_head->headers->GetMimeType(&mime);
+    if (auto val = response_head->headers->GetNormalizedHeader("Content-Disposition")) {
+      disp = *val;
+    }
+    if (pb_image_filter_should_block_response(mime.c_str(), disp.c_str(),
+                                              PB_IMG_REQ_IMAGE, &pol_)) {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content image filter Layer 3 (MIME)");
     }

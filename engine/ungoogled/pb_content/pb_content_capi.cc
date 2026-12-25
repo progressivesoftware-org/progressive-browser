@@ -10,6 +10,7 @@
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -36,7 +37,11 @@ namespace pb_content {
 
 namespace {
 
-std::mutex g_policy_mu;
+std::mutex &PolicyMutex() {
+  static base::NoDestructor<std::mutex> mu;
+  return *mu;
+}
+
 pb_engine_policy g_policy = {
     .tracking_protection = 1,
     .block_tracking_content = 1,
@@ -52,9 +57,9 @@ pb_engine_policy g_policy = {
     .image_filter_strip_accept = 1,
 };
 
-std::unique_ptr<PbContentMainDelegate> g_delegate;
-std::unique_ptr<content::ContentMainRunner> g_runner;
-std::unique_ptr<PbBrowserContext> g_context;
+PbContentMainDelegate *g_delegate = nullptr;
+content::ContentMainRunner *g_runner = nullptr;
+PbBrowserContext *g_context = nullptr;
 bool g_initialized = false;
 bool g_persistent = false;
 
@@ -70,12 +75,12 @@ void CopyStr(char *dst, size_t cap, const std::string &src) {
 } // namespace
 
 pb_engine_policy SnapshotPolicy() {
-  std::lock_guard<std::mutex> lock(g_policy_mu);
+  std::lock_guard<std::mutex> lock(PolicyMutex());
   return g_policy;
 }
 
 void StorePolicy(const pb_engine_policy &policy) {
-  std::lock_guard<std::mutex> lock(g_policy_mu);
+  std::lock_guard<std::mutex> lock(PolicyMutex());
   g_policy = policy;
 }
 
@@ -88,7 +93,6 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
       width_(std::max(1, width)),
       height_(std::max(1, height)) {
   content::WebContents::CreateParams params(ctx);
-  params.initial_size = gfx::Size(width_, height_);
   if (!container_key.empty() && container_key != "none") {
     const auto sp_cfg = content::StoragePartitionConfig::Create(
         ctx, "pb-container", container_key, ctx->IsOffTheRecord());
@@ -97,6 +101,11 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
             ctx, GURL(url), sp_cfg);
   }
   web_contents_ = content::WebContents::Create(params);
+  if (web_contents_) {
+    if (auto *rwhv = web_contents_->GetRenderWidgetHostView()) {
+      rwhv->SetSize(gfx::Size(width_, height_));
+    }
+  }
   Observe(web_contents_.get());
   state_.width = width_;
   state_.height = height_;
@@ -203,7 +212,7 @@ bool PbContentTab::PollState(pb_engine_tab_state *out) {
   if (!out)
     return false;
   if (web_contents_) {
-    const auto &ctrl = web_contents_->GetController();
+    auto &ctrl = web_contents_->GetController();
     std::lock_guard<std::mutex> lock(mu_);
     state_.can_go_back = ctrl.CanGoBack() ? 1 : 0;
     state_.can_go_forward = ctrl.CanGoForward() ? 1 : 0;
@@ -293,15 +302,18 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
   if (!base::CommandLine::InitializedForCurrentProcess()) {
     base::CommandLine::Init(argc, argv);
   }
-  pb_content::g_delegate =
-      std::make_unique<pb_content::PbContentMainDelegate>();
-  pb_content::g_runner = content::ContentMainRunner::Create();
-  content::ContentMainParams params(pb_content::g_delegate.get());
+  pb_content::g_delegate = new pb_content::PbContentMainDelegate();
+  pb_content::g_runner = content::ContentMainRunner::Create().release();
+  content::ContentMainParams params(pb_content::g_delegate);
 #if !defined(__ANDROID__)
   params.argc = argc;
   params.argv = const_cast<const char **>(argv);
 #endif
   if (pb_content::g_runner->Initialize(std::move(params)) != -1) {
+    delete pb_content::g_runner;
+    pb_content::g_runner = nullptr;
+    delete pb_content::g_delegate;
+    pb_content::g_delegate = nullptr;
     return 0;
   }
   base::FilePath ppath;
@@ -311,7 +323,7 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
   } else {
     pb_content::g_persistent = false;
   }
-  pb_content::g_context = std::make_unique<pb_content::PbBrowserContext>(ppath);
+  pb_content::g_context = new pb_content::PbBrowserContext(ppath);
   pb_content::g_initialized = true;
   return 1;
 }
@@ -323,12 +335,15 @@ PB_CONTENT_EXPORT int pb_engine_is_persistent(void) {
 PB_CONTENT_EXPORT void pb_engine_shutdown(void) {
   if (!pb_content::g_initialized)
     return;
-  pb_content::g_context.reset();
+  delete pb_content::g_context;
+  pb_content::g_context = nullptr;
   if (pb_content::g_runner) {
     pb_content::g_runner->Shutdown();
-    pb_content::g_runner.reset();
+    delete pb_content::g_runner;
+    pb_content::g_runner = nullptr;
   }
-  pb_content::g_delegate.reset();
+  delete pb_content::g_delegate;
+  pb_content::g_delegate = nullptr;
   pb_content::g_initialized = false;
 }
 
@@ -392,7 +407,7 @@ PB_CONTENT_EXPORT pb_engine_tab *pb_engine_tab_create(
     return nullptr;
   auto *tab = new pb_engine_tab();
   tab->impl = std::make_unique<pb_content::PbContentTab>(
-      pb_content::g_context.get(), url ? url : "about:blank", width, height,
+      pb_content::g_context, url ? url : "about:blank", width, height,
       container_key ? container_key : "");
   return tab;
 }
