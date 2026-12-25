@@ -534,6 +534,28 @@ if command -v esbuild >/dev/null 2>&1 && [ -d "${SRC_DIR}/third_party/devtools-f
   mkdir -p "${SRC_DIR}/third_party/devtools-frontend/src/third_party/esbuild"
   ln -sf "${ESBUILD_BIN}" "${SRC_DIR}/third_party/devtools-frontend/src/third_party/esbuild/esbuild"
 fi
+if command -v rollup >/dev/null 2>&1; then
+  ROLLUP_BIN="$(command -v rollup)"
+  ROLLUP_DST="${SRC_DIR}/third_party/node/node_modules/@rollup/wasm-node/dist/bin/rollup"
+  mkdir -p "$(dirname "${ROLLUP_DST}")"
+  cat > "${ROLLUP_DST}" <<EOF
+#!/usr/bin/env node
+// Pure-FOSS shim delegating Chromium's pruned @rollup/wasm-node to distro rollup.
+const { spawnSync } = require('node:child_process');
+const raw = process.argv.slice(2);
+const ver = spawnSync('${ROLLUP_BIN}', ['--version'], { encoding: 'utf8' }).stdout || '';
+const isV3 = /rollup v3\\./i.test(ver);
+const args = [];
+for (let i = 0; i < raw.length; i++) {
+  if (isV3 && raw[i] === '--importAttributesKey') { i++; continue; }
+  args.push(raw[i]);
+}
+const res = spawnSync('${ROLLUP_BIN}', args, { stdio: 'inherit' });
+process.exit(res.status ?? 1);
+EOF
+  chmod +x "${ROLLUP_DST}"
+  echo "Wired pure-FOSS system rollup (${ROLLUP_BIN}) into ${ROLLUP_DST}"
+fi
 if command -v tsc >/dev/null 2>&1 && [ -d "${SRC_DIR}/third_party/devtools-frontend/src" ]; then
   TSC_BIN="$(command -v tsc)"
   python3 - "${SRC_DIR}" "${TSC_BIN}" <<'PY'

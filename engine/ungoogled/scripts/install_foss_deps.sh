@@ -53,8 +53,8 @@ sudo apt-get install -y --no-install-recommends \
   libpng-dev libwebp-dev libxml2-dev libxslt1-dev libopus-dev \
   zlib1g-dev libzstd-dev
 
-# Best-effort distro FOSS JS tooling for DevTools frontend (no bundled binaries).
-sudo apt-get install -y --no-install-recommends esbuild node-typescript || true
+# Pure-FOSS distro JS tooling (zero bundled esbuild/rollup/tsgo binaries).
+sudo apt-get install -y --no-install-recommends esbuild node-typescript rollup || true
 
 # Additional pure-FOSS host tools when cross-targeting Android (android-content).
 if [ "${PB_TARGET:-}" = "android-content" ]; then
