@@ -47,7 +47,90 @@ fi
 
 ensure_symlink "${CLANG_PREFIX}/bin" "${PREBUILT}/bin"
 ensure_symlink "${CLANG_PREFIX}/lib" "${PREBUILT}/lib64"
-ensure_symlink "${MANDK_ROOT}/sysroot/usr/include" "${SYSROOT_DST}/usr/include"
+
+# Populate sysroot/usr/include as a directory of per-entry symlinks so we can
+# expose pure-FOSS ICU C headers (<unicode/*.h> used via dlopen by Skia's
+# SkFontMgr_android_ndk.cpp), Vulkan headers, and AOSP API 36/37 weak-import
+# media headers (<media/NdkMediaCodecInfo.h>, <media/NdkMediaCodecStore.h>)
+# without mutating the cached minimal-android-ndk sysroot.
+if [ -L "${SYSROOT_DST}/usr/include" ]; then
+  rm -f "${SYSROOT_DST}/usr/include"
+fi
+mkdir -p "${SYSROOT_DST}/usr/include"
+for inc_item in "${MANDK_ROOT}/sysroot/usr/include/"*; do
+  [ -e "${inc_item}" ] || continue
+  base="$(basename "${inc_item}")"
+  if [ "${base}" = "media" ]; then
+    if [ -L "${SYSROOT_DST}/usr/include/media" ]; then
+      rm -f "${SYSROOT_DST}/usr/include/media"
+    fi
+    mkdir -p "${SYSROOT_DST}/usr/include/media"
+    for mitem in "${inc_item}/"*; do
+      [ -e "${mitem}" ] || continue
+      ensure_symlink "${mitem}" "${SYSROOT_DST}/usr/include/media/$(basename "${mitem}")"
+    done
+  else
+    ensure_symlink "${inc_item}" "${SYSROOT_DST}/usr/include/${base}"
+  fi
+done
+if [ -d "${SRC_DIR}/third_party/icu/source/common/unicode" ]; then
+  ensure_symlink "${SRC_DIR}/third_party/icu/source/common/unicode" "${SYSROOT_DST}/usr/include/unicode"
+  echo "  Linked sysroot/usr/include/unicode -> third_party/icu/source/common/unicode"
+fi
+if [ -d "${SRC_DIR}/third_party/vulkan-headers/src/include/vulkan" ] && [ ! -e "${SYSROOT_DST}/usr/include/vulkan" ]; then
+  ensure_symlink "${SRC_DIR}/third_party/vulkan-headers/src/include/vulkan" "${SYSROOT_DST}/usr/include/vulkan"
+fi
+if [ -d "${SYSROOT_DST}/usr/include/media" ]; then
+  if [ ! -f "${SYSROOT_DST}/usr/include/media/NdkMediaCodecInfo.h" ]; then
+    cat > "${SYSROOT_DST}/usr/include/media/NdkMediaCodecInfo.h" <<'EOF'
+#ifndef _PB_NDK_MEDIA_CODEC_INFO_H
+#define _PB_NDK_MEDIA_CODEC_INFO_H
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/cdefs.h>
+#include <android/versioning.h>
+#include <media/NdkMediaError.h>
+
+__BEGIN_DECLS
+
+typedef struct AMediaCodecInfo AMediaCodecInfo;
+typedef struct ACodecEncoderCapabilities ACodecEncoderCapabilities;
+
+media_status_t AMediaCodecInfo_getEncoderCapabilities(
+    const AMediaCodecInfo* info,
+    const ACodecEncoderCapabilities** outEncoderCaps) __INTRODUCED_IN(36);
+
+media_status_t ACodecEncoderCapabilities_getSupportedLayeringSchemas(
+    const ACodecEncoderCapabilities* caps,
+    const char* const** outSchemas,
+    size_t* outCount) __INTRODUCED_IN(37);
+
+__END_DECLS
+#endif
+EOF
+    echo "  Created weak-import API 36/37 stub media/NdkMediaCodecInfo.h"
+  fi
+  if [ ! -f "${SYSROOT_DST}/usr/include/media/NdkMediaCodecStore.h" ]; then
+    cat > "${SYSROOT_DST}/usr/include/media/NdkMediaCodecStore.h" <<'EOF'
+#ifndef _PB_NDK_MEDIA_CODEC_STORE_H
+#define _PB_NDK_MEDIA_CODEC_STORE_H
+#include <sys/cdefs.h>
+#include <android/versioning.h>
+#include <media/NdkMediaCodecInfo.h>
+#include <media/NdkMediaError.h>
+
+__BEGIN_DECLS
+
+media_status_t AMediaCodecStore_getCodecInfo(
+    const char* name,
+    const AMediaCodecInfo** outCodecInfo) __INTRODUCED_IN(36);
+
+__END_DECLS
+#endif
+EOF
+    echo "  Created weak-import API 36 stub media/NdkMediaCodecStore.h"
+  fi
+fi
 
 # Mirror per-triple sysroot libs and expose API level aliases (21..35) so
 # --target=aarch64-linux-android28 finds our AOSP CRT/stubs cleanly.

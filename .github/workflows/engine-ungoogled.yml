@@ -195,11 +195,14 @@ jobs:
             echo "=== Verify all Android system -l libs referenced by libpb_content.so ==="
             grep -E '^\s*libs\s*=' "${OUT_DIR}/obj/pb_content/pb_content.ninja" || true
             ls -la "$HOME/.cache/pb-android-arm64-v8a-api28/sysroot/usr/lib/aarch64-linux-android/28/" || true
-            echo "=== Android target-arch Rust + FOSS jni_zero + API28 base/gl smoke-test ==="
+            echo "=== Android target-arch Rust + FOSS jni_zero + API28 base/gl/skia/media smoke-test ==="
             ninja -C "${OUT_DIR}" -j4 \
               obj/build/rust/allocator/liballoc_error_handler_impl_ffi.rlib \
               obj/third_party/jni_zero/jni_zero/common_apis.o \
               obj/ui/gl/gl/scoped_java_surface.o \
+              obj/skia/skia/SkFontMgr_android_ndk.o \
+              obj/media/gpu/gpu/ndk_video_encode_accelerator.o \
+              obj/media/audio/audio/aaudio_stream_wrapper.o \
               base:base_jni \
               obj/base/base/android_info.o \
               obj/base/base/scoped_hardware_buffer_handle.o
