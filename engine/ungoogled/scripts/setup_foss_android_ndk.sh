@@ -69,10 +69,102 @@ for inc_item in "${MANDK_ROOT}/sysroot/usr/include/"*; do
       [ -e "${mitem}" ] || continue
       ensure_symlink "${mitem}" "${SYSROOT_DST}/usr/include/media/$(basename "${mitem}")"
     done
+  elif [ "${base}" = "android" ]; then
+    if [ -L "${SYSROOT_DST}/usr/include/android" ]; then
+      rm -f "${SYSROOT_DST}/usr/include/android"
+    fi
+    mkdir -p "${SYSROOT_DST}/usr/include/android"
+    for aitem in "${inc_item}/"*; do
+      [ -e "${aitem}" ] || continue
+      abase="$(basename "${aitem}")"
+      case "${abase}" in
+        hardware_buffer.h|data_space.h|native_window.h|keycodes.h)
+          # Managed below with AOSP API 35/36 enum backports (mtime-preserving).
+          ;;
+        *)
+          ensure_symlink "${aitem}" "${SYSROOT_DST}/usr/include/android/${abase}"
+          ;;
+      esac
+    done
   else
     ensure_symlink "${inc_item}" "${SYSROOT_DST}/usr/include/${base}"
   fi
 done
+# Backport pure-FOSS AOSP API 35/36 enum constants into copied android/*.h headers
+# (preserves mtime across chunk restores once patched).
+python3 - "${MANDK_ROOT}/sysroot/usr/include/android" "${SYSROOT_DST}/usr/include/android" <<'PY'
+import os, shutil, sys
+
+src_dir, dst_dir = sys.argv[1:3]
+patches = [
+    (
+        "hardware_buffer.h",
+        "AHARDWAREBUFFER_FORMAT_YCbCr_P210",
+        "    AHARDWAREBUFFER_FORMAT_YCbCr_P010               = 0x36,",
+        "    AHARDWAREBUFFER_FORMAT_YCbCr_P010               = 0x36,\n"
+        "    AHARDWAREBUFFER_FORMAT_YCbCr_P210               = 0x3c,",
+    ),
+    (
+        "data_space.h",
+        "ADATASPACE_DISPLAY_BT2020",
+        "    ADATASPACE_BT2020_ITU_HLG = 302383104, // ADATASPACE_STANDARD_BT2020 | ADATASPACE_TRANSFER_HLG |\n"
+        "                                           // ADATASPACE_RANGE_LIMITED",
+        "    ADATASPACE_BT2020_ITU_HLG = 302383104, // ADATASPACE_STANDARD_BT2020 | ADATASPACE_TRANSFER_HLG |\n"
+        "                                           // ADATASPACE_RANGE_LIMITED\n"
+        "    ADATASPACE_DISPLAY_BT2020 = 142999552,",
+    ),
+    (
+        "native_window.h",
+        "ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_GTE",
+        "    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE = 1",
+        "    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE = 1,\n"
+        "    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_GTE = 2",
+    ),
+    (
+        "keycodes.h",
+        "AKEYCODE_F24",
+        "    AKEYCODE_SCREENSHOT = 318,",
+        "    AKEYCODE_SCREENSHOT = 318,\n"
+        "    AKEYCODE_DICTATE = 319,\n"
+        "    AKEYCODE_NEW = 320,\n"
+        "    AKEYCODE_CLOSE = 321,\n"
+        "    AKEYCODE_DO_NOT_DISTURB = 322,\n"
+        "    AKEYCODE_PRINT = 323,\n"
+        "    AKEYCODE_LOCK = 324,\n"
+        "    AKEYCODE_FULLSCREEN = 325,\n"
+        "    AKEYCODE_F13 = 326,\n"
+        "    AKEYCODE_F14 = 327,\n"
+        "    AKEYCODE_F15 = 328,\n"
+        "    AKEYCODE_F16 = 329,\n"
+        "    AKEYCODE_F17 = 330,\n"
+        "    AKEYCODE_F18 = 331,\n"
+        "    AKEYCODE_F19 = 332,\n"
+        "    AKEYCODE_F20 = 333,\n"
+        "    AKEYCODE_F21 = 334,\n"
+        "    AKEYCODE_F22 = 335,\n"
+        "    AKEYCODE_F23 = 336,\n"
+        "    AKEYCODE_F24 = 337,",
+    ),
+]
+for fn, marker, needle, repl in patches:
+    src = os.path.join(src_dir, fn)
+    dst = os.path.join(dst_dir, fn)
+    if not os.path.isfile(src):
+        continue
+    if os.path.isfile(dst) and not os.path.islink(dst) and marker in open(dst, encoding="utf-8", errors="ignore").read():
+        continue
+    if os.path.islink(dst):
+        os.unlink(dst)
+    txt = open(src, encoding="utf-8").read()
+    if marker not in txt:
+        assert needle in txt, f"Expected anchor not found in {src}: {needle!r}"
+        txt = txt.replace(needle, repl, 1)
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(txt)
+    st = os.stat(src)
+    os.utime(dst, (st.st_atime, st.st_mtime))
+    print(f"  Backported AOSP API 35/36 enum ({marker}) into android/{fn}")
+PY
 if [ -d "${SRC_DIR}/third_party/icu/source/common/unicode" ]; then
   ensure_symlink "${SRC_DIR}/third_party/icu/source/common/unicode" "${SYSROOT_DST}/usr/include/unicode"
   echo "  Linked sysroot/usr/include/unicode -> third_party/icu/source/common/unicode"
@@ -108,6 +200,7 @@ media_status_t ACodecEncoderCapabilities_getSupportedLayeringSchemas(
 __END_DECLS
 #endif
 EOF
+    touch -r "${MANDK_ROOT}/sysroot/usr/include/media/NdkMediaCodec.h" "${SYSROOT_DST}/usr/include/media/NdkMediaCodecInfo.h" 2>/dev/null || true
     echo "  Created weak-import API 36/37 stub media/NdkMediaCodecInfo.h"
   fi
   if [ ! -f "${SYSROOT_DST}/usr/include/media/NdkMediaCodecStore.h" ]; then
@@ -128,6 +221,7 @@ media_status_t AMediaCodecStore_getCodecInfo(
 __END_DECLS
 #endif
 EOF
+    touch -r "${MANDK_ROOT}/sysroot/usr/include/media/NdkMediaCodec.h" "${SYSROOT_DST}/usr/include/media/NdkMediaCodecStore.h" 2>/dev/null || true
     echo "  Created weak-import API 36 stub media/NdkMediaCodecStore.h"
   fi
 fi

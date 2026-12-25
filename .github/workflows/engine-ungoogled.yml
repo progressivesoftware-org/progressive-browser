@@ -39,9 +39,20 @@ on:
         options:
           - x86_64
           - arm64
+      resume_run_id:
+        description: 'Optional previous engine-ungoogled run ID to resume full-build from its stage1b-out (skips prep_full)'
+        required: false
+        default: ''
+        type: string
+      resume_src_run_id:
+        description: 'Optional run ID providing stage1b-src when resuming from a chunk checkpoint (defaults to resume_run_id)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   patch_audit:
@@ -85,7 +96,7 @@ jobs:
 
   prep_full:
     name: Stage 1b FSDG Prep (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ inputs.mode == 'gn-check' || inputs.mode == 'full-build' }}
+    if: ${{ (inputs.mode == 'gn-check' || inputs.mode == 'full-build') && inputs.resume_run_id == '' }}
     needs: patch_audit
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 350
@@ -200,6 +211,7 @@ jobs:
               obj/build/rust/allocator/liballoc_error_handler_impl_ffi.rlib \
               obj/third_party/jni_zero/jni_zero/common_apis.o \
               obj/ui/gl/gl/scoped_java_surface.o \
+              obj/ui/gl/gl/gl_surface_egl_surface_control.o \
               obj/skia/skia/SkFontMgr_android_ndk.o \
               obj/media/gpu/gpu/ndk_video_encode_accelerator.o \
               obj/media/audio/audio/aaudio_stream_wrapper.o \
@@ -237,20 +249,20 @@ jobs:
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts/*
-          retention-days: 1
+          retention-days: 3
           overwrite: true
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.mode == 'full-build' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
-          retention-days: 1
+          retention-days: 3
           overwrite: true
 
   build_01:
     name: Build chunk 01 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ inputs.mode == 'full-build' }}
-    needs: prep_full
+    if: ${{ inputs.mode == 'full-build' && !cancelled() && !failure() && contains(fromJSON('["success", "skipped"]'), needs.prep_full.result) }}
+    needs: [patch_audit, prep_full]
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
     outputs:
@@ -284,12 +296,28 @@ jobs:
           path: ~/.cache/pb-android-arm64-v8a-api28
           key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id == '' }}
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id != '' }}
+        with:
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/src-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id == '' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/out-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id != '' }}
+        with:
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/out-parts
       - name: Restore src + out & run ninja chunk 01
         id: chunk
@@ -313,6 +341,7 @@ jobs:
           df -h
           ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
@@ -325,10 +354,11 @@ jobs:
           ls -lh "${RUNNER_TEMP}/out-parts"
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
-          retention-days: 1
+          retention-days: 3
           overwrite: true
 
   build_02:
@@ -368,8 +398,16 @@ jobs:
           path: ~/.cache/pb-android-arm64-v8a-api28
           key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id == '' }}
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/src-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id != '' }}
+        with:
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
@@ -397,6 +435,7 @@ jobs:
           df -h
           ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
@@ -409,10 +448,11 @@ jobs:
           ls -lh "${RUNNER_TEMP}/out-parts"
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
-          retention-days: 1
+          retention-days: 3
           overwrite: true
 
   build_03:
@@ -452,8 +492,16 @@ jobs:
           path: ~/.cache/pb-android-arm64-v8a-api28
           key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id == '' }}
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/src-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id != '' }}
+        with:
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
@@ -481,6 +529,7 @@ jobs:
           df -h
           ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
@@ -493,10 +542,11 @@ jobs:
           ls -lh "${RUNNER_TEMP}/out-parts"
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
-          retention-days: 1
+          retention-days: 3
           overwrite: true
 
   build_04:
@@ -536,8 +586,16 @@ jobs:
           path: ~/.cache/pb-android-arm64-v8a-api28
           key: pb-android-arm64-v8a-api28-clang23-v1-${{ hashFiles('android/toolchain-sources.json', 'android/abis.json', 'tools/android_manifest.py', 'ndk-tool/src/**', 'ndk-tool/CMakeLists.txt') }}
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id == '' }}
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/src-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.resume_run_id != '' }}
+        with:
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:
@@ -565,6 +623,7 @@ jobs:
           df -h
           ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
           if [ "${{ inputs.target }}" = "android-content" ] && [ "${cpu}" = "x64" ]; then
@@ -577,10 +636,11 @@ jobs:
           ls -lh "${RUNNER_TEMP}/out-parts"
           rm -rf "${RUNNER_TEMP}/work"
       - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && steps.chunk.outputs.ran == 'true' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
           path: ${{ runner.temp }}/out-parts/*
-          retention-days: 1
+          retention-days: 3
           overwrite: true
 
   audit_and_package:
@@ -592,9 +652,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.target == 'linux-cef' }}
+        if: ${{ inputs.target == 'linux-cef' && inputs.resume_run_id == '' }}
         with:
           name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/src-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.target == 'linux-cef' && inputs.resume_run_id != '' }}
+        with:
+          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
         with:

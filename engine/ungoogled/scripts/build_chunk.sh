@@ -51,9 +51,13 @@ echo "Jobs:       -j${JOBS} (nproc=$(nproc))"
 echo "Budget:     ${BUDGET_SECONDS}s"
 free -h || true
 
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "ran=true" >> "${GITHUB_OUTPUT}"
+fi
+
 set +e
 timeout --signal=INT --kill-after=120 "${BUDGET_SECONDS}" \
-  ninja -C "${OUT_DIR}" -j"${JOBS}" -k 1 "${TARGET}"
+  ninja -C "${OUT_DIR}" -j"${JOBS}" -k 10 "${TARGET}"
 rc=$?
 set -e
 
@@ -70,6 +74,9 @@ elif [ "${rc}" -eq 124 ] || [ "${rc}" -eq 130 ]; then
   fi
   exit 0
 else
-  echo "Ninja build failed with exit code ${rc}" >&2
+  echo "Ninja build failed with exit code ${rc}; checkpointing compiled objects for resume." >&2
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "status=failed" >> "${GITHUB_OUTPUT}"
+  fi
   exit "${rc}"
 fi
