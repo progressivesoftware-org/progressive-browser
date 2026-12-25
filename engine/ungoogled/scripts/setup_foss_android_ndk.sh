@@ -169,14 +169,19 @@ for cand in \
 done
 if [ -n "${FOSS_ANDROID_JAR}" ]; then
   # Copy distro FOSS AOSP android.jar and augment it with source-compiled
-  # AOSP API 35+ JNI stub classes (e.g. android.window.InputTransferToken)
-  # using system OpenJDK javac/jar so generate_jar_jni succeeds cleanly.
-  # Preserve existing augmented jar (and its mtime) across chunk restores.
-  if [ ! -f "${SDK_PLATFORM_DIR}/android.jar" ] || ! javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.window.InputTransferToken >/dev/null 2>&1; then
+  # AOSP API 28..35 JNI stub classes (android.window.InputTransferToken,
+  # android.os.Process.isIsolated, android.view.Surface(SurfaceControl))
+  # using system OpenJDK javac/jar so generate_jar_jni produces API 35-compatible
+  # headers and overload names. Preserve existing augmented jar (and its mtime)
+  # across chunk restores.
+  if [ ! -f "${SDK_PLATFORM_DIR}/android.jar" ] \
+     || ! javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.window.InputTransferToken >/dev/null 2>&1 \
+     || ! javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.os.Process 2>/dev/null | grep -q 'isIsolated()' \
+     || ! javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.view.Surface 2>/dev/null | grep -q 'SurfaceControl'; then
     cp -f "${FOSS_ANDROID_JAR}" "${SDK_PLATFORM_DIR}/android.jar"
     if command -v javac >/dev/null 2>&1 && command -v jar >/dev/null 2>&1; then
       STUB_TMP="$(mktemp -d)"
-      mkdir -p "${STUB_TMP}/src/android/window" "${STUB_TMP}/cls"
+      mkdir -p "${STUB_TMP}/src/android/window" "${STUB_TMP}/src/android/view" "${STUB_TMP}/src/android/os" "${STUB_TMP}/cls"
       cat > "${STUB_TMP}/src/android/window/InputTransferToken.java" <<'EOF'
 package android.window;
 import android.os.IBinder;
@@ -197,11 +202,115 @@ public final class InputTransferToken implements Parcelable {
   };
 }
 EOF
-      javac -cp "${SDK_PLATFORM_DIR}/android.jar" -d "${STUB_TMP}/cls" \
-        "${STUB_TMP}/src/android/window/InputTransferToken.java"
+      cat > "${STUB_TMP}/src/android/view/SurfaceControl.java" <<'EOF'
+package android.view;
+import android.os.Parcel;
+import android.os.Parcelable;
+public final class SurfaceControl implements Parcelable {
+  public SurfaceControl() {}
+  public void release() {}
+  public boolean isValid() { return false; }
+  public int describeContents() { return 0; }
+  public void writeToParcel(Parcel dest, int flags) {}
+  public static final Creator<SurfaceControl> CREATOR = new Creator<SurfaceControl>() {
+    public SurfaceControl createFromParcel(Parcel in) { return null; }
+    public SurfaceControl[] newArray(int size) { return new SurfaceControl[size]; }
+  };
+}
+EOF
+      cat > "${STUB_TMP}/src/android/view/Surface.java" <<'EOF'
+package android.view;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
+import android.os.Parcel;
+import android.os.Parcelable;
+public class Surface implements Parcelable {
+  public static class OutOfResourcesException extends RuntimeException {
+    public OutOfResourcesException() {}
+    public OutOfResourcesException(String name) { super(name); }
+  }
+  public Surface(SurfaceTexture surfaceTexture) {}
+  public Surface(SurfaceControl from) {}
+  public void release() {}
+  public boolean isValid() { return false; }
+  public Canvas lockCanvas(Rect inOutDirty) throws OutOfResourcesException, IllegalArgumentException { return null; }
+  public Canvas lockHardwareCanvas() { return null; }
+  public void unlockCanvasAndPost(Canvas canvas) {}
+  public void unlockCanvas(Canvas canvas) {}
+  public int describeContents() { return 0; }
+  public void readFromParcel(Parcel source) {}
+  public void writeToParcel(Parcel dest, int flags) {}
+  public String toString() { return ""; }
+  protected void finalize() throws Throwable { super.finalize(); }
+  public static final Creator<Surface> CREATOR = new Creator<Surface>() {
+    public Surface createFromParcel(Parcel in) { return null; }
+    public Surface[] newArray(int size) { return new Surface[size]; }
+  };
+}
+EOF
+      cat > "${STUB_TMP}/src/android/os/Process.java" <<'EOF'
+package android.os;
+public class Process {
+  public static final int FIRST_APPLICATION_UID = 10000;
+  public static final int LAST_APPLICATION_UID = 19999;
+  public static final int INVALID_UID = -1;
+  public static final int PHONE_UID = 1001;
+  public static final int ROOT_UID = 0;
+  public static final int SHELL_UID = 2000;
+  public static final int SYSTEM_UID = 1000;
+  public static final int SIGNAL_KILL = 9;
+  public static final int SIGNAL_QUIT = 3;
+  public static final int SIGNAL_USR1 = 10;
+  public static final int THREAD_PRIORITY_AUDIO = -16;
+  public static final int THREAD_PRIORITY_BACKGROUND = 10;
+  public static final int THREAD_PRIORITY_DEFAULT = 0;
+  public static final int THREAD_PRIORITY_DISPLAY = -4;
+  public static final int THREAD_PRIORITY_FOREGROUND = -2;
+  public static final int THREAD_PRIORITY_LESS_FAVORABLE = 1;
+  public static final int THREAD_PRIORITY_LOWEST = 19;
+  public static final int THREAD_PRIORITY_MORE_FAVORABLE = -1;
+  public static final int THREAD_PRIORITY_URGENT_AUDIO = -19;
+  public static final int THREAD_PRIORITY_URGENT_DISPLAY = -8;
+  public static final int THREAD_PRIORITY_VIDEO = -10;
+  public Process() {}
+  public static final long getElapsedCpuTime() { return 0L; }
+  public static final long getStartElapsedRealtime() { return 0L; }
+  public static final long getStartUptimeMillis() { return 0L; }
+  public static final long getStartRequestedElapsedRealtime() { return 0L; }
+  public static final long getStartRequestedUptimeMillis() { return 0L; }
+  public static final boolean is64Bit() { return true; }
+  public static final int myPid() { return 0; }
+  public static final int myTid() { return 0; }
+  public static final int myUid() { return 0; }
+  public static UserHandle myUserHandle() { return null; }
+  public static boolean isApplicationUid(int uid) { return false; }
+  public static final boolean isIsolated() { return false; }
+  public static boolean isIsolatedUid(int uid) { return false; }
+  public static boolean isSdkSandbox() { return false; }
+  public static final int getUidForName(String name) { return -1; }
+  public static final int getGidForName(String name) { return -1; }
+  public static final void setThreadPriority(int tid, int priority) throws IllegalArgumentException, SecurityException {}
+  public static final int[] getExclusiveCores() { return new int[0]; }
+  public static final void setThreadPriority(int priority) throws IllegalArgumentException, SecurityException {}
+  public static final int getThreadPriority(int tid) throws IllegalArgumentException { return 0; }
+  public static final boolean supportsProcesses() { return true; }
+  public static final void killProcess(int pid) {}
+  public static final void sendSignal(int pid, int signal) {}
+  public static String myProcessName() { return ""; }
+}
+EOF
+      javac -sourcepath "${STUB_TMP}/src" -cp "${SDK_PLATFORM_DIR}/android.jar" -d "${STUB_TMP}/cls" \
+        "${STUB_TMP}/src/android/window/InputTransferToken.java" \
+        "${STUB_TMP}/src/android/view/SurfaceControl.java" \
+        "${STUB_TMP}/src/android/view/Surface.java" \
+        "${STUB_TMP}/src/android/os/Process.java"
       jar uf "${SDK_PLATFORM_DIR}/android.jar" -C "${STUB_TMP}/cls" android
       rm -rf "${STUB_TMP}"
-      echo "  Augmented FOSS AOSP android.jar (${FOSS_ANDROID_JAR}) with source-compiled android.window.InputTransferToken"
+      javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.window.InputTransferToken >/dev/null
+      javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.os.Process | grep -q 'isIsolated()'
+      javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.view.Surface | grep -q 'SurfaceControl'
+      echo "  Augmented FOSS AOSP android.jar (${FOSS_ANDROID_JAR}) with API 28..35 stubs (InputTransferToken, Process.isIsolated, Surface(SurfaceControl))"
     else
       echo "  Copied FOSS AOSP android.jar -> ${FOSS_ANDROID_JAR}"
     fi
