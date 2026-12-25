@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Allow pure-FOSS system Node.js (v18+) in third_party/node/check_version.js
+# instead of requiring Google's exact prebuilt depot_tools Node.js patch version.
+
+--- a/third_party/node/check_version.js
++++ b/third_party/node/check_version.js
+@@ -34,6 +34,9 @@ async function main() {
+       `problem persists try running 'gclient sync -f' instead, or deleting ` +
+       `third_party/node/{linux,win,mac} folders and trying again.`;
+ 
+-  assert.equal(expectedVersion, process.version, errorMessage);
++  const major = Number.parseInt(process.version.replace(/^v/, '').split('.')[0], 10);
++  assert.ok(
++      Number.isFinite(major) && major >= 18,
++      `System Node.js >= 18 required, found '${process.version}' (${errorMessage})`);
+ }
+ main();

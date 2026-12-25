@@ -8,6 +8,7 @@
 0006-pb-android-native-only-write-build-config.patch
 0007-pb-optional-devtools-frontend.patch
 0008-pb-android-api28-hardware-buffer.patch
+0009-pb-allow-system-nodejs-version.patch
 # 01xx: Progressive Browser privacy hardening patches
 0101-pb-disable-hyperlink-auditing.patch
 0102-pb-disable-legacy-client-hints.patch
