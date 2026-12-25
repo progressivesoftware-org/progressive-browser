@@ -136,11 +136,38 @@ elif ! command -v rustc >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends rustc cargo rustfmt
 fi
 
+# Build cryptographically pinned FOSS BSD-3-Clause `bindgen` matching Chromium 158's
+# BINDGEN_REVISION (required for Rust Edition 2024 `unsafe extern "C"` blocks;
+# Ubuntu 24.04's distro bindgen 0.66 predates Edition 2024).
+if [ ! -x "${FOSS_TOOLS_DIR}/bin/bindgen" ]; then
+  echo "=== Building pinned FOSS rust-bindgen (${PB_BINDGEN_COMMIT}) from source ==="
+  BINDGEN_SRC="${RUNNER_TEMP:-/tmp}/bindgen-src"
+  rm -rf "${BINDGEN_SRC}"
+  mkdir -p "${BINDGEN_SRC}"
+  git -C "${BINDGEN_SRC}" init -q
+  git -C "${BINDGEN_SRC}" remote add origin "${PB_BINDGEN_REPO}"
+  git -C "${BINDGEN_SRC}" fetch --depth 1 origin "${PB_BINDGEN_COMMIT}"
+  git -C "${BINDGEN_SRC}" checkout --detach FETCH_HEAD
+  GOT_BINDGEN="$(git -C "${BINDGEN_SRC}" rev-parse HEAD)"
+  if [ "${GOT_BINDGEN}" != "${PB_BINDGEN_COMMIT}" ]; then
+    echo "ERROR: bindgen commit mismatch: expected ${PB_BINDGEN_COMMIT}, got ${GOT_BINDGEN}" >&2
+    exit 1
+  fi
+  (
+    cd "${BINDGEN_SRC}"
+    export RUSTUP_TOOLCHAIN="${PB_RUST_TOOLCHAIN:-}"
+    cargo build --release -j"$(nproc)" -p bindgen-cli --bin bindgen
+    install -m 0755 target/release/bindgen "${FOSS_TOOLS_DIR}/bin/bindgen"
+  )
+  rm -rf "${BINDGEN_SRC}"
+fi
+
 # Assemble a unified /usr/local/pb-bindgen root containing bin/bindgen,
 # bin/rustfmt, and lib/ (-> system LLVM libclang.so) as required by
 # Chromium 158's //build/rust/rust_bindgen_generator.gni.
 sudo mkdir -p /usr/local/pb-bindgen/bin
-sudo ln -sf "$(command -v bindgen)" /usr/local/pb-bindgen/bin/bindgen
+sudo ln -sf "${FOSS_TOOLS_DIR}/bin/bindgen" /usr/local/pb-bindgen/bin/bindgen
+sudo ln -sf "${FOSS_TOOLS_DIR}/bin/bindgen" /usr/local/bin/bindgen
 RUSTFMT_BIN="$(rustup which rustfmt 2>/dev/null || command -v rustfmt)"
 sudo ln -sf "${RUSTFMT_BIN}" /usr/local/pb-bindgen/bin/rustfmt
 sudo ln -sfn "${CLANG_PREFIX}/lib" /usr/local/pb-bindgen/lib
