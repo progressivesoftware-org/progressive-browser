@@ -363,7 +363,7 @@ jobs:
 
   build_02:
     name: Build chunk 02 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ inputs.mode == 'full-build' && needs.build_01.outputs.status == 'running' }}
+    if: ${{ !cancelled() && !failure() && inputs.mode == 'full-build' && needs.build_01.result == 'success' && needs.build_01.outputs.status == 'running' }}
     needs: build_01
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
@@ -457,7 +457,7 @@ jobs:
 
   build_03:
     name: Build chunk 03 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ inputs.mode == 'full-build' && needs.build_02.outputs.status == 'running' }}
+    if: ${{ !cancelled() && !failure() && inputs.mode == 'full-build' && needs.build_02.result == 'success' && needs.build_02.outputs.status == 'running' }}
     needs: build_02
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
@@ -551,7 +551,7 @@ jobs:
 
   build_04:
     name: Build chunk 04 (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ inputs.mode == 'full-build' && needs.build_03.outputs.status == 'running' }}
+    if: ${{ !cancelled() && !failure() && inputs.mode == 'full-build' && needs.build_03.result == 'success' && needs.build_03.outputs.status == 'running' }}
     needs: build_03
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 355
@@ -645,7 +645,7 @@ jobs:
 
   audit_and_package:
     name: FSDG binary audit & package (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ inputs.mode == 'full-build' && !cancelled() && !failure() && contains(fromJSON('["success", "skipped"]'), needs.build_04.result) }}
+    if: ${{ !cancelled() && !failure() && inputs.mode == 'full-build' && (needs.build_01.outputs.status == 'completed' || needs.build_02.outputs.status == 'completed' || needs.build_03.outputs.status == 'completed' || needs.build_04.outputs.status == 'completed') }}
     needs: [build_01, build_02, build_03, build_04]
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 60
