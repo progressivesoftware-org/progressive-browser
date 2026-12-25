@@ -195,8 +195,10 @@ jobs:
             echo "=== Verify all Android system -l libs referenced by libpb_content.so ==="
             grep -E '^\s*libs\s*=' "${OUT_DIR}/obj/pb_content/pb_content.ninja" || true
             ls -la "$HOME/.cache/pb-android-arm64-v8a-api28/sysroot/usr/lib/aarch64-linux-android/28/" || true
-            echo "=== Android FOSS jni_zero(javap/android.jar) + API28 base smoke-test ==="
-            ninja -C "${OUT_DIR}" -j4 base:base_jni \
+            echo "=== Android target-arch Rust + FOSS jni_zero + API28 base smoke-test ==="
+            ninja -C "${OUT_DIR}" -j4 \
+              obj/build/rust/allocator/liballoc_error_handler_impl_ffi.rlib \
+              base:base_jni \
               obj/base/base/android_info.o \
               obj/base/base/scoped_hardware_buffer_handle.o
           fi
@@ -304,7 +306,7 @@ jobs:
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -388,7 +390,7 @@ jobs:
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -472,7 +474,7 @@ jobs:
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -556,7 +558,7 @@ jobs:
           cat "${RUNNER_TEMP}/out-parts"/out.tar.zst.* | zstd -d -T0 | tar -xf - -C "${RUNNER_TEMP}/work/src/out"
           rm -rf "${RUNNER_TEMP}/out-parts"
           df -h
-          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 3 16800
+          ./engine/ungoogled/scripts/build_chunk.sh "${RUNNER_TEMP}/work/src/out/Release_${cpu}" "${ninja_target}" 4 16800
       - name: Checkpoint out/ directory
         run: |
           cpu="${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}"
@@ -645,7 +647,7 @@ jobs:
               PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh "${stage}"
             fi
           fi
-          tar -cJf "${RUNNER_TEMP}/${pkg}.tar.xz" -C "${RUNNER_TEMP}" "${pkg}"
+          XZ_OPT="-T0" tar -cJf "${RUNNER_TEMP}/${pkg}.tar.xz" -C "${RUNNER_TEMP}" "${pkg}"
           (cd "${RUNNER_TEMP}" && sha256sum "${pkg}.tar.xz" > "${pkg}.tar.xz.sha256")
           ls -lh "${RUNNER_TEMP}/${pkg}.tar.xz"
       - uses: actions/upload-artifact@v4

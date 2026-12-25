@@ -28,6 +28,11 @@ disable_android_lint = true
 enable_android_secondary_abi = false
 tiered_dex_assembly = false
 pb_android_native_only = true
+# Official Rust Foundation prebuilt aarch64-linux-android stdlib (core,
+# compiler_builtins) is built without -Zbranch-protection=pac-ret,bti.
+# Disabling ARM CFI avoids both the rustc ABI mismatch and lld -Wl,-z,force-bti
+# warnings against source-built compiler-rt and Rust stdlib.
+arm_control_flow_integrity = "none"
 enable_chrome_android_internal = false
 enable_arcore = false
 enable_cardboard = false

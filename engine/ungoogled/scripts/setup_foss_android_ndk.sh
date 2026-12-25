@@ -27,29 +27,39 @@ echo "  MANDK_ROOT:   ${MANDK_ROOT}"
 echo "  CLANG_PREFIX: ${CLANG_PREFIX}"
 echo "  API_LEVEL:    ${API_LEVEL}"
 
-rm -rf "${NDK_DIR}"
+ensure_symlink() {
+  local src="$1" dst="$2"
+  if [ -L "${dst}" ] && [ "$(readlink "${dst}")" = "${src}" ]; then
+    return 0
+  fi
+  rm -rf "${dst}"
+  ln -sfn "${src}" "${dst}"
+}
+
 mkdir -p "${SYSROOT_DST}/usr/lib"
 
-cat > "${NDK_DIR}/source.properties" <<'EOF'
+if [ ! -f "${NDK_DIR}/source.properties" ]; then
+  cat > "${NDK_DIR}/source.properties" <<'EOF'
 Pkg.Desc = Progressive Browser Pure-FOSS AOSP NDK (minimal-android-ndk.cpp)
 Pkg.Revision = 28.0.0
 EOF
+fi
 
-ln -sfn "${CLANG_PREFIX}/bin" "${PREBUILT}/bin"
-ln -sfn "${CLANG_PREFIX}/lib" "${PREBUILT}/lib64"
-ln -sfn "${MANDK_ROOT}/sysroot/usr/include" "${SYSROOT_DST}/usr/include"
+ensure_symlink "${CLANG_PREFIX}/bin" "${PREBUILT}/bin"
+ensure_symlink "${CLANG_PREFIX}/lib" "${PREBUILT}/lib64"
+ensure_symlink "${MANDK_ROOT}/sysroot/usr/include" "${SYSROOT_DST}/usr/include"
 
 # Mirror per-triple sysroot libs and expose API level aliases (21..35) so
-# --target=aarch64-linux-android29 finds our AOSP CRT/stubs cleanly.
+# --target=aarch64-linux-android28 finds our AOSP CRT/stubs cleanly.
 for triple_dir in "${MANDK_ROOT}/sysroot/usr/lib/"*; do
   [ -d "${triple_dir}" ] || continue
   triple="$(basename "${triple_dir}")"
   mkdir -p "${SYSROOT_DST}/usr/lib/${triple}"
-  # Symlink top-level libraries/files in triple dir
+  # Symlink top-level libraries/files in triple dir (preserving mtime if unchanged)
   for item in "${triple_dir}/"*; do
     [ -e "${item}" ] || continue
     base="$(basename "${item}")"
-    ln -sfn "${item}" "${SYSROOT_DST}/usr/lib/${triple}/${base}"
+    ensure_symlink "${item}" "${SYSROOT_DST}/usr/lib/${triple}/${base}"
   done
   # Find highest built numeric API directory inside minimal-android-ndk sysroot
   src_api_dir=""
@@ -61,14 +71,14 @@ for triple_dir in "${MANDK_ROOT}/sysroot/usr/lib/"*; do
   if [ -n "${src_api_dir}" ]; then
     for api in 21 24 26 27 28 29 30 31 33 34 35 "${API_LEVEL}"; do
       if [ ! -e "${SYSROOT_DST}/usr/lib/${triple}/${api}" ]; then
-        ln -sfn "${src_api_dir}" "${SYSROOT_DST}/usr/lib/${triple}/${api}"
+        ensure_symlink "${src_api_dir}" "${SYSROOT_DST}/usr/lib/${triple}/${api}"
       fi
     done
     echo "  Linked ${triple} API aliases -> ${src_api_dir}"
   fi
   # Chromium //base links `-latomic` unconditionally on Android; on AArch64
   # atomics are emitted inline/via compiler-rt, so provide an empty libatomic.a
-  # if minimal-android-ndk does not ship one.
+  # if minimal-android-ndk does not ship one (preserve mtime across chunks).
   if [ ! -e "${SYSROOT_DST}/usr/lib/${triple}/libatomic.a" ] && [ -x "${CLANG_PREFIX}/bin/llvm-ar" ]; then
     "${CLANG_PREFIX}/bin/llvm-ar" rcs "${SYSROOT_DST}/usr/lib/${triple}/libatomic.a"
     echo "  Created stub ${triple}/libatomic.a (AArch64 inline/compiler-rt atomics)"
@@ -237,10 +247,13 @@ else
   echo "  Reusing existing augmented FOSS framework.aidl (mtime preserved)"
 fi
 
-# Ensure build/config/gclient_args.gni declares checkout_android = true.
+# Ensure build/config/gclient_args.gni declares checkout_android = true
+# without touching its mtime across chunk restores (avoids ninja gn regen).
 GCLIENT_ARGS="${SRC_DIR}/build/config/gclient_args.gni"
 mkdir -p "$(dirname "${GCLIENT_ARGS}")"
-if [ -f "${GCLIENT_ARGS}" ]; then
+if [ -f "${GCLIENT_ARGS}" ] && grep -qxE '[[:space:]]*checkout_android[[:space:]]*=[[:space:]]*true[[:space:]]*' "${GCLIENT_ARGS}"; then
+  echo "  Preserving existing checkout_android = true in ${GCLIENT_ARGS} (mtime preserved)"
+elif [ -f "${GCLIENT_ARGS}" ]; then
   python3 - "${GCLIENT_ARGS}" <<'PY'
 import re, sys
 p = sys.argv[1]
@@ -251,7 +264,8 @@ else:
     txt += "\ncheckout_android = true\n"
 open(p, "w", encoding="utf-8").write(txt)
 PY
+  echo "  Set checkout_android = true in ${GCLIENT_ARGS}"
 else
   printf 'checkout_android = true\n' > "${GCLIENT_ARGS}"
+  echo "  Created ${GCLIENT_ARGS} with checkout_android = true"
 fi
-echo "  Set checkout_android = true in ${GCLIENT_ARGS}"

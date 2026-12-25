@@ -47,8 +47,9 @@ echo "=== Progressive Browser Stage 1b Build Chunk ==="
 echo "Compiler:   ${CXX}"
 echo "Output dir: ${OUT_DIR}"
 echo "Target:     ${TARGET}"
-echo "Jobs:       -j${JOBS}"
+echo "Jobs:       -j${JOBS} (nproc=$(nproc))"
 echo "Budget:     ${BUDGET_SECONDS}s"
+free -h || true
 
 set +e
 timeout --signal=INT --kill-after=120 "${BUDGET_SECONDS}" \
