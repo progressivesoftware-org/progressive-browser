@@ -135,10 +135,48 @@ for cand in \
   fi
 done
 if [ -n "${FOSS_ANDROID_JAR}" ]; then
-  ln -sfn "${FOSS_ANDROID_JAR}" "${SDK_PLATFORM_DIR}/android.jar"
+  # Copy distro FOSS AOSP android.jar and augment it with source-compiled
+  # AOSP API 35+ JNI stub classes (e.g. android.window.InputTransferToken)
+  # using system OpenJDK javac/jar so generate_jar_jni succeeds cleanly.
+  # Preserve existing augmented jar (and its mtime) across chunk restores.
+  if [ ! -f "${SDK_PLATFORM_DIR}/android.jar" ] || ! javap -cp "${SDK_PLATFORM_DIR}/android.jar" android.window.InputTransferToken >/dev/null 2>&1; then
+    cp -f "${FOSS_ANDROID_JAR}" "${SDK_PLATFORM_DIR}/android.jar"
+    if command -v javac >/dev/null 2>&1 && command -v jar >/dev/null 2>&1; then
+      STUB_TMP="$(mktemp -d)"
+      mkdir -p "${STUB_TMP}/src/android/window" "${STUB_TMP}/cls"
+      cat > "${STUB_TMP}/src/android/window/InputTransferToken.java" <<'EOF'
+package android.window;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Parcelable;
+public final class InputTransferToken implements Parcelable {
+  public final long mNativeObject = 0L;
+  public InputTransferToken(IBinder token) {}
+  public InputTransferToken() {}
+  public IBinder getToken() { return null; }
+  public int describeContents() { return 0; }
+  public void writeToParcel(Parcel dest, int flags) {}
+  public int hashCode() { return 0; }
+  public boolean equals(Object obj) { return false; }
+  public static final Creator<InputTransferToken> CREATOR = new Creator<InputTransferToken>() {
+    public InputTransferToken createFromParcel(Parcel in) { return null; }
+    public InputTransferToken[] newArray(int size) { return new InputTransferToken[size]; }
+  };
+}
+EOF
+      javac -cp "${SDK_PLATFORM_DIR}/android.jar" -d "${STUB_TMP}/cls" \
+        "${STUB_TMP}/src/android/window/InputTransferToken.java"
+      jar uf "${SDK_PLATFORM_DIR}/android.jar" -C "${STUB_TMP}/cls" android
+      rm -rf "${STUB_TMP}"
+      echo "  Augmented FOSS AOSP android.jar (${FOSS_ANDROID_JAR}) with source-compiled android.window.InputTransferToken"
+    else
+      echo "  Copied FOSS AOSP android.jar -> ${FOSS_ANDROID_JAR}"
+    fi
+  else
+    echo "  Reusing existing augmented FOSS AOSP android.jar (mtime preserved)"
+  fi
   mkdir -p "${SRC_DIR}/third_party/android_system_sdk/cipd"
-  ln -sfn "${FOSS_ANDROID_JAR}" "${SRC_DIR}/third_party/android_system_sdk/cipd/android_system.jar"
-  echo "  Linked FOSS AOSP android.jar -> ${FOSS_ANDROID_JAR}"
+  ln -sfn "${SDK_PLATFORM_DIR}/android.jar" "${SRC_DIR}/third_party/android_system_sdk/cipd/android_system.jar"
 fi
 FOSS_FRAMEWORK_AIDL=""
 for cand in \
