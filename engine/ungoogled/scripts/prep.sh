@@ -533,6 +533,12 @@ if command -v esbuild >/dev/null 2>&1 && [ -d "${SRC_DIR}/third_party/devtools-f
   ESBUILD_BIN="$(command -v esbuild)"
   mkdir -p "${SRC_DIR}/third_party/devtools-frontend/src/third_party/esbuild"
   ln -sf "${ESBUILD_BIN}" "${SRC_DIR}/third_party/devtools-frontend/src/third_party/esbuild/esbuild"
+  ESBUILD_JS_DIR="$(find /usr/lib /usr/share -maxdepth 4 -type d -path '*/nodejs/esbuild' 2>/dev/null | head -n 1 || true)"
+  if [ -n "${ESBUILD_JS_DIR}" ]; then
+    mkdir -p "${SRC_DIR}/third_party/devtools-frontend/src/node_modules"
+    ln -sfn "${ESBUILD_JS_DIR}" "${SRC_DIR}/third_party/devtools-frontend/src/node_modules/esbuild"
+    echo "Linked pure-FOSS system esbuild JS module (${ESBUILD_JS_DIR}) + binary (${ESBUILD_BIN})"
+  fi
 fi
 if command -v rollup >/dev/null 2>&1; then
   ROLLUP_BIN="$(command -v rollup)"
