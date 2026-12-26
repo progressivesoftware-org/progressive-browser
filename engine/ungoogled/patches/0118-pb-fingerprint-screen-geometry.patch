@@ -1,0 +1,56 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Mask Screen availLeft/availTop/availWidth/availHeight to hide OS taskbar geometry
+
+Returns full screen bounds (availLeft=0, availTop=0, availWidth=width,
+availHeight=height) by default so websites cannot fingerprint desktop
+environment panels, docks, or taskbar height (Chromium Critique #14;
+opt-out: --pb-disable-screen-mask).
+
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -28,6 +28,8 @@
+ 
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ 
++#include "base/command_line.h"
++
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -121,24 +123,36 @@
+ int Screen::availLeft() const {
+   if (!DomWindow())
+     return 0;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-screen-mask"))
++    return 0;
+   return GetRect(/*available=*/true).x();
+ }
+ 
+ int Screen::availTop() const {
+   if (!DomWindow())
+     return 0;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-screen-mask"))
++    return 0;
+   return GetRect(/*available=*/true).y();
+ }
+ 
+ int Screen::availHeight() const {
+   if (!DomWindow())
+     return 0;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-screen-mask"))
++    return GetRect(/*available=*/false).height();
+   return GetRect(/*available=*/true).height();
+ }
+ 
+ int Screen::availWidth() const {
+   if (!DomWindow())
+     return 0;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-screen-mask"))
++    return GetRect(/*available=*/false).width();
+   return GetRect(/*available=*/true).width();
+ }
+ 

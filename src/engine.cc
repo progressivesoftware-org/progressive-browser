@@ -128,6 +128,9 @@ struct engine_policy {
   std::string container_proxy_work;
   std::string container_proxy_banking;
   std::string container_proxy_shopping;
+  bool ephemeral_engine_cache = false;
+  bool sqlite_secure_delete = true;
+  bool block_service_workers = true;
   std::string profile_key_file;
 };
 
@@ -281,6 +284,9 @@ public:
              pol.container_proxy_banking);
     copy_str(raw.container_proxy_shopping, sizeof(raw.container_proxy_shopping),
              pol.container_proxy_shopping);
+    raw.ephemeral_engine_cache = pol.ephemeral_engine_cache ? 1 : 0;
+    raw.sqlite_secure_delete = pol.sqlite_secure_delete ? 1 : 0;
+    raw.block_service_workers = pol.block_service_workers ? 1 : 0;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);

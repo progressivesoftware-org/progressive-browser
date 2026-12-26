@@ -292,6 +292,7 @@ struct browser_prefs {
   bool fp_audio_noise = true;
   bool fp_cap_hardware = true;
   bool fp_spoof_timezone_utc = false;
+  bool fp_letterboxing = false;
 
   // Image Type & Extension Blocking (live 3-layer Chromium filter)
   bool image_block_all = false;
@@ -316,6 +317,10 @@ struct browser_prefs {
   std::string container_proxy_work;
   std::string container_proxy_banking;
   std::string container_proxy_shopping;
+
+  // Block 4 Local Privacy, Forensics & Service Workers (#16 - #18)
+  bool sqlite_secure_delete = true;
+  bool block_service_workers = true;
 };
 
 struct browser_state {

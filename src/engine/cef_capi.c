@@ -133,6 +133,9 @@ static pb_engine_policy g_policy = {
     .container_proxy_work = "",
     .container_proxy_banking = "",
     .container_proxy_shopping = "",
+    .ephemeral_engine_cache = 0,
+    .sqlite_secure_delete = 1,
+    .block_service_workers = 1,
     .profile_key_file = "",
 };
 
@@ -335,6 +338,13 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-disable-audio-noise");
   if (!pol.fp_resist_fingerprinting || !pol.fp_cap_hardware)
     append_switch(command_line, "pb-disable-hw-cap");
+  // Block 3 Chromium Critique deep anti-fingerprinting switches (#10 - #15).
+  if (!pol.fp_resist_fingerprinting) {
+    append_switch(command_line, "pb-disable-ua-ch-mask");
+    append_switch(command_line, "pb-disable-client-rects-noise");
+    append_switch(command_line, "pb-disable-screen-mask");
+    append_switch(command_line, "pb-disable-timer-clamp");
+  }
   // Block 1 Chromium Critique hardening switches (#2, #3, #4).
   if (!pol.block_speculation_prefetch)
     append_switch(command_line, "pb-allow-speculation-rules");
@@ -343,6 +353,16 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-allow-hsts-persist");
     append_switch(command_line, "pb-allow-altsvc");
   }
+  // Block 4 Local Privacy, Forensics & Service Workers switches (#16 - #18).
+  if (pol.ephemeral_engine_cache) {
+    append_switch(command_line, "disable-gpu-shader-disk-cache");
+    append_switch_value(command_line, "disk-cache-size", "1");
+    append_switch_value(command_line, "media-cache-size", "1");
+  }
+  if (!pol.sqlite_secure_delete)
+    append_switch(command_line, "pb-disable-sqlite-secure-delete");
+  if (!pol.block_service_workers)
+    append_switch(command_line, "pb-allow-service-workers");
   const int any_proxy =
       pb_net_has_active_proxy(&pol, NULL) ||
       pol.container_proxy_personal[0] != '\0' ||

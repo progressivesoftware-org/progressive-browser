@@ -160,6 +160,10 @@ typedef struct pb_engine_policy {
   char container_proxy_work[512];
   char container_proxy_banking[512];
   char container_proxy_shopping[512];
+  // Block 4 Local Privacy, Forensics & Service Workers (#16 - #18)
+  int ephemeral_engine_cache;     // #16: zero disk HTTP/GPU/storage caches
+  int sqlite_secure_delete;       // #17: enforce PRAGMA secure_delete=ON + WAL truncate
+  int block_service_workers;      // #18: default-deny ServiceWorker registration
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

@@ -168,12 +168,20 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       }
     }
 
-    // 3. Privacy headers: DNT, Sec-GPC, Referer trimming, & strip Privacy Sandbox (#6).
+    // 3. Privacy headers: DNT, Sec-GPC, Referer trimming, & strip Privacy Sandbox (#6) / high-entropy UA-CH (#10).
     static constexpr const char *kStripReqHeaders[] = {
         "Sec-Browsing-Topics",
         "Attribution-Reporting-Eligible",
         "Sec-Private-State-Token",
         "Sec-Shared-Storage-Data-Origin",
+        "Sec-CH-UA-Full-Version-List",
+        "Sec-CH-UA-Full-Version",
+        "Sec-CH-UA-Platform-Version",
+        "Sec-CH-UA-Arch",
+        "Sec-CH-UA-Model",
+        "Sec-CH-UA-Bitness",
+        "Sec-CH-UA-WoW64",
+        "Sec-CH-UA-Form-Factors",
     };
     for (const char *hdr : kStripReqHeaders) {
       if (pb_net_should_strip_request_header(hdr, &pol_)) {
@@ -246,6 +254,8 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         "Attribution-Reporting-Register-OS-Source",
         "Attribution-Reporting-Register-OS-Trigger",
         "Shared-Storage-Write",
+        "Accept-CH",
+        "Critical-CH",
     };
     for (const char *hdr : kStripHeaders) {
       if (pb_net_should_strip_response_header(hdr, &pol_)) {

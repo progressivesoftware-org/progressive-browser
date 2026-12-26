@@ -11,6 +11,7 @@ static pb_engine_policy make_default_policy(void) {
   pb_engine_policy pol;
   memset(&pol, 0, sizeof(pol));
   pol.tracking_protection = 1;
+  pol.fp_resist_fingerprinting = 1;
   pol.block_local_network_access = 1;
   pol.block_speculation_prefetch = 1;
   pol.harden_tls_hsts_altsvc = 1;
@@ -91,6 +92,17 @@ static void test_critique_2_and_3_speculation_nel_altsvc(void) {
   assert(pb_net_should_strip_request_header("Attribution-Reporting-Eligible", &pol) == 1);
   assert(pb_net_should_strip_request_header("Sec-Private-State-Token", &pol) == 1);
   assert(pb_net_should_strip_request_header("Accept", &pol) == 0);
+
+  // #10: High-entropy UA Client Hints stripping under RFP
+  assert(pb_net_should_strip_response_header("Accept-CH", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Critical-CH", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Sec-CH-UA-Full-Version-List", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Sec-CH-UA-Platform-Version", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Sec-CH-UA-Model", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Sec-CH-UA-Arch", &pol) == 1);
+  pol.fp_resist_fingerprinting = 0;
+  assert(pb_net_should_strip_response_header("Accept-CH", &pol) == 0);
+  assert(pb_net_should_strip_request_header("Sec-CH-UA-Model", &pol) == 0);
 }
 
 static void test_critique_4_container_proxy(void) {

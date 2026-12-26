@@ -483,6 +483,13 @@ static inline int pb_net_should_strip_response_header(
         pb_ng_strcaseeq(header_name, "Shared-Storage-Write"))
       return 1;
   }
+  // #10: Strip Accept-CH / Critical-CH so servers cannot opt into high-entropy
+  // User-Agent Client Hints when anti-fingerprinting is enabled.
+  if (pol->fp_resist_fingerprinting) {
+    if (pb_ng_strcaseeq(header_name, "Accept-CH") ||
+        pb_ng_strcaseeq(header_name, "Critical-CH"))
+      return 1;
+  }
   return 0;
 }
 
@@ -496,6 +503,18 @@ static inline int pb_net_should_strip_request_header(
         pb_ng_strcaseeq(header_name, "Attribution-Reporting-Eligible") ||
         pb_ng_strcaseeq(header_name, "Sec-Private-State-Token") ||
         pb_ng_strcaseeq(header_name, "Sec-Shared-Storage-Data-Origin"))
+      return 1;
+  }
+  // #10: Strip high-entropy UA Client Hints request headers under RFP.
+  if (pol->fp_resist_fingerprinting) {
+    if (pb_ng_strcaseeq(header_name, "Sec-CH-UA-Full-Version-List") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-Full-Version") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-Platform-Version") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-Arch") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-Model") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-Bitness") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-WoW64") ||
+        pb_ng_strcaseeq(header_name, "Sec-CH-UA-Form-Factors"))
       return 1;
   }
   return 0;

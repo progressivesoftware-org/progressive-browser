@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 76> fConfigRows{};
+  std::array<config_pref_row, 80> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 76> defs{{
+      const std::array<row_def, 80> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5403,6 +5403,7 @@ struct about_scroll_body : scene::Node {
           {"privacy.resistFingerprinting.audio_noise", btxt(state.prefs.fp_audio_noise), "Toggle", toggle_pref_fp_audio{}},
           {"privacy.resistFingerprinting.cap_hardware", btxt(state.prefs.fp_cap_hardware), "Toggle", toggle_pref_fp_hardware{}},
           {"privacy.resistFingerprinting.spoof_timezone_utc", btxt(state.prefs.fp_spoof_timezone_utc), "Toggle", toggle_pref_fp_timezone{}},
+          {"privacy.resistFingerprinting.letterboxing", btxt(state.prefs.fp_letterboxing), "Toggle", toggle_pref_fp_letterboxing{}},
           {"permissions.image.block_all", btxt(state.prefs.image_block_all), "Toggle", toggle_pref_image_opt{0}},
           {"permissions.image.block_webp", btxt(state.prefs.image_block_webp), "Toggle", toggle_pref_image_opt{1}},
           {"permissions.image.block_avif", btxt(state.prefs.image_block_avif), "Toggle", toggle_pref_image_opt{2}},
@@ -5423,6 +5424,9 @@ struct about_scroll_body : scene::Node {
           {"privacy.userContext.work.proxy", state.prefs.container_proxy_work.empty() ? "(inherit)" : state.prefs.container_proxy_work, "Cycle", set_container_proxy{"work", state.prefs.container_proxy_work.empty() ? "socks5://127.0.0.1:1080" : (state.prefs.container_proxy_work == "socks5://127.0.0.1:1080" ? "direct" : "")}},
           {"privacy.userContext.banking.proxy", state.prefs.container_proxy_banking.empty() ? "(inherit)" : state.prefs.container_proxy_banking, "Cycle", set_container_proxy{"banking", state.prefs.container_proxy_banking.empty() ? "direct" : ""}},
           {"privacy.userContext.shopping.proxy", state.prefs.container_proxy_shopping.empty() ? "(inherit)" : state.prefs.container_proxy_shopping, "Cycle", set_container_proxy{"shopping", state.prefs.container_proxy_shopping.empty() ? "socks5://127.0.0.1:9050" : (state.prefs.container_proxy_shopping == "socks5://127.0.0.1:9050" ? "direct" : "")}},
+          {"privacy.ephemeral_engine_cache", btxt(state.prefs.ephemeral_engine_cache), "Toggle", toggle_pref_ephemeral_cache{}},
+          {"privacy.sqlite.secure_delete", btxt(state.prefs.sqlite_secure_delete), "Toggle", toggle_pref_net_guard{6}},
+          {"dom.serviceWorkers.enabled", btxt(!state.prefs.block_service_workers), "Toggle", toggle_pref_net_guard{7}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();
@@ -10189,10 +10193,24 @@ struct browser_window : scene::Node {
     if (internal_view) {
       fViewport.apply({.visible = false});
     } else {
+      // Tor/Mullvad-style viewport letterboxing (#14): quantize web viewport
+      // dimensions to 200x100 px increments surrounded by neutral chrome bg.
+      float web_x = vp_x;
+      float web_y = content_y;
+      float web_w = vp_w;
+      float web_h = content_h;
+      if (state.prefs.fp_resist_fingerprinting && state.prefs.fp_letterboxing &&
+          vp_w >= 400.0f && content_h >= 200.0f) {
+        const float lw = std::floor(vp_w / 200.0f) * 200.0f;
+        const float lh = std::floor(content_h / 100.0f) * 100.0f;
+        web_x = vp_x + std::floor((vp_w - lw) * 0.5f);
+        web_y = content_y + std::floor((content_h - lh) * 0.5f);
+        web_w = lw;
+        web_h = lh;
+      }
       got_new_frame =
           fViewport.sync_frame(eng, state.active_tab, state.active_cursor_type,
-                               can_consume_esc, vp_x, content_y, vp_w,
-                               content_h);
+                               can_consume_esc, web_x, web_y, web_w, web_h);
     }
     fAboutPage.configure(sink, state, p, m, active_url, vp_x, content_y, vp_w,
                          content_h, &fExtIcons);

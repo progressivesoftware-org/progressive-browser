@@ -1,0 +1,69 @@
+# Progressive Browser Critique #18: Disable BackgroundFetch,
+# PeriodicBackgroundSync, PushMessaging, and default Service Worker
+# registration (--pb-allow-service-workers opt-in).
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -912,7 +912,7 @@
+     {
+       name: "BackgroundFetch",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     // A developer opt-out for background page freezing.
+@@ -5060,7 +5060,7 @@
+     {
+       name: "PeriodicBackgroundSync",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -5338,13 +5338,13 @@
+     {
+       name: "PushMessageDataBytes",
+       depends_on: ["PushMessaging"],
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+       name: "PushMessaging",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
+@@ -33,6 +33,7 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/service_worker/service_worker_error_type.mojom-blink.h"
+@@ -361,6 +362,19 @@
+           script_state);
+   auto promise = resolver->Promise();
+ 
++  // Progressive Browser (Critique #18): reject Service Worker registration by
++  // default to prevent persistent background execution and reduce SW CVE
++  // exposure unless --pb-allow-service-workers is explicitly enabled.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-service-workers")) {
++    resolver->Reject(ServiceWorkerErrorForUpdate::AsJSException(
++        script_state, mojom::blink::ServiceWorkerErrorType::kSecurity,
++        "Failed to register a ServiceWorker: Service Workers are disabled by "
++        "Progressive Browser privacy policy (dom.serviceWorkers.enabled)."));
++    return promise;
++  }
++
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+   MaybeRecordThirdPartyServiceWorkerUsage(execution_context);
+ 

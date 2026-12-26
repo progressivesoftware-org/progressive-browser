@@ -1,0 +1,51 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Mask high-entropy User-Agent Client Hints in navigator.userAgentData
+
+Returns frozen low-entropy values from navigator.userAgentData.getHighEntropyValues()
+(empty architecture/model/platformVersion/uaFullVersion, fixed bitness "64",
+wow64=false) by default (Chromium Critique #10; opt-out: --pb-disable-ua-ch-mask).
+
+--- a/third_party/blink/renderer/core/frame/navigator_ua_data.cc
++++ b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -147,8 +148,31 @@
+   values->setPlatform(platform_);
+ 
+   // If the "ch-ua-high-entropy-values" permission policy is enabled for a
+-  // document, add high-entropy client hints to values (if requested)
+-  if (AllowedToCollectHighEntropyValues(execution_context)) {
++  // document, add high-entropy client hints to values (if requested).
++  const bool pb_mask_ua_ch =
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-ua-ch-mask");
++  if (pb_mask_ua_ch && AllowedToCollectHighEntropyValues(execution_context)) {
++    for (const String& hint : hints) {
++      if (hint == "platformVersion") {
++        values->setPlatformVersion(String(""));
++      } else if (hint == "architecture") {
++        values->setArchitecture(String(""));
++      } else if (hint == "model") {
++        values->setModel(String(""));
++      } else if (hint == "uaFullVersion") {
++        values->setUaFullVersion(String(""));
++      } else if (hint == "bitness") {
++        values->setBitness(String("64"));
++      } else if (hint == "fullVersionList") {
++        values->setFullVersionList(brand_set_);
++      } else if (hint == "wow64") {
++        values->setWow64(false);
++      } else if (hint == "formFactors") {
++        values->setFormFactors(Vector<String>());
++      }
++    }
++  } else if (AllowedToCollectHighEntropyValues(execution_context)) {
+     for (const String& hint : hints) {
+       if (hint == "platformVersion") {
+         values->setPlatformVersion(platform_version_);

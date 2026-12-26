@@ -23,3 +23,11 @@
 0111-pb-disable-fugu-hardware-apis.patch
 0112-pb-disable-attestation-dbsc.patch
 0113-pb-disable-builtin-ai-apis.patch
+0114-pb-fingerprint-ua-client-hints.patch
+0115-pb-fingerprint-fonts-measuretext.patch
+0116-pb-fingerprint-client-rects.patch
+0117-pb-fingerprint-webgl-webaudio-deep.patch
+0118-pb-fingerprint-screen-geometry.patch
+0119-pb-fingerprint-timers-and-quiet-apis.patch
+0120-pb-sqlite-secure-delete-and-forensics.patch
+0121-pb-disable-service-workers-bg-sync.patch

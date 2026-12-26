@@ -1,0 +1,106 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Add deterministic per-session subpixel jitter to DOM ClientRects
+
+Mitigates Element/Range getClientRects() and getBoundingClientRect() subpixel
+fingerprinting in JS bindings without perturbing internal Blink layout
+(Chromium Critique #12; opt-out: --pb-disable-client-rects-noise).
+
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -33,7 +33,9 @@
+ #include <ranges>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
++#include "base/rand_util.h"
+ #include "cc/input/snap_selection_strategy.h"
+ #include "components/viz/common/surfaces/tracked_element_rects.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -3479,9 +3481,25 @@
+   }
+   LayoutObject* element_layout_object = GetLayoutObject();
+   DCHECK(element_layout_object);
++  const bool pb_rect_noise =
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-client-rects-noise");
++  static const uint64_t kPbRectSeed = base::RandUint64();
++  const float pb_dx =
++      (static_cast<float>(static_cast<int32_t>(kPbRectSeed & 0xFFu) - 128) /
++       128.0f) *
++      1e-4f;
++  const float pb_dy =
++      (static_cast<float>(static_cast<int32_t>((kPbRectSeed >> 8) & 0xFFu) -
++                          128) /
++       128.0f) *
++      1e-4f;
+   for (auto& rect : rects) {
+     GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                      *element_layout_object);
++    if (pb_rect_noise && !rect.IsEmpty()) {
++      rect.Offset(pb_dx, pb_dy);
++    }
+   }
+   return MakeGarbageCollected<DOMRectList>(rects);
+ }
+@@ -3579,7 +3597,24 @@
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return GetBoundingClientRect();
++  GetDocument().UpdateStyleAndLayoutForNode(this,
++                                            DocumentUpdateReason::kJavaScript);
++  gfx::RectF rect = GetBoundingClientRectNoLifecycleUpdate();
++  if (!rect.IsEmpty() && !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                             "pb-disable-client-rects-noise")) {
++    static const uint64_t kPbBboxSeed = base::RandUint64();
++    const float dx =
++        (static_cast<float>(static_cast<int32_t>(kPbBboxSeed & 0xFFu) - 128) /
++         128.0f) *
++        1e-4f;
++    const float dy =
++        (static_cast<float>(static_cast<int32_t>((kPbBboxSeed >> 8) & 0xFFu) -
++                            128) /
++         128.0f) *
++        1e-4f;
++    rect.Offset(dx, dy);
++  }
++  return DOMRect::FromRectF(rect);
+ }
+ 
+ ContainerQueryList* Element::matchContainer(const String& query) {
+--- a/third_party/blink/renderer/core/dom/range.cc
++++ b/third_party/blink/renderer/core/dom/range.cc
+@@ -26,6 +26,8 @@
+ #include "third_party/blink/renderer/core/dom/range.h"
+ 
+ #include "base/check.h"
++#include "base/command_line.h"
++#include "base/rand_util.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/character_data.h"
+@@ -1675,7 +1677,22 @@
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return DOMRect::FromRectF(BoundingRect());
++  gfx::RectF rect = BoundingRect();
++  if (!rect.IsEmpty() && !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                             "pb-disable-client-rects-noise")) {
++    static const uint64_t kPbRangeSeed = base::RandUint64();
++    const float dx =
++        (static_cast<float>(static_cast<int32_t>(kPbRangeSeed & 0xFFu) - 128) /
++         128.0f) *
++        1e-4f;
++    const float dy =
++        (static_cast<float>(static_cast<int32_t>((kPbRangeSeed >> 8) & 0xFFu) -
++                            128) /
++         128.0f) *
++        1e-4f;
++    rect.Offset(dx, dy);
++  }
++  return DOMRect::FromRectF(rect);
+ }
+ 
+ // TODO(editing-dev): We should make

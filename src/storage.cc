@@ -316,6 +316,53 @@ inline void append_tab_json(std::string &out, const tab &t,
   return "/tmp/progressive-browser-profile";
 }
 
+// Block 4 (#16/#17): Best-effort forensic zero-overwrite before unlinking
+// deleted profile files (history.json, session.json, SQLite -wal/-shm,
+// LevelDB .log/.ldb/.sst, GPUCache, HTTP Cache).
+inline void secure_wipe_file(const fs::path &target) {
+  std::error_code ec;
+  if (!fs::is_regular_file(target, ec) || ec)
+    return;
+  const auto sz = fs::file_size(target, ec);
+  if (!ec && sz > 0) {
+    std::fstream f(target, std::ios::in | std::ios::out | std::ios::binary);
+    if (f) {
+      std::array<char, 65536> zeros{};
+      std::uintmax_t left = sz;
+      while (left > 0 && f) {
+        const auto chunk = static_cast<std::streamsize>(
+            std::min<std::uintmax_t>(left, zeros.size()));
+        f.write(zeros.data(), chunk);
+        left -= static_cast<std::uintmax_t>(chunk);
+      }
+      f.flush();
+    }
+  }
+  fs::remove(target, ec);
+}
+
+inline void secure_wipe_tree(const fs::path &dir) {
+  std::error_code ec;
+  if (!fs::exists(dir, ec) || ec)
+    return;
+  if (fs::is_regular_file(dir, ec)) {
+    secure_wipe_file(dir);
+    return;
+  }
+  std::vector<fs::path> files;
+  for (fs::recursive_directory_iterator it(
+           dir, fs::directory_options::skip_permission_denied, ec),
+       end;
+       it != end && !ec; it.increment(ec)) {
+    std::error_code fe;
+    if (it->is_regular_file(fe) && !fe)
+      files.push_back(it->path());
+  }
+  for (const auto &p : files)
+    secure_wipe_file(p);
+  fs::remove_all(dir, ec);
+}
+
 inline bool load_profile(const std::string &dir_str, browser_state &state) {
   if (dir_str.empty())
     return false;
@@ -537,6 +584,8 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.fp_cap_hardware = *v->as_bool();
     if (const auto *v = root->get("fp_spoof_timezone_utc"); v && v->as_bool())
       state.prefs.fp_spoof_timezone_utc = *v->as_bool();
+    if (const auto *v = root->get("fp_letterboxing"); v && v->as_bool())
+      state.prefs.fp_letterboxing = *v->as_bool();
     if (const auto *v = root->get("image_block_all"); v && v->as_bool())
       state.prefs.image_block_all = *v->as_bool();
     if (const auto *v = root->get("image_block_webp"); v && v->as_bool())
@@ -586,6 +635,10 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     if (const auto *v = root->get("container_proxy_shopping");
         v && v->as_string())
       state.prefs.container_proxy_shopping = *v->as_string();
+    if (const auto *v = root->get("sqlite_secure_delete"); v && v->as_bool())
+      state.prefs.sqlite_secure_delete = *v->as_bool();
+    if (const auto *v = root->get("block_service_workers"); v && v->as_bool())
+      state.prefs.block_service_workers = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -827,6 +880,7 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"fp_audio_noise\": " + bstr(state.prefs.fp_audio_noise) + ",\n";
   prefs_json += "  \"fp_cap_hardware\": " + bstr(state.prefs.fp_cap_hardware) + ",\n";
   prefs_json += "  \"fp_spoof_timezone_utc\": " + bstr(state.prefs.fp_spoof_timezone_utc) + ",\n";
+  prefs_json += "  \"fp_letterboxing\": " + bstr(state.prefs.fp_letterboxing) + ",\n";
   prefs_json += "  \"image_block_all\": " + bstr(state.prefs.image_block_all) + ",\n";
   prefs_json += "  \"image_block_webp\": " + bstr(state.prefs.image_block_webp) + ",\n";
   prefs_json += "  \"image_block_avif\": " + bstr(state.prefs.image_block_avif) + ",\n";
@@ -846,7 +900,9 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"container_proxy_personal\": " + detail::escape_json(state.prefs.container_proxy_personal) + ",\n";
   prefs_json += "  \"container_proxy_work\": " + detail::escape_json(state.prefs.container_proxy_work) + ",\n";
   prefs_json += "  \"container_proxy_banking\": " + detail::escape_json(state.prefs.container_proxy_banking) + ",\n";
-  prefs_json += "  \"container_proxy_shopping\": " + detail::escape_json(state.prefs.container_proxy_shopping) + "\n";
+  prefs_json += "  \"container_proxy_shopping\": " + detail::escape_json(state.prefs.container_proxy_shopping) + ",\n";
+  prefs_json += "  \"sqlite_secure_delete\": " + bstr(state.prefs.sqlite_secure_delete) + ",\n";
+  prefs_json += "  \"block_service_workers\": " + bstr(state.prefs.block_service_workers) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

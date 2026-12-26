@@ -1,0 +1,38 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Add deterministic per-session noise to Canvas TextMetrics (measureText)
+
+Mitigates system font enumeration via CanvasRenderingContext2D.measureText() by
+applying deterministic per-session subpixel jitter (+/-5e-4 px) to horizontal
+metrics when non-zero (Chromium Critique #11; opt-out: --pb-disable-canvas-noise).
+
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+@@ -4,7 +4,9 @@
+ 
+ #include "third_party/blink/renderer/core/html/canvas/text_metrics.h"
+ 
++#include "base/command_line.h"
+ #include "base/numerics/checked_math.h"
++#include "base/rand_util.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_canvas_text_align.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_canvas_text_baseline.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_text_cluster_options.h"
+@@ -127,6 +129,18 @@
+   ctx_text_baseline_ = baseline;
+   actual_bounding_box_left_ = -glyph_bounds.x() + text_align_dx_;
+   actual_bounding_box_right_ = glyph_bounds.right() - text_align_dx_;
++  if (width_ > 0.0 && !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                          "pb-disable-canvas-noise")) {
++    static const uint64_t kPbTextSeed = base::RandUint64();
++    uint64_t mix = kPbTextSeed ^ static_cast<uint64_t>(text.length()) * 0x9e3779b97f4a7c15ULL;
++    mix ^= (mix >> 30);
++    mix *= 0xbf58476d1ce4e5b9ULL;
++    const double jitter =
++        (static_cast<double>(static_cast<int32_t>(mix & 0xFFu) - 128) / 128.0) *
++        5e-4;
++    width_ += jitter;
++    actual_bounding_box_right_ += jitter;
++  }
+ 
+   // y direction
+   const FontMetrics& font_metrics = font_data->GetFontMetrics();

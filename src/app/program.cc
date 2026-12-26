@@ -155,6 +155,14 @@ struct program {
         (!state.ephemeral_mode && !state.prefs.ephemeral_engine_cache)
             ? state.profile_dir
             : std::string{};
+    // Block 4 (#16/#17): when ephemeral engine mode is enabled on a persistent
+    // profile, securely zero-wipe any leftover plaintext Chromium engine cache
+    // / SQLite / LevelDB / GPUCache directory on disk before launch.
+    if (!state.ephemeral_mode && state.prefs.ephemeral_engine_cache &&
+        !state.profile_dir.empty()) {
+      storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
+                                "engine");
+    }
     // Pre-apply policy before engine.start() so pb_engine_init() and subprocess
     // command-line switches see isolate_nss_certdb, TZ=UTC, and fp_* flags.
     sync_engine_policy();
@@ -358,6 +366,10 @@ struct program {
         .container_proxy_work = state.prefs.container_proxy_work,
         .container_proxy_banking = state.prefs.container_proxy_banking,
         .container_proxy_shopping = state.prefs.container_proxy_shopping,
+        .ephemeral_engine_cache =
+            state.ephemeral_mode || state.prefs.ephemeral_engine_cache,
+        .sqlite_secure_delete = state.prefs.sqlite_secure_delete,
+        .block_service_workers = state.prefs.block_service_workers,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -366,12 +378,22 @@ struct program {
   void closing() {
     storage::vault::secure_zero_str(state.vault_profile_key_hex);
     state.vault_unlocked = false;
-    if (state.prefs.clear_history_on_close)
+    if (state.prefs.clear_history_on_close) {
       state.history_log.clear();
+      if (!state.ephemeral_mode && !state.profile_dir.empty()) {
+        storage::secure_wipe_file(std::filesystem::path(state.profile_dir) /
+                                  "history.json");
+      }
+    }
     if (state.prefs.clear_cookies_on_close)
       engine.clear_cookies("all");
     flush_profile();
     engine.shutdown();
+    if (!state.ephemeral_mode && state.prefs.ephemeral_engine_cache &&
+        !state.profile_dir.empty()) {
+      storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
+                                "engine");
+    }
   }
 
   void record_history(const std::string &title, const std::string &url) {
@@ -1430,6 +1452,11 @@ struct program {
               }
               if (state.clear_data_history) {
                 state.history_log.clear();
+                if (!state.ephemeral_mode && !state.profile_dir.empty()) {
+                  storage::secure_wipe_file(
+                      std::filesystem::path(state.profile_dir) /
+                      "history.json");
+                }
                 if (!cleared.empty()) cleared += ", ";
                 cleared += "history";
               }
@@ -1883,6 +1910,11 @@ struct program {
             [&](const toggle_pref_ephemeral_cache &) {
               state.prefs.ephemeral_engine_cache =
                   !state.prefs.ephemeral_engine_cache;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  state.prefs.ephemeral_engine_cache
+                      ? "Ephemeral RAM-only engine cache enabled (engine dir wiped on exit/restart)."
+                      : "Persistent engine cache enabled (takes effect on restart).";
               mark_dirty();
             },
             [&](const toggle_pref_block_pings &) {
@@ -2084,6 +2116,14 @@ struct program {
                       : "Host timezone restored — restart to apply.";
               mark_dirty();
             },
+            [&](const toggle_pref_fp_letterboxing &) {
+              state.prefs.fp_letterboxing = !state.prefs.fp_letterboxing;
+              state.privacy_feedback =
+                  state.prefs.fp_letterboxing
+                      ? "Viewport letterboxing (200x100 quantization) enabled."
+                      : "Viewport letterboxing disabled.";
+              mark_dirty();
+            },
             [&](const toggle_pref_net_guard &r) {
               switch (r.which) {
               case 0:
@@ -2132,6 +2172,22 @@ struct program {
                     state.prefs.block_bounce_tracking
                         ? "Bounce-tracking cookie clearing enabled."
                         : "Bounce-tracking protection disabled.";
+                break;
+              case 6:
+                state.prefs.sqlite_secure_delete =
+                    !state.prefs.sqlite_secure_delete;
+                state.privacy_feedback =
+                    state.prefs.sqlite_secure_delete
+                        ? "SQLite PRAGMA secure_delete=ON + WAL truncate enabled."
+                        : "SQLite secure_delete relaxed (restart for engine SQL flag).";
+                break;
+              case 7:
+                state.prefs.block_service_workers =
+                    !state.prefs.block_service_workers;
+                state.privacy_feedback =
+                    state.prefs.block_service_workers
+                        ? "Service Workers & background persistence blocked (restart for Blink flag)."
+                        : "Service Workers allowed (restart for Blink flag).";
                 break;
               default:
                 break;
@@ -2195,7 +2251,11 @@ struct program {
             [&](const save_profile_now &) { flush_profile(); },
             [&](const clear_history &) {
               state.history_log.clear();
-              state.privacy_feedback = "Browsing history cleared";
+              if (!state.ephemeral_mode && !state.profile_dir.empty()) {
+                storage::secure_wipe_file(
+                    std::filesystem::path(state.profile_dir) / "history.json");
+              }
+              state.privacy_feedback = "Browsing history securely wiped";
               flush_profile();
             },
             [&](const clear_cookies &r) {
@@ -2207,8 +2267,12 @@ struct program {
             },
             [&](const clear_all_site_data &) {
               state.history_log.clear();
+              if (!state.ephemeral_mode && !state.profile_dir.empty()) {
+                storage::secure_wipe_file(
+                    std::filesystem::path(state.profile_dir) / "history.json");
+              }
               engine.clear_cookies("all");
-              state.privacy_feedback = "History & cookies cleared";
+              state.privacy_feedback = "History securely wiped & cookies cleared";
               flush_profile();
             },
             [&](const window_minimize &) { pb_window_minimize(); },

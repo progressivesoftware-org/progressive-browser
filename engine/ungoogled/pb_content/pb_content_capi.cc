@@ -76,6 +76,11 @@ pb_engine_policy g_policy = {
     .javascript_enabled = 1,
     .webrtc_disable_non_proxied_udp = 1,
     .block_popups = 1,
+    .fp_resist_fingerprinting = 1,
+    .fp_canvas_noise = 1,
+    .fp_webgl_mask = 1,
+    .fp_audio_noise = 1,
+    .fp_cap_hardware = 1,
     .image_filter_strip_accept = 1,
     .block_local_network_access = 1,
     .block_speculation_prefetch = 1,
@@ -83,6 +88,9 @@ pb_engine_policy g_policy = {
     .proxy_fail_closed = 1,
     .strip_tracking_params = 1,
     .block_bounce_tracking = 1,
+    .ephemeral_engine_cache = 0,
+    .sqlite_secure_delete = 1,
+    .block_service_workers = 1,
 };
 
 std::string g_pending_partition_container;

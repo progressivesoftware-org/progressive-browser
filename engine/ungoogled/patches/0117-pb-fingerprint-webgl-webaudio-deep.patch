@@ -1,0 +1,126 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Harden WebGL capability limits, WebGL readPixels, and WebAudio AnalyserNode
+
+Extends 0107 with:
+  1. Normalized WebGL capability parameters (MAX_TEXTURE_SIZE, MAX_VARYING_VECTORS,
+     MAX_VERTEX_ATTRIBS, MAX_VERTEX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_UNIFORM_VECTORS)
+     and deterministic per-session +/-1 LSB readback noise in ReadPixelsHelper()
+     (opt-out: --pb-disable-webgl-mask).
+  2. Deterministic per-session +/-1e-6 noise in WebAudio RealtimeAnalyser
+     GetFloatFrequencyData() and GetFloatTimeDomainData()
+     (opt-out: --pb-disable-audio-noise).
+Addresses Chromium Critique #13.
+
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -35,6 +35,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/rand_util.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/notimplemented.h"
+@@ -4175,14 +4176,24 @@
+     case GL_MAX_TEXTURE_IMAGE_UNITS:
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_TEXTURE_SIZE:
++      if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-webgl-mask"))
++        return WebGLAny(script_state, 16384);
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_VARYING_VECTORS:
++      if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-webgl-mask"))
++        return WebGLAny(script_state, 30);
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_VERTEX_ATTRIBS:
++      if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-webgl-mask"))
++        return WebGLAny(script_state, 16);
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
++      if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-webgl-mask"))
++        return WebGLAny(script_state, 16);
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_VERTEX_UNIFORM_VECTORS:
++      if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-webgl-mask"))
++        return WebGLAny(script_state, 4096);
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_VIEWPORT_DIMS:
+       return GetWebGLIntArrayParameter(script_state, pname);
+@@ -5452,6 +5463,23 @@
+       return;
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
++    if (data && type == GL_UNSIGNED_BYTE && width > 0 && height > 0 &&
++        !base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "pb-disable-webgl-mask")) {
++      static const uint64_t kPbWebGlSeed = base::RandUint64();
++      const size_t nbytes = std::min<size_t>(
++          buffer_size.ValueOrDie(),
++          pixels->byteLength() - offset_in_bytes.ValueOrDie());
++      base::span<uint8_t> dst = UNSAFE_TODO(base::span<uint8_t>(data, nbytes));
++      const size_t step = (nbytes > 4096u) ? 16u : 4u;
++      for (size_t i = 0; i < nbytes; i += step) {
++        uint8_t v = dst[i];
++        if (v > 1u && v < 254u) {
++          uint64_t mix = kPbWebGlSeed ^ (static_cast<uint64_t>(i) * 0x9e3779b97f4a7c15ULL);
++          dst[i] = static_cast<uint8_t>(v + ((mix & 1u) ? 1 : -1));
++        }
++      }
++    }
+   }
+ }
+ 
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -31,7 +31,9 @@
+ #include <bit>
+ #include <complex>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
++#include "base/rand_util.h"
+ #include "media/base/audio_bus.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
+@@ -125,10 +127,19 @@
+   const size_t len = std::min(source_length, destination_array->length());
+   if (len > 0) {
+     base::span<float> destination = destination_array->AsSpan();
++    const bool pb_noise =
++        !base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "pb-disable-audio-noise");
++    static const uint64_t kPbFftSeed = base::RandUint64();
+     for (unsigned i = 0; i < len; ++i) {
+       const float linear_value = magnitude_buffer_[i];
+       const double db_mag = audio_utilities::LinearToDecibels(linear_value);
+-      destination[i] = static_cast<float>(db_mag);
++      float out_v = static_cast<float>(db_mag);
++      if (pb_noise && std::isfinite(out_v) && out_v != 0.0f) {
++        uint64_t mix = kPbFftSeed ^ (static_cast<uint64_t>(i) * 0x9e3779b97f4a7c15ULL);
++        out_v += (static_cast<float>(static_cast<int32_t>(mix & 0xFFu) - 128) / 128.0f) * 1e-6f;
++      }
++      destination[i] = out_v;
+     }
+   }
+ }
+@@ -189,12 +200,19 @@
+     const unsigned write_index = GetWriteIndex();
+ 
+     base::span<float> destination = destination_array->AsSpan();
++    const bool pb_noise =
++        !base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "pb-disable-audio-noise");
++    static const uint64_t kPbTdSeed = base::RandUint64();
+     for (unsigned i = 0; i < len; ++i) {
+       // Buffer access is protected due to modulo operation.
+       float value =
+           input_buffer_[(i + write_index - fft_size + kInputBufferSize) %
+                         kInputBufferSize];
+-
++      if (pb_noise && value != 0.0f) {
++        uint64_t mix = kPbTdSeed ^ (static_cast<uint64_t>(i) * 0xbf58476d1ce4e5b9ULL);
++        value += (static_cast<float>(static_cast<int32_t>(mix & 0xFFu) - 128) / 128.0f) * 1e-6f;
++      }
+       destination[i] = value;
+     }
+   }

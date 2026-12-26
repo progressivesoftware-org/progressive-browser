@@ -1,0 +1,52 @@
+# Progressive Browser Critique #17: Enforce SQLite PRAGMA secure_delete=ON,
+# PRAGMA temp_store=MEMORY, and WAL TRUNCATE checkpoint on clean close to
+# eliminate deleted-record recovery from freelist/WAL/temp files.
+--- a/sql/database.cc
++++ b/sql/database.cc
+@@ -22,6 +22,7 @@
+ #include "base/auto_reset.h"
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/dcheck_is_on.h"
+@@ -667,6 +668,21 @@
+     // Invalidate any `WeakPtr`s held by scoping helpers.
+     weak_factory_.InvalidateWeakPtrs();
+ 
++    // Progressive Browser (Critique #17): truncate the WAL journal on clean
++    // close so deleted rows do not remain forensically recoverable in -wal.
++    const bool pb_disable_sd =
++        base::CommandLine::InitializedForCurrentProcess() &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "pb-disable-sqlite-secure-delete");
++    if (!forced && !options_.read_only_ && !in_memory_ && UseWALMode() &&
++        !pb_disable_sd) {
++      int log_frames = 0;
++      int ckpt_frames = 0;
++      sqlite3_wal_checkpoint_v2(db_, kSqliteMainDatabaseName,
++                                SQLITE_CHECKPOINT_TRUNCATE, &log_frames,
++                                &ckpt_frames);
++    }
++
+     sqlite3* raw_db = db_;
+     db_ = nullptr;
+     auto sqlite_result_code = ToSqliteResultCode(sqlite3_close(raw_db));
+@@ -2408,6 +2424,16 @@
+     static_assert(SQLITE_SECURE_DELETE == 1,
+                   "Chrome assumes secure_delete is on by default.");
+ 
++    // Progressive Browser (Critique #17): explicitly enforce secure_delete=ON
++    // (guarantees zero-overwrite even with unbundled/system SQLite) and
++    // temp_store=MEMORY (prevents spilling transient sort/index tables to disk).
++    if (!base::CommandLine::InitializedForCurrentProcess() ||
++        !base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "pb-disable-sqlite-secure-delete")) {
++      std::ignore = Execute("PRAGMA secure_delete=ON");
++      std::ignore = Execute("PRAGMA temp_store=MEMORY");
++    }
++
+     // When SQLite needs to grow a database file, it uses a configurable
+     // increment. Larger values reduce filesystem fragmentation and mmap()
+     // churn, as the database file is grown less often. Smaller values waste

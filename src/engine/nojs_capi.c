@@ -91,6 +91,9 @@ static pb_engine_policy g_nojs_policy = {
     .proxy_fail_closed = 1,
     .strip_tracking_params = 1,
     .block_bounce_tracking = 1,
+    .ephemeral_engine_cache = 0,
+    .sqlite_secure_delete = 1,
+    .block_service_workers = 1,
 };
 
 static int g_nojs_init = 0;

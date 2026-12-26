@@ -131,6 +131,31 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-allow-hsts-persist");
     cmd->AppendSwitch("pb-allow-altsvc");
   }
+  // Block 3 Anti-Fingerprinting opt-out switches (enabled by default in Blink).
+  if (!pol.fp_resist_fingerprinting || !pol.fp_canvas_noise)
+    cmd->AppendSwitch("pb-disable-canvas-noise");
+  if (!pol.fp_resist_fingerprinting || !pol.fp_webgl_mask)
+    cmd->AppendSwitch("pb-disable-webgl-mask");
+  if (!pol.fp_resist_fingerprinting || !pol.fp_audio_noise)
+    cmd->AppendSwitch("pb-disable-audio-noise");
+  if (!pol.fp_resist_fingerprinting || !pol.fp_cap_hardware)
+    cmd->AppendSwitch("pb-disable-hw-cap");
+  if (!pol.fp_resist_fingerprinting) {
+    cmd->AppendSwitch("pb-disable-ua-ch-mask");
+    cmd->AppendSwitch("pb-disable-client-rects-noise");
+    cmd->AppendSwitch("pb-disable-screen-mask");
+    cmd->AppendSwitch("pb-disable-timer-clamp");
+  }
+  // Block 4 Local Privacy, Forensics & Service Workers (#16 - #18).
+  if (pol.ephemeral_engine_cache) {
+    cmd->AppendSwitch("disable-gpu-shader-disk-cache");
+    cmd->AppendSwitchASCII("disk-cache-size", "1");
+    cmd->AppendSwitchASCII("media-cache-size", "1");
+  }
+  if (!pol.sqlite_secure_delete)
+    cmd->AppendSwitch("pb-disable-sqlite-secure-delete");
+  if (!pol.block_service_workers)
+    cmd->AppendSwitch("pb-allow-service-workers");
 
 #if PB_CONTENT_JITLESS
   // Hardened zero-JIT profile: Ignition interpreter only, no RWX JIT pages.

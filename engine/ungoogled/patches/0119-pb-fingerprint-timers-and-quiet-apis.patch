@@ -1,0 +1,207 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Quantize Performance timers and neutralize Speech/KeyboardLayout/NetInfo/Battery/Gamepad fingerprinting
+
+Addresses Chromium Critique #15:
+  1. Performance::ClampTimeResolution(): quantize to 100 us (0.1 ms, RFP baseline;
+     opt-out: --pb-disable-timer-clamp).
+  2. SpeechSynthesis::getVoices(): return empty voice list (opt-in: --pb-allow-speech-voices).
+  3. KeyboardLayout::GetKeyboardLayoutMap(): reject by default (opt-in: --pb-allow-keyboard-layout).
+  4. NetworkInformation: normalize effectiveType="4g", rtt=100, downlink=10.0,
+     saveData=false (opt-in: --pb-allow-netinfo).
+  5. BatteryManager: report charging=true, chargingTime=0, dischargingTime=+inf,
+     level=1.0 (opt-in: --pb-allow-battery-api).
+  6. NavigatorGamepad::getGamepads(): return empty vector (opt-in: --pb-allow-gamepad).
+
+--- a/third_party/blink/renderer/core/timing/performance.cc
++++ b/third_party/blink/renderer/core/timing/performance.cc
+@@ -35,6 +35,7 @@
+ #include <optional>
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -1330,8 +1331,14 @@
+     base::TimeDelta time,
+     bool cross_origin_isolated_capability) {
+   static TimeClamper clamper;
+-  return clamper.ClampTimeResolution(time, cross_origin_isolated_capability)
+-      .InMillisecondsF();
++  const double ms =
++      clamper.ClampTimeResolution(time, cross_origin_isolated_capability)
++          .InMillisecondsF();
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-timer-clamp")) {
++    return std::floor(ms * 10.0) / 10.0;
++  }
++  return ms;
+ }
+ 
+ // static
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -25,6 +25,8 @@
+ 
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis.h"
+ 
++#include "base/command_line.h"
++
+ #include <tuple>
+ 
+ #include "build/build_config.h"
+@@ -93,6 +95,11 @@
+ }
+ 
+ const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-speech-voices")) {
++    voice_list_.clear();
++    return voice_list_;
++  }
+   // Kick off initialization here to ensure voice list gets populated.
+   std::ignore = TryEnsureMojomSynthesis();
+   return voice_list_;
+--- a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
++++ b/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout.h"
+ 
++#include "base/command_line.h"
++
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -40,6 +42,12 @@
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   DCHECK(script_state);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-keyboard-layout")) {
++    exception_state.ThrowSecurityError(
++        "Keyboard Layout Map API is disabled by Progressive Browser.");
++    return EmptyPromise();
++  }
+ 
+   if (!IsLocalFrameAttached()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/netinfo/network_information.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ 
+ #include "base/time/time.h"
+@@ -111,6 +113,10 @@
+ }
+ 
+ V8EffectiveConnectionType NetworkInformation::effectiveType() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-netinfo")) {
++    return V8EffectiveConnectionType(V8EffectiveConnectionType::Enum::k4G);
++  }
+   MaybeShowWebHoldbackConsoleMsg();
+   std::optional<WebEffectiveConnectionType> override_ect =
+       GetNetworkStateNotifier().GetWebHoldbackEffectiveType();
+@@ -132,6 +138,10 @@
+ }
+ 
+ uint32_t NetworkInformation::rtt() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-netinfo")) {
++    return 100u;
++  }
+   MaybeShowWebHoldbackConsoleMsg();
+   std::optional<base::TimeDelta> override_rtt =
+       GetNetworkStateNotifier().GetWebHoldbackHttpRtt();
+@@ -148,6 +158,10 @@
+ }
+ 
+ double NetworkInformation::downlink() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-netinfo")) {
++    return 10.0;
++  }
+   MaybeShowWebHoldbackConsoleMsg();
+   std::optional<double> override_downlink_mbps =
+       GetNetworkStateNotifier().GetWebHoldbackDownlinkThroughputMbps();
+@@ -165,6 +179,10 @@
+ }
+ 
+ bool NetworkInformation::saveData() const {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-netinfo")) {
++    return false;
++  }
+   bool save_data =
+       IsObserving() ? save_data_ : GetNetworkStateNotifier().SaveDataEnabled();
+ 
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ 
++#include <limits>
++
++#include "base/command_line.h"
++
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+@@ -80,18 +84,30 @@
+ }
+ 
+ bool BatteryManager::charging() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-battery-api"))
++    return true;
+   return battery_status_.Charging();
+ }
+ 
+ double BatteryManager::chargingTime() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-battery-api"))
++    return 0.0;
+   return battery_status_.charging_time().InSecondsF();
+ }
+ 
+ double BatteryManager::dischargingTime() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-battery-api"))
++    return std::numeric_limits<double>::infinity();
+   return battery_status_.discharging_time().InSecondsF();
+ }
+ 
+ double BatteryManager::level() {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-battery-api"))
++    return 1.0;
+   return battery_status_.Level();
+ }
+ 
+--- a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
++++ b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/modules/gamepad/navigator_gamepad.h"
+ 
+ #include "base/auto_reset.h"
++#include "base/command_line.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "device/gamepad/public/cpp/gamepads.h"
+ #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-blink.h"
+@@ -89,6 +90,9 @@
+ HeapVector<Member<Gamepad>> NavigatorGamepad::getGamepads(
+     Navigator& navigator,
+     ExceptionState& exception_state) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-gamepad")) {
++    return HeapVector<Member<Gamepad>>();
++  }
+   if (!navigator.DomWindow()) {
+     // Using an existing NavigatorGamepad if one exists, but don't create one
+     // for a detached window, as its subclasses depend on a non-null window.
