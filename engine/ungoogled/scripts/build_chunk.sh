@@ -35,6 +35,15 @@ export BUILD_NM="${NM}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "${OUT_DIR}/../.." && pwd)"
+REPO_PB_CONTENT="${SCRIPT_DIR}/../pb_content"
+if [ "${PB_TARGET:-}" != "linux-cef" ] && [ -d "${REPO_PB_CONTENT}" ] && [ -d "${SRC_DIR}/pb_content" ]; then
+  for f in BUILD.gn pb_content_embedder.h pb_content_main_delegate.cc pb_content_browser_client.cc pb_content_capi.cc; do
+    if [ -f "${REPO_PB_CONTENT}/${f}" ] && ! cmp -s "${REPO_PB_CONTENT}/${f}" "${SRC_DIR}/pb_content/${f}"; then
+      cp -f "${REPO_PB_CONTENT}/${f}" "${SRC_DIR}/pb_content/${f}"
+      echo "Synced updated pb_content/${f} into resumed source tree"
+    fi
+  done
+fi
 if [ "${PB_TARGET:-}" = "android-content" ]; then
   CLANG_REAL="$(readlink -f "${CC}")"
   CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"

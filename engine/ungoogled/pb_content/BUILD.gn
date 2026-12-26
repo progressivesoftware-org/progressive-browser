@@ -4,10 +4,47 @@
 # over Chromium //content/public with ZERO //chrome and ZERO //cef overhead.
 
 import("//build/config/features.gni")
+if (is_android) {
+  import("//third_party/jni_zero/jni_zero.gni")
+}
 
 declare_args() {
   # Selected Chromium supply profile: "full", "trimmed", or "hardened-no-jit".
   pb_chromium_profile = "full"
+}
+
+_pb_content_deps = [
+  "//base",
+  "//components/viz/common",
+  "//content/public/app",
+  "//content/public/browser",
+  "//content/public/child",
+  "//content/public/common",
+  "//content/public/gpu",
+  "//content/public/renderer",
+  "//content/public/utility",
+  "//net",
+  "//services/network/public/cpp",
+  "//services/network/public/mojom",
+  "//skia",
+  "//third_party/blink/public/common",
+  "//ui/base",
+  "//ui/events",
+  "//ui/gfx",
+  "//ui/gfx/geometry",
+  "//url",
+]
+
+if (is_android) {
+  # Generate the final jni_zero multiplexing/called-by-native registration tables
+  # (cached_jclasses, kCbnDescriptors, kCbnIdx_*, string pools) required when
+  # linking Chromium 158's //content/ native libraries into libpb_content.so.
+  generate_final_jni("pb_content_jni_registration") {
+    java_targets = []
+    native_deps = _pb_content_deps
+    remove_uncalled_jni = true
+    add_stubs_for_missing_jni = true
+  }
 }
 
 shared_library("pb_content") {
@@ -42,29 +79,10 @@ shared_library("pb_content") {
     defines += [ "PB_CONTENT_JITLESS=0" ]
   }
 
-  deps = [
-    "//base",
-    "//components/viz/common",
-    "//content/public/app",
-    "//content/public/browser",
-    "//content/public/child",
-    "//content/public/common",
-    "//content/public/gpu",
-    "//content/public/renderer",
-    "//content/public/utility",
-    "//net",
-    "//services/network/public/cpp",
-    "//services/network/public/mojom",
-    "//skia",
-    "//third_party/blink/public/common",
-    "//ui/base",
-    "//ui/events",
-    "//ui/gfx",
-    "//ui/gfx/geometry",
-    "//url",
-  ]
+  deps = _pb_content_deps
 
   if (is_android) {
+    deps += [ ":pb_content_jni_registration_source_set" ]
     # Export pb_engine_* C-ABI symbols instead of hiding everything except JNI_OnLoad.
     configs -= [ "//build/config/android:hide_all_but_jni_onload" ]
     libs = [ "log" ]
