@@ -168,7 +168,18 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       }
     }
 
-    // 3. Privacy headers: DNT, Sec-GPC, and Referer trimming.
+    // 3. Privacy headers: DNT, Sec-GPC, Referer trimming, & strip Privacy Sandbox (#6).
+    static constexpr const char *kStripReqHeaders[] = {
+        "Sec-Browsing-Topics",
+        "Attribution-Reporting-Eligible",
+        "Sec-Private-State-Token",
+        "Sec-Shared-Storage-Data-Origin",
+    };
+    for (const char *hdr : kStripReqHeaders) {
+      if (pb_net_should_strip_request_header(hdr, &pol_)) {
+        request->headers.RemoveHeader(hdr);
+      }
+    }
     if (pol_.send_dnt) {
       request->headers.SetHeader("DNT", "1");
     }
@@ -221,11 +232,20 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     (void)defer;
     if (!response_head || !response_head->headers)
       return;
-    // Strip NEL, Report-To, Reporting-Endpoints, Speculation-Rules (#2) &
-    // Alt-Svc (#3) response headers before network state caches them.
+    // Strip NEL, Report-To, Reporting-Endpoints, Speculation-Rules (#2),
+    // Alt-Svc (#3), and Privacy Sandbox ad-tech headers (#6).
     static constexpr const char *kStripHeaders[] = {
-        "NEL", "Report-To", "Reporting-Endpoints", "Speculation-Rules",
+        "NEL",
+        "Report-To",
+        "Reporting-Endpoints",
+        "Speculation-Rules",
         "Alt-Svc",
+        "Observe-Browsing-Topics",
+        "Attribution-Reporting-Register-Source",
+        "Attribution-Reporting-Register-Trigger",
+        "Attribution-Reporting-Register-OS-Source",
+        "Attribution-Reporting-Register-OS-Trigger",
+        "Shared-Storage-Write",
     };
     for (const char *hdr : kStripHeaders) {
       if (pb_net_should_strip_response_header(hdr, &pol_)) {

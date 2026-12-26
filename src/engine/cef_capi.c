@@ -351,10 +351,14 @@ static void CEF_CALLBACK app_on_before_command_line(
       pol.container_proxy_shopping[0] != '\0';
   if (pol.proxy_fail_closed && any_proxy)
     append_switch(command_line, "disable-quic");
-  char dis_feats[512] = "";
+  char dis_feats[768] = "";
   snprintf(dis_feats, sizeof(dis_feats),
            "%sHardwareMediaKeyHandling,MediaSessionService,"
-           "GlobalMediaControls,UseSecretPortal%s",
+           "GlobalMediaControls,UseSecretPortal,"
+           "BrowsingTopics,InterestGroupStorage,Fledge,"
+           "PrivacySandboxAdsAPIsOverride,DeviceBoundSessions,"
+           "AIPromptAPI,AISummarizationAPI,TranslationAPI,"
+           "LanguageDetectionAPI%s",
            getenv("WAYLAND_DISPLAY") != NULL ? "Vulkan," : "",
            pol.block_speculation_prefetch
                ? ",PrefetchUseContentRefactor,Prerender2,"
@@ -365,6 +369,10 @@ static void CEF_CALLBACK app_on_before_command_line(
   if (getenv("WAYLAND_DISPLAY") != NULL)
     append_switch(command_line, "disable-vulkan");
   append_switch_value(command_line, "disable-features", dis_feats);
+  if (pol.block_local_network_access) {
+    append_switch_value(command_line, "enable-features",
+                        "LocalNetworkAccessChecksWebRTC");
+  }
   if (g_software_mode) {
     append_switch(command_line, "disable-gpu");
     append_switch(command_line, "disable-gpu-compositing");

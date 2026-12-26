@@ -19,3 +19,7 @@
 0107-pb-fingerprint-webgl-audio-hardware.patch
 0108-pb-disable-speculation-prefetch-nel.patch
 0109-pb-harden-tls-hsts-altsvc.patch
+0110-pb-disable-privacy-sandbox-adtech.patch
+0111-pb-disable-fugu-hardware-apis.patch
+0112-pb-disable-attestation-dbsc.patch
+0113-pb-disable-builtin-ai-apis.patch

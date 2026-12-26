@@ -1,0 +1,66 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Privacy Sandbox ad-tech APIs and enable WebRTC Local Network Access checks
+
+Disables Chromium Privacy Sandbox / ad-profiling surfaces in Blink and the
+Network Service (TopicsAPI, AttributionReporting, PrivateStateTokens, FedCm,
+kBrowsingTopics) and enables kLocalNetworkAccessChecksWebRTC by default
+(Chromium Critiques #1 and #6).
+
+--- a/services/network/public/cpp/features.cc
++++ b/services/network/public/cpp/features.cc
+@@ -235,7 +235,7 @@
+ //
+ // Spec: https://wicg.github.io/local-network-access/
+ BASE_FEATURE(kLocalNetworkAccessChecksWebRTC,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables the Network Service to use an existing Mojo data pipe producer
+ // handle for the response body, instead of creating its own. This is primarily
+@@ -413,7 +413,7 @@
+ 
+ // https://github.com/patcg-individual-drafts/topics
+ // Kill switch for the Topics API.
+-BASE_FEATURE(kBrowsingTopics, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kBrowsingTopics, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ 
+ BASE_FEATURE(kIncreaseCookieAccessCacheSize, base::FEATURE_ENABLED_BY_DEFAULT);
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -769,7 +769,7 @@
+     },
+     {
+       name: "AttributionReporting",
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+       public: true,
+     },
+@@ -3005,7 +3005,7 @@
+     {
+       name: "FedCm",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -5304,7 +5304,7 @@
+     },
+     {
+       name: "PrivateStateTokens",
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+       public: true,
+     },
+@@ -6964,7 +6964,7 @@
+       name: "TopicsAPI",
+       base_feature: "none",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+     },
+     // This feature allows touch dragging and a context menu to occur
+     // simultaneously, with the assumption that the menu is non-modal.  Without

@@ -10,6 +10,7 @@
 static pb_engine_policy make_default_policy(void) {
   pb_engine_policy pol;
   memset(&pol, 0, sizeof(pol));
+  pol.tracking_protection = 1;
   pol.block_local_network_access = 1;
   pol.block_speculation_prefetch = 1;
   pol.harden_tls_hsts_altsvc = 1;
@@ -81,6 +82,15 @@ static void test_critique_2_and_3_speculation_nel_altsvc(void) {
 
   pol.harden_tls_hsts_altsvc = 0;
   assert(pb_net_should_strip_response_header("Alt-Svc", &pol) == 0);
+
+  // #6: Privacy Sandbox ad-tech request & response header stripping
+  assert(pb_net_should_strip_response_header("Observe-Browsing-Topics", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Attribution-Reporting-Register-Source", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Shared-Storage-Write", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Sec-Browsing-Topics", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Attribution-Reporting-Eligible", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Sec-Private-State-Token", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Accept", &pol) == 0);
 }
 
 static void test_critique_4_container_proxy(void) {

@@ -472,6 +472,32 @@ static inline int pb_net_should_strip_response_header(
     if (pb_ng_strcaseeq(header_name, "Alt-Svc"))
       return 1;
   }
+  // #6: Privacy Sandbox / Ad-Tech response headers stripped whenever tracking
+  // protection is active (default ON).
+  if (pol->tracking_protection > 0) {
+    if (pb_ng_strcaseeq(header_name, "Observe-Browsing-Topics") ||
+        pb_ng_strcaseeq(header_name, "Attribution-Reporting-Register-Source") ||
+        pb_ng_strcaseeq(header_name, "Attribution-Reporting-Register-Trigger") ||
+        pb_ng_strcaseeq(header_name, "Attribution-Reporting-Register-OS-Source") ||
+        pb_ng_strcaseeq(header_name, "Attribution-Reporting-Register-OS-Trigger") ||
+        pb_ng_strcaseeq(header_name, "Shared-Storage-Write"))
+      return 1;
+  }
+  return 0;
+}
+
+// #6: Privacy Sandbox request headers stripped before hitting the wire.
+static inline int pb_net_should_strip_request_header(
+    const char *header_name, const pb_engine_policy *pol) {
+  if (!header_name || header_name[0] == '\0' || !pol)
+    return 0;
+  if (pol->tracking_protection > 0) {
+    if (pb_ng_strcaseeq(header_name, "Sec-Browsing-Topics") ||
+        pb_ng_strcaseeq(header_name, "Attribution-Reporting-Eligible") ||
+        pb_ng_strcaseeq(header_name, "Sec-Private-State-Token") ||
+        pb_ng_strcaseeq(header_name, "Sec-Shared-Storage-Data-Origin"))
+      return 1;
+  }
   return 0;
 }
 

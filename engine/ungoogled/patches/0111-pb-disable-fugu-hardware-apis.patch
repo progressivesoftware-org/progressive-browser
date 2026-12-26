@@ -1,0 +1,183 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Project Fugu hardware-bridge & surveillance APIs by default
+
+Disables WebUSB, WebBluetooth, WebHID, WebSerial, WebNFC, ComputePressure,
+Local Font Access (FontAccess), FileSystemAccessLocal, WakeLock, IdleDetector,
+KeyboardLock, and WebMIDI by default (Chromium Critique #7). Power-user opt-in
+for runtime-gated Idle/KeyboardLock/WebMIDI: --pb-allow-fugu-apis.
+
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -1436,10 +1436,7 @@
+     },
+     {
+       name: "ComputePressure",
+-      status: {
+-        "Android": "",
+-        "default": "stable",
+-      }
++      status: "experimental",
+     },
+     {
+       // If enabled, allow concurrent animations via native paint worklets to
+@@ -3178,7 +3175,7 @@
+     {
+       // Non-OPFS File System Access API.
+       name: "FileSystemAccessLocal",
+-      status: {"default": "stable"},
++      status: "experimental",
+     },
+     {
+       name: "FileSystemAccessLockingScheme",
+@@ -3422,7 +3419,7 @@
+     },
+     {
+       name: "FontAccess",
+-      status: {"Android": "", "default": "stable"},
++      status: "experimental",
+     },
+     {
+       name: "FontationsPrinting",
+@@ -6124,7 +6121,7 @@
+     },
+     {
+       name: "Serial",
+-      status: "stable",
++      status: "experimental",
+       base_feature: "WebSerialAPI",
+     },
+     {
+@@ -7336,7 +7333,7 @@
+       // stable, but we need to keep this feature around for code and IDLs that
+       // should work with both screen and system wake locks.
+       name: "WakeLock",
+-      status: "stable",
++      status: "experimental",
+       implied_by: ["SystemWakeLock"],
+     },
+     {
+@@ -7509,14 +7506,7 @@
+     {
+       name: "WebBluetooth",
+       public: true,
+-      status: {
+-        "Android": "stable",
+-        "ChromeOS": "stable",
+-        "iOS": "stable",
+-        "Mac": "stable",
+-        "Win": "stable",
+-        "default": "experimental",
+-      },
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -7636,7 +7626,7 @@
+     },
+     {
+       name: "WebHID",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // It is only enabled in extension environment for now.
+@@ -7704,7 +7694,7 @@
+     {
+       name: "WebNFC",
+       public: true,
+-      status: {"Android": "stable", "iOS": "stable", "default": "test"},
++      status: "test",
+       base_feature: "none",
+     },
+     {
+@@ -7867,7 +7857,7 @@
+     {
+       name: "WebUSB",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+--- a/third_party/blink/renderer/modules/idle/idle_detector.cc
++++ b/third_party/blink/renderer/modules/idle/idle_detector.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+@@ -115,6 +116,12 @@
+ ScriptPromise<V8PermissionState> IdleDetector::requestPermission(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-fugu-apis")) {
++    exception_state.ThrowSecurityError(
++        "Idle Detection API is disabled by Progressive Browser.");
++    return EmptyPromise();
++  }
+   if (!script_state->ContextIsValid()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       "Execution context is detached.");
+@@ -130,6 +137,12 @@
+     ScriptState* script_state,
+     const IdleOptions* options,
+     ExceptionState& exception_state) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-fugu-apis")) {
++    exception_state.ThrowSecurityError(
++        "Idle Detection API is disabled by Progressive Browser.");
++    return EmptyPromise();
++  }
+   if (!GetExecutionContext() || GetExecutionContext()->IsContextDestroyed()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       "Execution context is detached.");
+--- a/third_party/blink/renderer/modules/keyboard/keyboard_lock.cc
++++ b/third_party/blink/renderer/modules/keyboard/keyboard_lock.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_lock.h"
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -48,6 +49,12 @@
+     const Vector<String>& keycodes,
+     ExceptionState& exception_state) {
+   DCHECK(state);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-fugu-apis")) {
++    exception_state.ThrowSecurityError(
++        "Keyboard Lock API is disabled by Progressive Browser.");
++    return EmptyPromise();
++  }
+ 
+   if (!IsLocalFrameAttached()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+--- a/third_party/blink/renderer/modules/webmidi/navigator_web_midi.cc
++++ b/third_party/blink/renderer/modules/webmidi/navigator_web_midi.cc
+@@ -30,6 +30,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webmidi/navigator_web_midi.h"
+ 
++#include "base/command_line.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -89,6 +90,12 @@
+     ScriptState* script_state,
+     const MIDIOptions* options,
+     ExceptionState& exception_state) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-fugu-apis")) {
++    exception_state.ThrowSecurityError(
++        "WebMIDI API is disabled by Progressive Browser.");
++    return EmptyPromise();
++  }
+   if (!script_state->ContextIsValid()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kAbortError,
+                                       "The frame is not working.");

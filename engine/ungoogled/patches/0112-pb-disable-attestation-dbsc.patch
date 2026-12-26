@@ -1,0 +1,71 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Device Bound Session Credentials (DBSC) and Digital Credentials API
+
+Prevents TPM/hardware-bound session gatekeeping and Digital Credentials /
+Digital Goods attestation APIs by default (Chromium Critique #8).
+
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -480,11 +480,7 @@
+ );
+ #endif  // BUILDFLAG(IS_APPLE)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+-BASE_FEATURE(kDeviceBoundSessions, base::FEATURE_ENABLED_BY_DEFAULT);
+-#else
+ BASE_FEATURE(kDeviceBoundSessions, base::FEATURE_DISABLED_BY_DEFAULT);
+-#endif
+ BASE_FEATURE(kDeviceBoundSessionsBypassDeferralsForRefreshRequests,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kDeviceBoundSessionsRetryTransientRefreshErrors,
+@@ -514,7 +510,7 @@
+ );
+ 
+ BASE_FEATURE(kDeviceBoundSessionsFederatedRegistration,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE_PARAM(bool,
+                    kDeviceBoundSessionsFederatedRegistrationCheckWellKnown,
+                    &kDeviceBoundSessionsFederatedRegistration,
+@@ -528,13 +524,13 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kDeviceBoundSessionsClientCertSelection,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kDeviceBoundSessionsForSingleSignOn,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kDeviceBoundSessionsPersistExpiryOnRefresh,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kDeviceBoundSessionsIncludeAudienceClaim,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2488,13 +2488,7 @@
+       origin_trial_feature_name: "DigitalGoodsV2",
+       origin_trial_os: ["android", "chromeos"],
+       public: true,
+-      status: {
+-        "Android": "stable",
+-        "ChromeOS": "stable",
+-        // crbug.com/1143079: Web tests cannot differentiate ChromeOS and Linux,
+-        // so enable the API on all platforms for testing.
+-        "default": "test"
+-      },
++      status: "test",
+       base_feature: "none",
+     },
+     {
+@@ -7645,7 +7639,7 @@
+     {
+       name: "WebIdentityDigitalCredentials",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {

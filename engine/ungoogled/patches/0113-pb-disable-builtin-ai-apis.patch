@@ -1,0 +1,69 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Built-in AI web APIs (Prompt, Summarization, Translation, LanguageDetection)
+
+Prevents websites from invoking on-device browser LLM APIs (parasitic compute,
+indirect prompt injection, and single-vendor model lock-in; Chromium Critique #9).
+
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -458,13 +458,7 @@
+     {
+       name: "AIPromptAPI",
+       public: true,
+-      status: {
+-        "Win": "stable",
+-        "Mac": "stable",
+-        "Linux": "stable",
+-        "ChromeOS": "stable",
+-        "default": "",
+-      },
++      status: "experimental",
+     },
+     {
+       name: "AIPromptAPIForWorkers",
+@@ -562,13 +556,7 @@
+     },
+     {
+       name: "AISummarizationAPI",
+-      status: {
+-        "Win": "stable",
+-        "Mac": "stable",
+-        "Linux": "stable",
+-        "ChromeOS": "stable",
+-        "default": "",
+-      },
++      status: "experimental",
+     },
+     {
+       name: "AISummarizationAPIForWorkers",
+@@ -4099,14 +4087,7 @@
+     },
+     {
+       name: "LanguageDetectionAPI",
+-      status: {
+-        "Win": "stable",
+-        "Mac": "stable",
+-        "Linux": "stable",
+-        "ChromeOS": "stable",
+-        "Android": "stable",
+-        "default": "",
+-      },
++      status: "experimental",
+       base_feature_status: "enabled",
+       copied_from_base_feature_if: "overridden",
+     },
+@@ -7031,13 +7012,7 @@
+     },
+     {
+       name: "TranslationAPI",
+-      status: {
+-        "Win": "stable",
+-        "Mac": "stable",
+-        "Linux": "stable",
+-        "ChromeOS": "stable",
+-        "default": "",
+-      },
++      status: "experimental",
+       base_feature_status: "enabled",
+       copied_from_base_feature_if: "overridden",
+     },

@@ -109,14 +109,22 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   if (pol.proxy_fail_closed && any_proxy) {
     cmd->AppendSwitch("disable-quic");
   }
+  std::string disable_feats =
+      "BrowsingTopics,InterestGroupStorage,Fledge,PrivacySandboxAdsAPIsOverride,"
+      "DeviceBoundSessions,AIPromptAPI,AISummarizationAPI,TranslationAPI,"
+      "LanguageDetectionAPI";
   if (pol.block_speculation_prefetch) {
-    cmd->AppendSwitchASCII(
-        "disable-features",
-        "PrefetchUseContentRefactor,Prerender2,SpeculationRulesPrefetchProxy,"
+    disable_feats +=
+        ",PrefetchUseContentRefactor,Prerender2,SpeculationRulesPrefetchProxy,"
         "Prerender2FallbackPrefetchSpecRules,SearchEnginePreconnect2,"
-        "NetworkErrorLogging,Reporting");
+        "NetworkErrorLogging,Reporting";
   } else {
     cmd->AppendSwitch("pb-allow-speculation-rules");
+  }
+  cmd->AppendSwitchASCII("disable-features", disable_feats);
+  if (pol.block_local_network_access) {
+    cmd->AppendSwitchASCII("enable-features",
+                           "LocalNetworkAccessChecksWebRTC");
   }
   if (!pol.harden_tls_hsts_altsvc) {
     cmd->AppendSwitch("pb-allow-tls-resumption");
