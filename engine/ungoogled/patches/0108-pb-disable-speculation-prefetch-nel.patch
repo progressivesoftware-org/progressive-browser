@@ -1,0 +1,79 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Speculation Rules, Prerender2, Prefetch and Preconnect by default
+
+Prevent websites from triggering pre-click network requests, speculative
+prefetching, prerendering, or search-engine preconnects before explicit user
+navigation (Chromium Critique #2). Opt-in override: --pb-allow-speculation-rules.
+
+--- a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
++++ b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ 
++#include "base/command_line.h"
+ #include "base/containers/to_vector.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -320,6 +321,10 @@
+ }
+ 
+ void DocumentSpeculationRules::AddRuleSet(SpeculationRuleSet* rule_set) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-speculation-rules")) {
++    return;
++  }
+   SpeculationRulesLoadOutcome outcome = SpeculationRulesLoadOutcome::kSuccess;
+   if (rule_set->ShouldReportUMAForError()) {
+     if (rule_set->source()->IsFromRequest()) {
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -871,10 +871,10 @@
+ 
+ // Use code paths for prefetch/prerender integration.
+ // See also `kPrerender2FallbackPrefetchSpecRules`.
+-BASE_FEATURE(kPrefetchPrerenderIntegration, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kPrefetchPrerenderIntegration, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // If explicitly disabled, prefetch proxy is not used.
+-BASE_FEATURE(kPrefetchProxy, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kPrefetchProxy, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Make `PrefetchRequestStatusListener` notifications async.
+ // https://crbug.com/496807663
+@@ -885,7 +885,7 @@
+ // content/, and this work has finished and the old implementation was deleted.
+ // Now this flag is just for injecting parameters through field trials as an
+ // umbrella feature.
+-BASE_FEATURE(kPrefetchUseContentRefactor, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kPrefetchUseContentRefactor, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Killswitch for UA override issue fix (crbug.com/441612842) in preloading.
+ BASE_FEATURE(kPreloadingRespectUserAgentOverride,
+@@ -895,12 +895,12 @@
+ // See https://crbug.com/342089123 for more details.
+ //
+ // Enabled except for Android WebView.
+-BASE_FEATURE(kPrerender2FallbackPrefetchSpecRules,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kPrerender2FallbackPrefetchSpecRules,
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // If enabled, the feature allows the prerender host to be reused for the
+ // future same-site page prerender if marked as reusable.
+-BASE_FEATURE(kPrerender2ReuseHost, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kPrerender2ReuseHost, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // If enabled, the feature parameter allows all the prerender hosts for
+ // DSE search results to be reused.
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -231,7 +231,7 @@
+ BASE_FEATURE(kSearchEnginePreconnectInterval,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kSearchEnginePreconnect2, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kSearchEnginePreconnect2, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE_PARAM(int,
+                    kIdleTimeoutInSeconds,

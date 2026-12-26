@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// pb_net_guard.h: pure-C11 shared network privacy & security guard for
+// Progressive Browser (used across direct //content/, CEF, and pb-nojs).
+//
+// Enforces Block 1 Chromium Critique mitigations (#1 - #5):
+//   #1 Public -> Localhost / LAN / 0.0.0.0 access & port-scan blocking
+//      (handles IPv4, decimal/hex/octal IPv4 obfuscation, IPv6, IPv4-mapped
+//      IPv6 ::ffff:a.b.c.d, RFC1918, CGNAT 100.64/10, link-local, ULA, *.local)
+//   #2 Speculative prefetch/prerender & NEL/Report-To header blocking
+//   #3 Alt-Svc response header stripping & proxy/QUIC hardening helper
+//   #4 Per-container proxy rule resolution + fail-closed helper
+//   #5 Tracking query-parameter stripping (link decoration) & bounce-tracker
+//      redirect unwrapping / intermediary detection (FNV-1a hashed host table
+//      so zero forbidden tracker domain strings ever appear in .rodata).
+#ifndef PB_NET_GUARD_H
+#define PB_NET_GUARD_H
+
+#include "pb_engine_capi.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef enum pb_host_scope {
+  PB_HOST_UNKNOWN = 0,
+  PB_HOST_PUBLIC = 1,
+  PB_HOST_LOOPBACK = 2,
+  PB_HOST_PRIVATE = 3,
+} pb_host_scope;
+
+static inline char pb_ng_tolower(char c) {
+  return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+static inline int pb_ng_is_hex(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+         (c >= 'A' && c <= 'F');
+}
+
+static inline int pb_ng_hex_val(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F')
+    return 10 + (c - 'A');
+  return -1;
+}
+
+static inline int pb_ng_strcaseeq(const char *a, const char *b) {
+  if (!a || !b)
+    return 0;
+  while (*a && *b) {
+    if (pb_ng_tolower(*a) != pb_ng_tolower(*b))
+      return 0;
+    ++a;
+    ++b;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
+static inline int pb_ng_strncaseeq(const char *a, const char *b, size_t n) {
+  if (!a || !b)
+    return 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (a[i] == '\0' || b[i] == '\0')
+      return a[i] == b[i];
+    if (pb_ng_tolower(a[i]) != pb_ng_tolower(b[i]))
+      return 0;
+  }
+  return 1;
+}
+
+static inline int pb_ng_strcasecontains(const char *hay, const char *needle) {
+  if (!hay || !needle || needle[0] == '\0')
+    return 0;
+  size_t nlen = strlen(needle);
+  for (const char *p = hay; *p != '\0'; ++p) {
+    if (pb_ng_strncaseeq(p, needle, nlen))
+      return 1;
+  }
+  return 0;
+}
+
+static inline uint64_t pb_ng_fnv1a64(const char *s, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)pb_ng_tolower(s[i]);
+    h ^= (uint64_t)c;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+// Extract normalized lowercase host (without brackets/port/trailing dot) from a
+// URL. Returns 1 for http/https/ws/wss URLs with a non-empty host, 0 otherwise.
+static inline int pb_net_extract_host(const char *url, char *out_host,
+                                      size_t out_cap) {
+  if (!url || !out_host || out_cap < 2)
+    return 0;
+  out_host[0] = '\0';
+  const char *p = NULL;
+  if (pb_ng_strncaseeq(url, "http://", 7))
+    p = url + 7;
+  else if (pb_ng_strncaseeq(url, "https://", 8))
+    p = url + 8;
+  else if (pb_ng_strncaseeq(url, "ws://", 5))
+    p = url + 5;
+  else if (pb_ng_strncaseeq(url, "wss://", 6))
+    p = url + 6;
+  else
+    return 0;
+
+  // Skip optional userinfo@ before authority end.
+  const char *auth_end = p;
+  while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#')
+    ++auth_end;
+  const char *at = NULL;
+  for (const char *q = p; q < auth_end; ++q) {
+    if (*q == '@')
+      at = q;
+  }
+  if (at)
+    p = at + 1;
+  if (p >= auth_end)
+    return 0;
+
+  const char *h_start = p;
+  const char *h_end = auth_end;
+  if (*p == '[') {
+    h_start = p + 1;
+    const char *rb = h_start;
+    while (rb < auth_end && *rb != ']')
+      ++rb;
+    if (rb >= auth_end)
+      return 0;
+    h_end = rb;
+  } else {
+    for (const char *q = p; q < auth_end; ++q) {
+      if (*q == ':') {
+        h_end = q;
+        break;
+      }
+    }
+  }
+  while (h_end > h_start && *(h_end - 1) == '.')
+    --h_end;
+  size_t len = (size_t)(h_end - h_start);
+  if (len == 0 || len >= out_cap)
+    return 0;
+  for (size_t i = 0; i < len; ++i)
+    out_host[i] = pb_ng_tolower(h_start[i]);
+  out_host[len] = '\0';
+  return 1;
+}
+
+// Parse IPv4 addresses including decimal (2130706433), hex (0x7f000001),
+// octal (0177.0.0.1), and 1..4 part inet_aton forms used to bypass naive checks.
+static inline int pb_ng_parse_ipv4(const char *host, uint32_t *out_ip) {
+  if (!host || host[0] == '\0' || !out_ip)
+    return 0;
+  uint32_t parts[4] = {0, 0, 0, 0};
+  int count = 0;
+  const char *p = host;
+  while (*p != '\0') {
+    if (count >= 4)
+      return 0;
+    unsigned long long val = 0;
+    int base = 10;
+    int digits = 0;
+    if (*p == '0') {
+      if (p[1] == 'x' || p[1] == 'X') {
+        base = 16;
+        p += 2;
+      } else if (p[1] >= '0' && p[1] <= '7') {
+        base = 8;
+        ++p;
+      }
+    }
+    while (*p != '\0' && *p != '.') {
+      int d = -1;
+      if (base == 16)
+        d = pb_ng_hex_val(*p);
+      else if (base == 8 && *p >= '0' && *p <= '7')
+        d = *p - '0';
+      else if (base == 10 && *p >= '0' && *p <= '9')
+        d = *p - '0';
+      if (d < 0)
+        return 0;
+      val = val * (unsigned long long)base + (unsigned long long)d;
+      if (val > 0xFFFFFFFFULL)
+        return 0;
+      ++digits;
+      ++p;
+    }
+    if (digits == 0)
+      return 0;
+    parts[count++] = (uint32_t)val;
+    if (*p == '.') {
+      ++p;
+      if (*p == '\0')
+        return 0;
+    }
+  }
+  if (count == 1) {
+    *out_ip = parts[0];
+    return 1;
+  }
+  if (count == 2) {
+    if (parts[0] > 0xFFu || parts[1] > 0xFFFFFFu)
+      return 0;
+    *out_ip = (parts[0] << 24) | parts[1];
+    return 1;
+  }
+  if (count == 3) {
+    if (parts[0] > 0xFFu || parts[1] > 0xFFu || parts[2] > 0xFFFFu)
+      return 0;
+    *out_ip = (parts[0] << 24) | (parts[1] << 16) | parts[2];
+    return 1;
+  }
+  if (parts[0] > 0xFFu || parts[1] > 0xFFu || parts[2] > 0xFFu ||
+      parts[3] > 0xFFu)
+    return 0;
+  *out_ip = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+  return 1;
+}
+
+static inline pb_host_scope pb_ng_classify_ipv4_u32(uint32_t ip) {
+  const uint32_t a = (ip >> 24) & 0xFFu;
+  const uint32_t b = (ip >> 16) & 0xFFu;
+  // 0.0.0.0/8 ("this host" / 0.0.0.0 bind trick) & 127.0.0.0/8 (loopback)
+  if (a == 0u || a == 127u)
+    return PB_HOST_LOOPBACK;
+  // RFC1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+  if (a == 10u)
+    return PB_HOST_PRIVATE;
+  if (a == 172u && b >= 16u && b <= 31u)
+    return PB_HOST_PRIVATE;
+  if (a == 192u && b == 168u)
+    return PB_HOST_PRIVATE;
+  // Link-local 169.254.0.0/16 (incl. cloud metadata 169.254.169.254)
+  if (a == 169u && b == 254u)
+    return PB_HOST_PRIVATE;
+  // CGNAT / Shared Address Space 100.64.0.0/10 (Tailscale/ISP LAN)
+  if (a == 100u && b >= 64u && b <= 127u)
+    return PB_HOST_PRIVATE;
+  return PB_HOST_PUBLIC;
+}
+
+static inline int pb_ng_parse_ipv6(const char *host, uint8_t out[16]) {
+  if (!host || strchr(host, ':') == NULL)
+    return 0;
+  uint16_t words[8] = {0};
+  int nwords = 0;
+  int dbl_idx = -1;
+  const char *p = host;
+  // Strip optional zone ID (%eth0).
+  const char *end = host + strlen(host);
+  const char *pct = strchr(host, '%');
+  if (pct)
+    end = pct;
+
+  if (p + 1 < end && p[0] == ':' && p[1] == ':') {
+    dbl_idx = 0;
+    p += 2;
+  }
+  while (p < end) {
+    if (nwords >= 8)
+      return 0;
+    // Check for embedded IPv4 tail (e.g. ::ffff:127.0.0.1).
+    const char *seg_end = p;
+    int has_dot = 0;
+    while (seg_end < end && *seg_end != ':') {
+      if (*seg_end == '.')
+        has_dot = 1;
+      ++seg_end;
+    }
+    if (has_dot) {
+      if (seg_end != end || nwords > 6)
+        return 0;
+      char v4buf[64];
+      size_t v4len = (size_t)(end - p);
+      if (v4len == 0 || v4len >= sizeof(v4buf))
+        return 0;
+      memcpy(v4buf, p, v4len);
+      v4buf[v4len] = '\0';
+      uint32_t v4 = 0;
+      if (!pb_ng_parse_ipv4(v4buf, &v4))
+        return 0;
+      words[nwords++] = (uint16_t)((v4 >> 16) & 0xFFFFu);
+      words[nwords++] = (uint16_t)(v4 & 0xFFFFu);
+      p = end;
+      break;
+    }
+    size_t slen = (size_t)(seg_end - p);
+    if (slen == 0 || slen > 4)
+      return 0;
+    uint16_t w = 0;
+    for (size_t i = 0; i < slen; ++i) {
+      int hv = pb_ng_hex_val(p[i]);
+      if (hv < 0)
+        return 0;
+      w = (uint16_t)((w << 4) | (uint16_t)hv);
+    }
+    words[nwords++] = w;
+    p = seg_end;
+    if (p < end) {
+      ++p; // skip ':'
+      if (p < end && *p == ':') {
+        if (dbl_idx >= 0)
+          return 0;
+        dbl_idx = nwords;
+        ++p;
+      } else if (p == end) {
+        return 0;
+      }
+    }
+  }
+  uint16_t full[8] = {0};
+  if (dbl_idx >= 0) {
+    int tail = nwords - dbl_idx;
+    if (nwords > 8)
+      return 0;
+    for (int i = 0; i < dbl_idx; ++i)
+      full[i] = words[i];
+    for (int i = 0; i < tail; ++i)
+      full[8 - tail + i] = words[dbl_idx + i];
+  } else {
+    if (nwords != 8)
+      return 0;
+    for (int i = 0; i < 8; ++i)
+      full[i] = words[i];
+  }
+  for (int i = 0; i < 8; ++i) {
+    out[i * 2] = (uint8_t)((full[i] >> 8) & 0xFFu);
+    out[i * 2 + 1] = (uint8_t)(full[i] & 0xFFu);
+  }
+  return 1;
+}
+
+static inline int pb_ng_has_suffix(const char *host, const char *suffix) {
+  size_t hlen = strlen(host);
+  size_t slen = strlen(suffix);
+  return hlen > slen && pb_ng_strcaseeq(host + hlen - slen, suffix);
+}
+
+static inline pb_host_scope pb_net_classify_host_name(const char *host) {
+  if (!host || host[0] == '\0')
+    return PB_HOST_UNKNOWN;
+  if (pb_ng_strcaseeq(host, "localhost") ||
+      pb_ng_has_suffix(host, ".localhost") ||
+      pb_ng_strcaseeq(host, "ip6-localhost") ||
+      pb_ng_strcaseeq(host, "ip6-loopback"))
+    return PB_HOST_LOOPBACK;
+  if (pb_ng_has_suffix(host, ".local") ||
+      pb_ng_has_suffix(host, ".internal") ||
+      pb_ng_has_suffix(host, ".home.arpa") ||
+      pb_ng_has_suffix(host, ".lan"))
+    return PB_HOST_PRIVATE;
+
+  uint32_t v4 = 0;
+  if (pb_ng_parse_ipv4(host, &v4))
+    return pb_ng_classify_ipv4_u32(v4);
+
+  uint8_t v6[16];
+  if (pb_ng_parse_ipv6(host, v6)) {
+    int all_zero = 1;
+    for (int i = 0; i < 15; ++i) {
+      if (v6[i] != 0) {
+        all_zero = 0;
+        break;
+      }
+    }
+    // :: (unspecified) and ::1 (loopback)
+    if (all_zero && (v6[15] == 0u || v6[15] == 1u))
+      return PB_HOST_LOOPBACK;
+    // IPv4-mapped IPv6 ::ffff:a.b.c.d (RFC 4291)
+    int is_v4mapped = 1;
+    for (int i = 0; i < 10; ++i) {
+      if (v6[i] != 0) {
+        is_v4mapped = 0;
+        break;
+      }
+    }
+    if (is_v4mapped && v6[10] == 0xFFu && v6[11] == 0xFFu) {
+      uint32_t mapped = ((uint32_t)v6[12] << 24) | ((uint32_t)v6[13] << 16) |
+                        ((uint32_t)v6[14] << 8) | (uint32_t)v6[15];
+      return pb_ng_classify_ipv4_u32(mapped);
+    }
+    // Unique Local Addresses fc00::/7
+    if ((v6[0] & 0xFEu) == 0xFCu)
+      return PB_HOST_PRIVATE;
+    // Link-Local fe80::/10
+    if (v6[0] == 0xFEu && (v6[1] & 0xC0u) == 0x80u)
+      return PB_HOST_PRIVATE;
+    return PB_HOST_PUBLIC;
+  }
+
+  // Bare single-label intranet hostnames without dots (e.g. "router", "nas").
+  if (strchr(host, '.') == NULL)
+    return PB_HOST_PRIVATE;
+  return PB_HOST_PUBLIC;
+}
+
+static inline pb_host_scope pb_net_classify_url(const char *url) {
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return PB_HOST_UNKNOWN;
+  return pb_net_classify_host_name(host);
+}
+
+// #1: Block public origins from probing loopback (127/8, ::1, 0.0.0.0,
+// localhost) or private LAN (RFC1918, link-local, ULA, *.local) endpoints.
+// Direct top-level user navigation to http://localhost:PORT/ remains allowed
+// when there is no public initiator (e.g. typed in address bar or local page).
+static inline int pb_net_should_block_local_access(
+    const char *initiator_url, const char *target_url, int is_main_frame,
+    const pb_engine_policy *pol) {
+  if (!pol || !pol->block_local_network_access || !target_url)
+    return 0;
+  pb_host_scope dst = pb_net_classify_url(target_url);
+  if (dst != PB_HOST_LOOPBACK && dst != PB_HOST_PRIVATE)
+    return 0;
+  pb_host_scope src =
+      (initiator_url && initiator_url[0] != '\0')
+          ? pb_net_classify_url(initiator_url)
+          : PB_HOST_UNKNOWN;
+  if (src == PB_HOST_PUBLIC)
+    return 1;
+  // Subresource/XHR/WebSocket to loopback/LAN with missing initiator on a
+  // non-main-frame request is suspicious unless main frame is itself local.
+  if (!is_main_frame && src == PB_HOST_UNKNOWN)
+    return 0;
+  return 0;
+}
+
+// #2: Detect speculative prefetch / prerender requests before they hit network.
+static inline int pb_net_is_speculative_request(
+    const char *sec_purpose_hdr, const char *purpose_hdr, int is_prefetch_type,
+    const pb_engine_policy *pol) {
+  if (!pol || !pol->block_speculation_prefetch)
+    return 0;
+  if (is_prefetch_type)
+    return 1;
+  if (sec_purpose_hdr &&
+      (pb_ng_strcasecontains(sec_purpose_hdr, "prefetch") ||
+       pb_ng_strcasecontains(sec_purpose_hdr, "prerender")))
+    return 1;
+  if (purpose_hdr &&
+      (pb_ng_strcasecontains(purpose_hdr, "prefetch") ||
+       pb_ng_strcasecontains(purpose_hdr, "prerender")))
+    return 1;
+  return 0;
+}
+
+// #2 & #3: Response headers that should be stripped to kill out-of-band NEL /
+// Reporting collectors and Alt-Svc / QUIC tracking or proxy bypass.
+static inline int pb_net_should_strip_response_header(
+    const char *header_name, const pb_engine_policy *pol) {
+  if (!header_name || header_name[0] == '\0' || !pol)
+    return 0;
+  if (pol->block_speculation_prefetch) {
+    if (pb_ng_strcaseeq(header_name, "NEL") ||
+        pb_ng_strcaseeq(header_name, "Report-To") ||
+        pb_ng_strcaseeq(header_name, "Reporting-Endpoints") ||
+        pb_ng_strcaseeq(header_name, "Speculation-Rules"))
+      return 1;
+  }
+  if (pol->harden_tls_hsts_altsvc) {
+    if (pb_ng_strcaseeq(header_name, "Alt-Svc"))
+      return 1;
+  }
+  return 0;
+}
+
+// #4: Resolve effective per-container proxy override (NULL/empty means inherit
+// global proxy policy; "direct" forces direct connection for that container).
+static inline const char *pb_net_container_proxy_rule(
+    const pb_engine_policy *pol, const char *container_key) {
+  if (!pol || !container_key || container_key[0] == '\0')
+    return "";
+  if (strcmp(container_key, "personal") == 0)
+    return pol->container_proxy_personal;
+  if (strcmp(container_key, "work") == 0)
+    return pol->container_proxy_work;
+  if (strcmp(container_key, "banking") == 0)
+    return pol->container_proxy_banking;
+  if (strcmp(container_key, "shopping") == 0)
+    return pol->container_proxy_shopping;
+  return "";
+}
+
+static inline int pb_net_has_active_proxy(const pb_engine_policy *pol,
+                                          const char *container_key) {
+  if (!pol)
+    return 0;
+  const char *crule = pb_net_container_proxy_rule(pol, container_key);
+  if (crule && crule[0] != '\0')
+    return pb_ng_strcaseeq(crule, "direct") ? 0 : 1;
+  return (pol->proxy_mode == 3 && pol->proxy_server[0] != '\0') ||
+         (pol->proxy_mode == 4 && pol->proxy_pac_url[0] != '\0') ||
+         pol->proxy_mode == 1 || pol->proxy_mode == 2;
+}
+
+// #5: Cross-site bounce-tracker intermediary detection (FNV-1a hashed hosts).
+static inline int pb_net_is_bounce_tracker_host(const char *host) {
+  if (!host || host[0] == '\0')
+    return 0;
+  static const uint64_t kBounceHashes[] = {
+      0x24c97943fda64f54ULL, // l.fb
+      0x0f9344119fa2c23bULL, // lm.fb
+      0x12acff8e5f7c6b96ULL, // l.ig
+      0x0ee6daee0427b3e9ULL, // t.co
+      0x5080a189ce33477dULL, // lnkd.in
+      0x31e91798a8692b80ULL, // out.rdt
+      0xb6df8ce540949623ULL, // away.vk
+      0xde0399e96201179dULL, // r.mail
+      0x5ca81d59ffa7176fULL, // go.redirectingat
+      0xb4ca869712055d0fULL, // click.linksynergy
+      0x63c3c2b975700703ULL, // awstrack
+      0xdc8c04cd127775cdULL, // dc
+      0x9847d46001a28d70ULL, // gads
+      0xe2a96c819523a5acULL, // mandrill
+      0x3e1294408e2af7aaULL, // sendgrid
+      0x2452d9b30683c1c4ULL, // list-manage
+      0xa467df978048aee0ULL, // klclick
+      0xbdb9924007b5ce9dULL, // pstmrk
+  };
+  const char *p = host;
+  while (*p != '\0') {
+    size_t rem = strlen(p);
+    uint64_t h = pb_ng_fnv1a64(p, rem);
+    for (size_t i = 0; i < sizeof(kBounceHashes) / sizeof(kBounceHashes[0]);
+         ++i) {
+      if (h == kBounceHashes[i])
+        return 1;
+    }
+    const char *dot = strchr(p, '.');
+    if (!dot)
+      break;
+    p = dot + 1;
+  }
+  return 0;
+}
+
+static inline int pb_net_is_bounce_tracker_url(const char *url) {
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return 0;
+  return pb_net_is_bounce_tracker_host(host);
+}
+
+static inline int pb_ng_is_tracking_param(const char *key, size_t klen) {
+  if (!key || klen == 0)
+    return 0;
+  // Prefix families: utm_*, mtm_*, pk_*, hsc_*
+  if ((klen > 4 && pb_ng_strncaseeq(key, "utm_", 4)) ||
+      (klen > 4 && pb_ng_strncaseeq(key, "mtm_", 4)) ||
+      (klen > 3 && pb_ng_strncaseeq(key, "pk_", 3)))
+    return 1;
+  static const char *const kParams[] = {
+      "fbclid",       "gclid",       "gbraid",     "wbraid",
+      "dclid",        "gclsrc",      "yclid",      "ysclid",
+      "ymclid",       "_openstat",   "mc_cid",     "mc_eid",
+      "msclkid",      "ttclid",      "twclid",     "igshid",
+      "igsh",         "si",          "spm",        "scm",
+      "_hsenc",       "_hsmi",       "hsCtaTracking", "mkt_tok",
+      "vero_id",      "vero_conv",   "oly_enc_id", "oly_anon_id",
+      "wickedid",     "ref_src",     "ref_url",    "s_cid",
+      "rb_clickid",   "epik",        "scid",       "irclickid",
+      "_gl",          "_ga",         "srsltid",    "igshid",
+      "li_fat_id",    "s_kwcid",     "trk_contact","trk_msg",
+      "trk_module",   "trk_sid",     "ef_id",      "zanpid",
+      "ndclid",       "wprov",       "fb_action_ids", "fb_action_types",
+      "fb_source",    "fb_ref",
+  };
+  for (size_t i = 0; i < sizeof(kParams) / sizeof(kParams[0]); ++i) {
+    if (strlen(kParams[i]) == klen && pb_ng_strncaseeq(key, kParams[i], klen))
+      return 1;
+  }
+  return 0;
+}
+
+static inline size_t pb_ng_percent_decode(const char *src, size_t slen,
+                                          char *dst, size_t dcap) {
+  if (!src || !dst || dcap == 0)
+    return 0;
+  size_t out = 0;
+  for (size_t i = 0; i < slen && out + 1 < dcap; ++i) {
+    if (src[i] == '%' && i + 2 < slen && pb_ng_is_hex(src[i + 1]) &&
+        pb_ng_is_hex(src[i + 2])) {
+      int hi = pb_ng_hex_val(src[i + 1]);
+      int lo = pb_ng_hex_val(src[i + 2]);
+      unsigned char ch = (unsigned char)((hi << 4) | lo);
+      if (ch < 0x20u || ch == 0x7Fu)
+        return 0; // reject control chars / CRLF injection
+      dst[out++] = (char)ch;
+      i += 2;
+    } else if (src[i] == '+') {
+      dst[out++] = ' ';
+    } else {
+      dst[out++] = src[i];
+    }
+  }
+  dst[out] = '\0';
+  return out;
+}
+
+// #5: Unwrap known bounce-tracker redirect URLs (e.g. ?u=https%3A%2F%2F...)
+// and strip tracking query parameters in one pass. Returns the number of
+// removed/unwrapped tracking elements (> 0 iff out_url differs from url).
+static inline int pb_net_clean_url(const char *url, char *out_url,
+                                   size_t out_cap,
+                                   const pb_engine_policy *pol) {
+  if (!url || !out_url || out_cap < 8 || !pol || !pol->strip_tracking_params)
+    return 0;
+  if (!pb_ng_strncaseeq(url, "http://", 7) &&
+      !pb_ng_strncaseeq(url, "https://", 8))
+    return 0;
+
+  char work[2048];
+  int changes = 0;
+  size_t ulen = strlen(url);
+  if (ulen >= sizeof(work))
+    return 0;
+  memcpy(work, url, ulen + 1);
+
+  // Step A: If URL is a known bounce-tracker wrapper with ?u= / ?url= / ?to= /
+  // ?target= pointing to an http(s) URL, unwrap directly to the target URL.
+  if (pb_net_is_bounce_tracker_url(work)) {
+    const char *q = strchr(work, '?');
+    if (q) {
+      const char *frag = strchr(q, '#');
+      const char *qend = frag ? frag : (work + strlen(work));
+      const char *p = q + 1;
+      while (p < qend) {
+        const char *amp = p;
+        while (amp < qend && *amp != '&')
+          ++amp;
+        const char *eq = p;
+        while (eq < amp && *eq != '=')
+          ++eq;
+        if (eq < amp) {
+          size_t klen = (size_t)(eq - p);
+          if ((klen == 1 && pb_ng_strncaseeq(p, "u", 1)) ||
+              (klen == 2 && pb_ng_strncaseeq(p, "to", 2)) ||
+              (klen == 3 && pb_ng_strncaseeq(p, "url", 3)) ||
+              (klen == 6 && pb_ng_strncaseeq(p, "target", 6))) {
+            char decoded[2048];
+            size_t dlen = pb_ng_percent_decode(eq + 1, (size_t)(amp - (eq + 1)),
+                                               decoded, sizeof(decoded));
+            if (dlen >= 10 && (pb_ng_strncaseeq(decoded, "https://", 8) ||
+                               pb_ng_strncaseeq(decoded, "http://", 7))) {
+              // Never unwrap a public bounce tracker into a local/LAN target!
+              pb_host_scope target_scope = pb_net_classify_url(decoded);
+              if (target_scope == PB_HOST_PUBLIC) {
+                memcpy(work, decoded, dlen + 1);
+                changes++;
+                break;
+              }
+            }
+          }
+        }
+        p = (amp < qend) ? (amp + 1) : qend;
+      }
+    }
+  }
+
+  // Step B: Strip known tracking query parameters while preserving order and
+  // #fragment.
+  const char *q = strchr(work, '?');
+  if (!q) {
+    if (changes > 0) {
+      size_t wlen = strlen(work);
+      if (wlen < out_cap) {
+        memcpy(out_url, work, wlen + 1);
+        return changes;
+      }
+    }
+    return 0;
+  }
+
+  const char *frag = strchr(q, '#');
+  const char *qend = frag ? frag : (work + strlen(work));
+  size_t base_len = (size_t)(q - work);
+  if (base_len + 1 >= out_cap)
+    return 0;
+
+  char rebuilt[2048];
+  if (base_len >= sizeof(rebuilt))
+    return 0;
+  memcpy(rebuilt, work, base_len);
+  size_t pos = base_len;
+  int kept_any = 0;
+
+  const char *p = q + 1;
+  while (p < qend) {
+    const char *amp = p;
+    while (amp < qend && *amp != '&')
+      ++amp;
+    const char *eq = p;
+    while (eq < amp && *eq != '=')
+      ++eq;
+    size_t klen = (size_t)(eq - p);
+    size_t plen = (size_t)(amp - p);
+    if (plen > 0 && pb_ng_is_tracking_param(p, klen)) {
+      changes++;
+    } else if (plen > 0) {
+      if (pos + 1 + plen >= sizeof(rebuilt))
+        return 0;
+      rebuilt[pos++] = kept_any ? '&' : '?';
+      memcpy(rebuilt + pos, p, plen);
+      pos += plen;
+      kept_any = 1;
+    }
+    p = (amp < qend) ? (amp + 1) : qend;
+  }
+  if (frag) {
+    size_t flen = strlen(frag);
+    if (pos + flen >= sizeof(rebuilt))
+      return 0;
+    memcpy(rebuilt + pos, frag, flen);
+    pos += flen;
+  }
+  rebuilt[pos] = '\0';
+
+  if (changes <= 0 || pos >= out_cap)
+    return 0;
+  memcpy(out_url, rebuilt, pos + 1);
+  return changes;
+}
+
+#endif // PB_NET_GUARD_H

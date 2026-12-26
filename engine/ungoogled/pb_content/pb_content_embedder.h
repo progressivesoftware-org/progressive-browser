@@ -41,6 +41,8 @@ namespace pb_content {
 // Thread-safe global privacy & content policy mirrored from pb_engine_apply_policy().
 pb_engine_policy SnapshotPolicy();
 void StorePolicy(const pb_engine_policy &policy);
+void SetPendingPartitionContainer(const std::string &container_key);
+std::string ConsumePendingPartitionContainer();
 
 // Minimal ContentClient backed by pb_content.pak via ui::ResourceBundle.
 class PbContentClient final : public content::ContentClient {
@@ -107,6 +109,14 @@ class PbContentBrowserClient final : public content::ContentBrowserClient {
       std::optional<int64_t> navigation_id) override;
 
   bool ShouldEnableStrictSiteIsolation() override;
+
+  void ConfigureNetworkContextParams(
+      content::BrowserContext *context,
+      bool in_memory,
+      const base::FilePath &relative_partition_path,
+      network::mojom::NetworkContextParams *network_context_params,
+      cert_verifier::mojom::CertVerifierCreationParams
+          *cert_verifier_creation_params) override;
 };
 
 // ContentMainDelegate configuring ungoogled + profile-specific switches

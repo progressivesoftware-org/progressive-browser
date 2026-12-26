@@ -43,6 +43,14 @@ if [ "${PB_TARGET:-}" != "linux-cef" ] && [ -d "${REPO_PB_CONTENT}" ] && [ -d "$
       echo "Synced updated pb_content/${f} into resumed source tree"
     fi
   done
+  REPO_SRC_ENGINE="${SCRIPT_DIR}/../../../src/engine"
+  mkdir -p "${SRC_DIR}/pb_content/include"
+  for h in pb_engine_capi.h pb_features.h pb_image_filter.h pb_net_guard.h; do
+    if [ -f "${REPO_SRC_ENGINE}/${h}" ] && ! cmp -s "${REPO_SRC_ENGINE}/${h}" "${SRC_DIR}/pb_content/include/${h}"; then
+      cp -f "${REPO_SRC_ENGINE}/${h}" "${SRC_DIR}/pb_content/include/${h}"
+      echo "Synced updated include/${h} into resumed source tree"
+    fi
+  done
   # Ensure resumed direct //content/ shared-library builds disable
   # PartitionAlloc malloc interposition (avoids IsManagedByPartitionAlloc crashes
   # when libpb_content.so is dlopen()'d into a glibc/Bionic host executable).

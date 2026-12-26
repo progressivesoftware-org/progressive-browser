@@ -6,6 +6,7 @@
 #include "pb_engine_capi.h"
 #include "pb_features.h"
 #include "pb_image_filter.h"
+#include "pb_net_guard.h"
 
 #include <limits.h>
 #include <math.h>
@@ -122,6 +123,16 @@ static pb_engine_policy g_policy = {
     .image_block_bmp_ico = 0,
     .image_filter_strip_accept = 1,
     .image_blocked_extensions = "",
+    .block_local_network_access = 1,
+    .block_speculation_prefetch = 1,
+    .harden_tls_hsts_altsvc = 1,
+    .proxy_fail_closed = 1,
+    .strip_tracking_params = 1,
+    .block_bounce_tracking = 1,
+    .container_proxy_personal = "",
+    .container_proxy_work = "",
+    .container_proxy_banking = "",
+    .container_proxy_shopping = "",
     .profile_key_file = "",
 };
 
@@ -324,18 +335,36 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-disable-audio-noise");
   if (!pol.fp_resist_fingerprinting || !pol.fp_cap_hardware)
     append_switch(command_line, "pb-disable-hw-cap");
-  if (getenv("WAYLAND_DISPLAY") != NULL) {
-    append_switch(command_line, "disable-vulkan");
-    append_switch_value(
-        command_line, "disable-features",
-        "Vulkan,HardwareMediaKeyHandling,MediaSessionService,"
-        "GlobalMediaControls,UseSecretPortal");
-  } else {
-    append_switch_value(
-        command_line, "disable-features",
-        "HardwareMediaKeyHandling,MediaSessionService,"
-        "GlobalMediaControls,UseSecretPortal");
+  // Block 1 Chromium Critique hardening switches (#2, #3, #4).
+  if (!pol.block_speculation_prefetch)
+    append_switch(command_line, "pb-allow-speculation-rules");
+  if (!pol.harden_tls_hsts_altsvc) {
+    append_switch(command_line, "pb-allow-tls-resumption");
+    append_switch(command_line, "pb-allow-hsts-persist");
+    append_switch(command_line, "pb-allow-altsvc");
   }
+  const int any_proxy =
+      pb_net_has_active_proxy(&pol, NULL) ||
+      pol.container_proxy_personal[0] != '\0' ||
+      pol.container_proxy_work[0] != '\0' ||
+      pol.container_proxy_banking[0] != '\0' ||
+      pol.container_proxy_shopping[0] != '\0';
+  if (pol.proxy_fail_closed && any_proxy)
+    append_switch(command_line, "disable-quic");
+  char dis_feats[512] = "";
+  snprintf(dis_feats, sizeof(dis_feats),
+           "%sHardwareMediaKeyHandling,MediaSessionService,"
+           "GlobalMediaControls,UseSecretPortal%s",
+           getenv("WAYLAND_DISPLAY") != NULL ? "Vulkan," : "",
+           pol.block_speculation_prefetch
+               ? ",PrefetchUseContentRefactor,Prerender2,"
+                 "SpeculationRulesPrefetchProxy,"
+                 "Prerender2FallbackPrefetchSpecRules,"
+                 "SearchEnginePreconnect2,NetworkErrorLogging,Reporting"
+               : "");
+  if (getenv("WAYLAND_DISPLAY") != NULL)
+    append_switch(command_line, "disable-vulkan");
+  append_switch_value(command_line, "disable-features", dis_feats);
   if (g_software_mode) {
     append_switch(command_line, "disable-gpu");
     append_switch(command_line, "disable-gpu-compositing");
@@ -1287,7 +1316,54 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         pol.tracking_protection == 3
             ? (pol.block_tracking_content ? 1 : 0)
             : pol.tracking_protection;
-    if (pol.block_hyperlink_auditing && rtype == RT_PING) {
+
+    // #1: Block public origins from probing loopback / RFC1918 / 0.0.0.0.
+    char init_url_buf[2048] = "";
+    {
+      cef_string_userfree_t ref_s = request->get_referrer_url(request);
+      if (ref_s && ref_s->length > 0)
+        copy_cef_string_to_buf(ref_s, init_url_buf, sizeof(init_url_buf));
+      if (ref_s)
+        cef_string_userfree_free(ref_s);
+      if (init_url_buf[0] == '\0' && rtype != RT_MAIN_FRAME) {
+        pthread_mutex_lock(&tab->mu);
+        snprintf(init_url_buf, sizeof(init_url_buf), "%s", tab->state.url);
+        pthread_mutex_unlock(&tab->mu);
+      }
+    }
+    // #2: Detect speculative prefetch / prerender headers.
+    char sec_purpose_buf[128] = "";
+    char purpose_buf[128] = "";
+    if (pol.block_speculation_prefetch) {
+      cef_string_t spk = {0}, pk = {0};
+      set_cef_string(&spk, "Sec-Purpose");
+      set_cef_string(&pk, "Purpose");
+      cef_string_userfree_t spv = request->get_header_by_name(request, &spk);
+      cef_string_userfree_t pv = request->get_header_by_name(request, &pk);
+      copy_cef_string_to_buf(spv, sec_purpose_buf, sizeof(sec_purpose_buf));
+      copy_cef_string_to_buf(pv, purpose_buf, sizeof(purpose_buf));
+      if (spv)
+        cef_string_userfree_free(spv);
+      if (pv)
+        cef_string_userfree_free(pv);
+      cef_string_clear(&spk);
+      cef_string_clear(&pk);
+    }
+
+    if (pb_net_should_block_local_access(
+            init_url_buf, url_buf, rtype == RT_MAIN_FRAME ? 1 : 0, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_local_requests++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pb_net_is_speculative_request(
+                   sec_purpose_buf, purpose_buf,
+                   rtype == RT_PREFETCH ? 1 : 0, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pol.block_hyperlink_auditing && rtype == RT_PING) {
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
@@ -1304,6 +1380,22 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else {
+      // #5: Strip link-decoration tracking query params & unwrap bounce links.
+      if (rtype == RT_MAIN_FRAME && pol.strip_tracking_params) {
+        char cleaned_url[2048] = "";
+        int stripped = pb_net_clean_url(url_buf, cleaned_url,
+                                        sizeof(cleaned_url), &pol);
+        if (stripped > 0) {
+          cef_string_t cl_s = {0};
+          set_cef_string(&cl_s, cleaned_url);
+          request->set_url(request, &cl_s);
+          cef_string_clear(&cl_s);
+          snprintf(url_buf, sizeof(url_buf), "%s", cleaned_url);
+          pthread_mutex_lock(&tab->mu);
+          tab->state.stripped_tracking_params += stripped;
+          pthread_mutex_unlock(&tab->mu);
+        }
+      }
       // Layer 2: HTTP Accept header negotiation for image requests so CDNs
       // serve allowed fallback formats instead of blocked ones.
       if (img_kind == PB_IMG_REQ_IMAGE) {
@@ -1393,8 +1485,35 @@ static int CEF_CALLBACK resreq_on_resource_response(
     cef_resource_request_handler_t *self, cef_browser_t *browser,
     cef_frame_t *frame, cef_request_t *request, cef_response_t *response) {
   pb_engine_tab *tab = ((pb_resreq_wrap *)self)->owner;
-  if (request && response)
+  if (request && response) {
+    // #5: Bounce-tracking intermediary mitigation — clear cookies set by known
+    // cross-site redirectors on 3xx responses.
+    pb_engine_policy pol = snapshot_policy();
+    int status = response->get_status(response);
+    if (pol.block_bounce_tracking && status >= 300 && status < 400) {
+      cef_string_userfree_t u = request->get_url(request);
+      char url_buf[2048] = "";
+      copy_cef_string_to_buf(u, url_buf, sizeof(url_buf));
+      if (u)
+        cef_string_userfree_free(u);
+      if (pb_net_is_bounce_tracker_url(url_buf)) {
+        cef_request_context_t *rctx =
+            cef_request_context_get_global_context();
+        if (rctx) {
+          cef_cookie_manager_t *cm = rctx->get_cookie_manager(rctx, NULL);
+          if (cm) {
+            cef_string_t cu = {0};
+            set_cef_string(&cu, url_buf);
+            cm->delete_cookies(cm, &cu, NULL, NULL);
+            cef_string_clear(&cu);
+            cm->base.release(&cm->base);
+          }
+          rctx->base.base.release(&rctx->base.base);
+        }
+      }
+    }
     pb_ext_on_resource_response(tab, request, response);
+  }
   if (response)
     response->base.release(&response->base);
   if (request)
@@ -1826,7 +1945,8 @@ static void set_pref_proxy(cef_preference_manager_t *pm, int mode,
 }
 
 static void apply_prefs_to_context(cef_request_context_t *ctx,
-                                   const pb_engine_policy *pol) {
+                                   const pb_engine_policy *pol,
+                                   const char *container_key) {
   if (!ctx || !pol)
     return;
   cef_preference_manager_t *pm = &ctx->base;
@@ -1840,9 +1960,15 @@ static void apply_prefs_to_context(cef_request_context_t *ctx,
                pol->javascript_enabled ? 1 : 2);
   set_pref_int(pm, "profile.default_content_setting_values.images",
                pol->image_block_all ? 2 : 1);
+  const int proxied = pb_net_has_active_proxy(pol, container_key);
   set_pref_str(pm, "webrtc.ip_handling_policy",
-               pol->webrtc_disable_non_proxied_udp ? "disable_non_proxied_udp"
-                                                   : "default");
+               (pol->webrtc_disable_non_proxied_udp ||
+                (pol->proxy_fail_closed && proxied))
+                   ? "disable_non_proxied_udp"
+                   : "default");
+  // Disable Chromium network prediction / preconnect when Critique #2 is on.
+  set_pref_int(pm, "net.network_prediction_options",
+               pol->block_speculation_prefetch ? 2 : 0);
   // Permissions (1=Allow, 2=Block, 3=Ask)
   set_pref_int(pm, "profile.default_content_setting_values.geolocation",
                pol->perm_geolocation > 0 ? pol->perm_geolocation : 3);
@@ -1878,9 +2004,19 @@ static void apply_prefs_to_context(cef_request_context_t *ctx,
     set_pref_str(pm, "intl.accept_languages", pol->accept_languages);
   set_pref_bool(pm, "browser.enable_spellchecking", pol->spellcheck_enabled);
   set_pref_bool(pm, "settings.a11y.enable_caret_browsing", pol->caret_browsing);
-  // Network Settings: live Proxy & DNS-over-HTTPS
-  set_pref_proxy(pm, pol->proxy_mode, pol->proxy_server, pol->proxy_pac_url,
-                 pol->proxy_bypass_list);
+  // Network Settings: live per-container or global Proxy & DNS-over-HTTPS (#4)
+  const char *cproxy = pb_net_container_proxy_rule(pol, container_key);
+  if (cproxy && cproxy[0] != '\0') {
+    if (pb_ng_strcaseeq(cproxy, "direct")) {
+      set_pref_proxy(pm, 0, "", "", "");
+    } else {
+      set_pref_proxy(pm, 3, cproxy, "",
+                     pol->proxy_fail_closed ? "" : pol->proxy_bypass_list);
+    }
+  } else {
+    set_pref_proxy(pm, pol->proxy_mode, pol->proxy_server, pol->proxy_pac_url,
+                   pol->proxy_bypass_list);
+  }
   const char *doh_str =
       pol->doh_mode == 3 ? "secure" : (pol->doh_mode >= 1 ? "automatic" : "off");
   set_pref_str(pm, "dns_over_https.mode", doh_str);
@@ -1900,12 +2036,12 @@ void pb_engine_apply_policy(const pb_engine_policy *policy) {
     return;
   cef_request_context_t *global_ctx = cef_request_context_get_global_context();
   if (global_ctx) {
-    apply_prefs_to_context(global_ctx, policy);
+    apply_prefs_to_context(global_ctx, policy, NULL);
     global_ctx->base.base.release(&global_ctx->base.base);
   }
   for (int i = 0; i < PB_MAX_CONTAINERS; ++i) {
     if (g_container_ctx[i])
-      apply_prefs_to_context(g_container_ctx[i], policy);
+      apply_prefs_to_context(g_container_ctx[i], policy, g_container_names[i]);
   }
 }
 
@@ -2005,7 +2141,7 @@ static cef_request_context_t *acquire_container_context(
           pb_ext_get_scheme_factory());
       cef_string_clear(&scheme_s);
       pb_engine_policy pol = snapshot_policy();
-      apply_prefs_to_context(g_container_ctx[idx], &pol);
+      apply_prefs_to_context(g_container_ctx[idx], &pol, g_container_names[idx]);
     }
   }
   if (g_container_ctx[idx])

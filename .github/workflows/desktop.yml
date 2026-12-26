@@ -136,6 +136,12 @@ jobs:
             -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
       - name: Build
         run: cmake --build build-nojs --target progressive-browser --parallel 4
+      - name: Run pure-C11 unit tests (pb_net_guard)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Werror -Isrc/engine \
+            tests/test_pb_net_guard.c -o build-nojs/test_pb_net_guard
+          ./build-nojs/test_pb_net_guard
       - name: Name artifact
         id: called
         run: |

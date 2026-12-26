@@ -74,6 +74,9 @@ long-term architectural goals:
 - [`docs/ENGINE_PIPELINE.md`](docs/ENGINE_PIPELINE.md) — Stage 1b custom
   ungoogled & hardened Chromium engine CI pipeline (free GitHub Actions budget,
   chunked multi-part builds, patch compatibility audit, and domain auditing).
+- [`docs/CHROMIUM_CRITIQUE.md`](docs/CHROMIUM_CRITIQUE.md) — Structured
+  catalog of privacy, security, and architectural critiques against Chromium
+  and their sequential resolution status in Progressive Browser.
 
 ## Repository Conventions
 

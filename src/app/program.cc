@@ -348,6 +348,16 @@ struct program {
         .image_block_bmp_ico = state.prefs.image_block_bmp_ico,
         .image_filter_strip_accept = state.prefs.image_filter_strip_accept,
         .image_blocked_extensions = state.prefs.image_blocked_extensions,
+        .block_local_network_access = state.prefs.block_local_network_access,
+        .block_speculation_prefetch = state.prefs.block_speculation_prefetch,
+        .harden_tls_hsts_altsvc = state.prefs.harden_tls_hsts_altsvc,
+        .proxy_fail_closed = state.prefs.proxy_fail_closed,
+        .strip_tracking_params = state.prefs.strip_tracking_params,
+        .block_bounce_tracking = state.prefs.block_bounce_tracking,
+        .container_proxy_personal = state.prefs.container_proxy_personal,
+        .container_proxy_work = state.prefs.container_proxy_work,
+        .container_proxy_banking = state.prefs.container_proxy_banking,
+        .container_proxy_shopping = state.prefs.container_proxy_shopping,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -2074,6 +2084,76 @@ struct program {
                       : "Host timezone restored — restart to apply.";
               mark_dirty();
             },
+            [&](const toggle_pref_net_guard &r) {
+              switch (r.which) {
+              case 0:
+                state.prefs.block_local_network_access =
+                    !state.prefs.block_local_network_access;
+                state.privacy_feedback =
+                    state.prefs.block_local_network_access
+                        ? "Public -> localhost/LAN access blocking enabled."
+                        : "Public -> localhost/LAN access blocking disabled.";
+                break;
+              case 1:
+                state.prefs.block_speculation_prefetch =
+                    !state.prefs.block_speculation_prefetch;
+                state.privacy_feedback =
+                    state.prefs.block_speculation_prefetch
+                        ? "Speculation Rules, Prefetch & NEL blocking enabled."
+                        : "Speculation Rules & Prefetch allowed (restart for Blink flag).";
+                break;
+              case 2:
+                state.prefs.harden_tls_hsts_altsvc =
+                    !state.prefs.harden_tls_hsts_altsvc;
+                state.privacy_feedback =
+                    state.prefs.harden_tls_hsts_altsvc
+                        ? "TLS resumption, HSTS persistence & Alt-Svc hardened."
+                        : "TLS/HSTS/Alt-Svc hardening relaxed (restart for net flags).";
+                break;
+              case 3:
+                state.prefs.proxy_fail_closed = !state.prefs.proxy_fail_closed;
+                state.privacy_feedback =
+                    state.prefs.proxy_fail_closed
+                        ? "Proxy fail-closed (no UDP/QUIC leak) enabled."
+                        : "Proxy fail-closed disabled.";
+                break;
+              case 4:
+                state.prefs.strip_tracking_params =
+                    !state.prefs.strip_tracking_params;
+                state.privacy_feedback =
+                    state.prefs.strip_tracking_params
+                        ? "Tracking query-parameter stripping enabled."
+                        : "Tracking query-parameter stripping disabled.";
+                break;
+              case 5:
+                state.prefs.block_bounce_tracking =
+                    !state.prefs.block_bounce_tracking;
+                state.privacy_feedback =
+                    state.prefs.block_bounce_tracking
+                        ? "Bounce-tracking cookie clearing enabled."
+                        : "Bounce-tracking protection disabled.";
+                break;
+              default:
+                break;
+              }
+              sync_engine_policy();
+              mark_dirty();
+            },
+            [&](const set_container_proxy &r) {
+              if (r.container == "personal")
+                state.prefs.container_proxy_personal = r.rule;
+              else if (r.container == "work")
+                state.prefs.container_proxy_work = r.rule;
+              else if (r.container == "banking")
+                state.prefs.container_proxy_banking = r.rule;
+              else if (r.container == "shopping")
+                state.prefs.container_proxy_shopping = r.rule;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  "Container '" + r.container + "' proxy: " +
+                  (r.rule.empty() ? "(inherit global)" : r.rule);
+              mark_dirty();
+            },
             [&](const cycle_permission &r) {
               const auto next_ask_block_allow = [](int cur) {
                 if (cur == 3) return 2; // Ask -> Block
@@ -2173,6 +2253,8 @@ struct program {
       one.blocked_images = snap->blocked_images;
       one.blocked_popups = snap->blocked_popups;
       one.https_upgrades = snap->https_upgrades;
+      one.blocked_local_requests = snap->blocked_local_requests;
+      one.stripped_tracking_params = snap->stripped_tracking_params;
       if (snap->popup_rev != 0 && snap->popup_rev != one.last_popup_rev) {
         one.last_popup_rev = snap->popup_rev;
         if (!snap->popup_url.empty()) {

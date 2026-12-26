@@ -92,6 +92,8 @@ struct tab {
   int blocked_images = 0;
   int blocked_popups = 0;
   int https_upgrades = 0;
+  int blocked_local_requests = 0;
+  int stripped_tracking_params = 0;
   tab_container container = tab_container::none;
   std::uint64_t last_context_menu_rev = 0;
   std::uint64_t last_popup_rev = 0;
@@ -302,6 +304,18 @@ struct browser_prefs {
   bool image_block_bmp_ico = false;
   bool image_filter_strip_accept = true;
   std::string image_blocked_extensions;
+
+  // Block 1 Chromium Network Hardening (#1 - #5)
+  bool block_local_network_access = true;
+  bool block_speculation_prefetch = true;
+  bool harden_tls_hsts_altsvc = true;
+  bool proxy_fail_closed = true;
+  bool strip_tracking_params = true;
+  bool block_bounce_tracking = true;
+  std::string container_proxy_personal;
+  std::string container_proxy_work;
+  std::string container_proxy_banking;
+  std::string container_proxy_shopping;
 };
 
 struct browser_state {

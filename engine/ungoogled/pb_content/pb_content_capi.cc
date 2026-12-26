@@ -3,6 +3,7 @@
 // ABI directly over Chromium //content/ (full, trimmed, or hardened-no-jit)
 // for both Desktop Linux and Android.
 #include "pb_content_embedder.h"
+#include "pb_net_guard.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -76,7 +77,15 @@ pb_engine_policy g_policy = {
     .webrtc_disable_non_proxied_udp = 1,
     .block_popups = 1,
     .image_filter_strip_accept = 1,
+    .block_local_network_access = 1,
+    .block_speculation_prefetch = 1,
+    .harden_tls_hsts_altsvc = 1,
+    .proxy_fail_closed = 1,
+    .strip_tracking_params = 1,
+    .block_bounce_tracking = 1,
 };
+
+std::string g_pending_partition_container;
 
 PbContentMainDelegate *g_delegate = nullptr;
 content::ContentMainRunner *g_runner = nullptr;
@@ -117,6 +126,18 @@ void StorePolicy(const pb_engine_policy &policy) {
   g_policy = policy;
 }
 
+void SetPendingPartitionContainer(const std::string &container_key) {
+  std::lock_guard<std::mutex> lock(PolicyMutex());
+  g_pending_partition_container = container_key;
+}
+
+std::string ConsumePendingPartitionContainer() {
+  std::lock_guard<std::mutex> lock(PolicyMutex());
+  std::string out = std::move(g_pending_partition_container);
+  g_pending_partition_container.clear();
+  return out;
+}
+
 // ---- PbContentTab ----------------------------------------------------------
 
 PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
@@ -127,6 +148,7 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
       height_(std::max(1, height)) {
   content::WebContents::CreateParams params(ctx);
   if (!container_key.empty() && container_key != "none") {
+    SetPendingPartitionContainer(container_key);
     const auto sp_cfg = content::StoragePartitionConfig::Create(
         ctx, "pb-container", container_key, ctx->IsOffTheRecord());
     params.site_instance =
@@ -134,6 +156,7 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
             ctx, GURL(url), sp_cfg);
   }
   web_contents_ = content::WebContents::Create(params);
+  SetPendingPartitionContainer("");
 #if defined(USE_AURA)
   if (web_contents_) {
     ui::PlatformWindowInitProperties props;
@@ -205,12 +228,20 @@ void PbContentTab::Resize(int width, int height) {
 void PbContentTab::LoadUrl(const std::string &url) {
   if (!web_contents_ || url.empty())
     return;
-  content::NavigationController::LoadURLParams params{GURL(url)};
+  std::string target = url;
+  const pb_engine_policy pol = SnapshotPolicy();
+  char cleaned[2048];
+  const int stripped = pb_net_clean_url(url.c_str(), cleaned, sizeof(cleaned), &pol);
+  if (stripped > 0) {
+    target = cleaned;
+  }
+  content::NavigationController::LoadURLParams params{GURL(target)};
   params.transition_type = ui::PAGE_TRANSITION_TYPED;
   web_contents_->GetController().LoadURLWithParams(params);
   {
     std::lock_guard<std::mutex> lock(mu_);
-    CopyStr(state_.url, sizeof(state_.url), url);
+    CopyStr(state_.url, sizeof(state_.url), target);
+    state_.stripped_tracking_params += stripped;
     state_.loading = 1;
   }
 }

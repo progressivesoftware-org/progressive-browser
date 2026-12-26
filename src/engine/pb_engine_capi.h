@@ -29,6 +29,8 @@ typedef struct pb_engine_tab_state {
   int blocked_images;
   int blocked_popups;
   int https_upgrades;
+  int blocked_local_requests;
+  int stripped_tracking_params;
   uint64_t favicon_rev;
   int favicon_w;
   int favicon_h;
@@ -147,6 +149,17 @@ typedef struct pb_engine_policy {
   int image_block_bmp_ico;
   int image_filter_strip_accept;
   char image_blocked_extensions[512];
+  // Block 1 Chromium Network Critique Hardening (#1 - #5)
+  int block_local_network_access; // #1: block public -> loopback/RFC1918/0.0.0.0
+  int block_speculation_prefetch; // #2: block prefetch/prerender/NEL/Report-To
+  int harden_tls_hsts_altsvc;     // #3: disable TLS resumption & Alt-Svc/QUIC leaks
+  int proxy_fail_closed;          // #4: forbid UDP/QUIC & direct fallback when proxied
+  int strip_tracking_params;      // #5: strip fbclid/gclid/yclid/utm_* & unwrap redirects
+  int block_bounce_tracking;      // #5: clear state of bounce-tracker intermediaries
+  char container_proxy_personal[512]; // #4: optional per-container proxy rule
+  char container_proxy_work[512];
+  char container_proxy_banking[512];
+  char container_proxy_shopping[512];
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 66> fConfigRows{};
+  std::array<config_pref_row, 76> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 66> defs{{
+      const std::array<row_def, 76> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5413,6 +5413,16 @@ struct about_scroll_body : scene::Node {
           {"permissions.image.block_bmp_ico", btxt(state.prefs.image_block_bmp_ico), "Toggle", toggle_pref_image_opt{7}},
           {"permissions.image.strip_accept_header", btxt(state.prefs.image_filter_strip_accept), "Toggle", toggle_pref_image_opt{8}},
           {"permissions.image.blocked_extensions", state.prefs.image_blocked_extensions.empty() ? "(none)" : state.prefs.image_blocked_extensions, "Edit...", open_prefs_dialog{prefs_dialog::perm_images}},
+          {"network.pb.block_local_network_access", btxt(state.prefs.block_local_network_access), "Toggle", toggle_pref_net_guard{0}},
+          {"network.pb.block_speculation_prefetch", btxt(state.prefs.block_speculation_prefetch), "Toggle", toggle_pref_net_guard{1}},
+          {"network.pb.harden_tls_hsts_altsvc", btxt(state.prefs.harden_tls_hsts_altsvc), "Toggle", toggle_pref_net_guard{2}},
+          {"network.pb.proxy_fail_closed", btxt(state.prefs.proxy_fail_closed), "Toggle", toggle_pref_net_guard{3}},
+          {"privacy.query_stripping.enabled", btxt(state.prefs.strip_tracking_params), "Toggle", toggle_pref_net_guard{4}},
+          {"privacy.bounceTrackingProtection.enabled", btxt(state.prefs.block_bounce_tracking), "Toggle", toggle_pref_net_guard{5}},
+          {"privacy.userContext.personal.proxy", state.prefs.container_proxy_personal.empty() ? "(inherit)" : state.prefs.container_proxy_personal, "Cycle", set_container_proxy{"personal", state.prefs.container_proxy_personal.empty() ? "socks5://127.0.0.1:9050" : (state.prefs.container_proxy_personal == "socks5://127.0.0.1:9050" ? "direct" : "")}},
+          {"privacy.userContext.work.proxy", state.prefs.container_proxy_work.empty() ? "(inherit)" : state.prefs.container_proxy_work, "Cycle", set_container_proxy{"work", state.prefs.container_proxy_work.empty() ? "socks5://127.0.0.1:1080" : (state.prefs.container_proxy_work == "socks5://127.0.0.1:1080" ? "direct" : "")}},
+          {"privacy.userContext.banking.proxy", state.prefs.container_proxy_banking.empty() ? "(inherit)" : state.prefs.container_proxy_banking, "Cycle", set_container_proxy{"banking", state.prefs.container_proxy_banking.empty() ? "direct" : ""}},
+          {"privacy.userContext.shopping.proxy", state.prefs.container_proxy_shopping.empty() ? "(inherit)" : state.prefs.container_proxy_shopping, "Cycle", set_container_proxy{"shopping", state.prefs.container_proxy_shopping.empty() ? "socks5://127.0.0.1:9050" : (state.prefs.container_proxy_shopping == "socks5://127.0.0.1:9050" ? "direct" : "")}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();

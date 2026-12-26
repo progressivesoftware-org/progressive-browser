@@ -1,0 +1,102 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Harden TLS session resumption, HSTS persistence, and Alt-Svc caching
+
+Mitigate transport-layer tracking and forensic state leakage (Chromium Critique #3):
+  1. Disable TLS Session Ticket / PSK resumption cache in SSLClientSessionCache
+     by default (opt-in via --pb-allow-tls-resumption).
+  2. Prevent dynamic HSTS entries from persisting to disk in TransportSecurity
+     (eliminates on-disk domain history forensics & persistent HSTS supercookies
+     while retaining static HSTS preload and in-memory session HSTS; opt-in via
+     --pb-allow-hsts-persist).
+  3. Ignore Alt-Svc response headers by default in HttpStreamFactory to block
+     Alt-Svc cache tracking and unexpected QUIC/host redirection (opt-in via
+     --pb-allow-altsvc).
+
+--- a/net/ssl/ssl_client_session_cache.cc
++++ b/net/ssl/ssl_client_session_cache.cc
+@@ -8,6 +8,7 @@
+ #include <tuple>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/containers/flat_set.h"
+ #include "base/memory_coordinator/memory_coordinator_features.h"
+ #include "base/memory_coordinator/traits.h"
+@@ -81,6 +82,10 @@
+ 
+ bssl::UniquePtr<SSL_SESSION> SSLClientSessionCache::Lookup(
+     const Key& cache_key) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-tls-resumption")) {
++    return nullptr;
++  }
+   // Expire stale sessions.
+   lookups_since_flush_++;
+   if (lookups_since_flush_ >= config_.expiration_check_count) {
+@@ -106,6 +111,10 @@
+ void SSLClientSessionCache::Insert(uint64_t generation_number,
+                                    const Key& cache_key,
+                                    bssl::UniquePtr<SSL_SESSION> session) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-tls-resumption")) {
++    return;
++  }
+   if (generation_number != generation_number_) {
+     return;
+   }
+--- a/net/http/transport_security_persister.cc
++++ b/net/http/transport_security_persister.cc
+@@ -12,6 +12,7 @@
+ #include <vector>
+ 
+ #include "base/base64.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+@@ -239,6 +240,10 @@
+   DCHECK(foreground_runner_->RunsTasksInCurrentSequence());
+   DCHECK_EQ(transport_security_state_, state);
+ 
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-hsts-persist")) {
++    return;
++  }
+   writer_.ScheduleWrite(this);
+ }
+ 
+@@ -247,6 +252,13 @@
+   DCHECK(foreground_runner_->RunsTasksInCurrentSequence());
+   DCHECK_EQ(transport_security_state_, state);
+ 
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-hsts-persist")) {
++    if (callback) {
++      std::move(callback).Run();
++    }
++    return;
++  }
+   writer_.RegisterOnNextWriteCallbacks(
+       base::OnceClosure(),
+       base::BindOnce(
+--- a/net/http/http_stream_factory.cc
++++ b/net/http/http_stream_factory.cc
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+@@ -132,6 +133,10 @@
+     const NetworkAnonymizationKey& network_anonymization_key,
+     const HttpResponseHeaders* headers,
+     const url::SchemeHostPort& http_server) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-altsvc")) {
++    return;
++  }
+   if (!headers->HasHeader(kAlternativeServiceHeader))
+     return;
+ 

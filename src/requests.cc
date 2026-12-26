@@ -300,6 +300,13 @@ struct toggle_pref_fp_webgl {};
 struct toggle_pref_fp_audio {};
 struct toggle_pref_fp_hardware {};
 struct toggle_pref_fp_timezone {};
+struct toggle_pref_net_guard {
+  int which = 0; // 0=local_net, 1=speculation, 2=tls_hsts_altsvc, 3=proxy_fail_closed, 4=strip_tracking, 5=bounce_tracking
+};
+struct set_container_proxy {
+  std::string container;
+  std::string rule;
+};
 struct cycle_permission {
   int which = 0; // 0=geo, 1=cam, 2=mic, 3=notif, 4=autoplay, 5=clipboard
 };
@@ -466,6 +473,8 @@ using request = spl::variant<
     toggle_pref_fp_audio,
     toggle_pref_fp_hardware,
     toggle_pref_fp_timezone,
+    toggle_pref_net_guard,
+    set_container_proxy,
     cycle_permission,
     set_config_filter,
     save_profile_now,

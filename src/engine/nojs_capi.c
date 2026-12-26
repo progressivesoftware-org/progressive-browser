@@ -85,6 +85,12 @@ static pb_engine_policy g_nojs_policy = {
     .block_popups = 1,
     .accept_languages = "en-US,en",
     .image_filter_strip_accept = 1,
+    .block_local_network_access = 1,
+    .block_speculation_prefetch = 1,
+    .harden_tls_hsts_altsvc = 1,
+    .proxy_fail_closed = 1,
+    .strip_tracking_params = 1,
+    .block_bounce_tracking = 1,
 };
 
 static int g_nojs_init = 0;
@@ -477,6 +483,8 @@ static void *nojs_loader_thread(void *arg) {
   memset(&doc, 0, sizeof(doc));
   int blocked_imgs = 0;
   int blocked_trk = resp.blocked_tracker ? 1 : 0;
+  int blocked_loc = resp.blocked_local ? 1 : 0;
+  int stripped_q = resp.stripped_params;
 
   if (ok && resp.body) {
     if (strncasecmp(resp.content_type, "text/html", 9) == 0 ||
@@ -505,6 +513,8 @@ static void *nojs_loader_thread(void *arg) {
           }
           if (ir.blocked_tracker)
             blocked_trk++;
+          if (ir.blocked_local)
+            blocked_loc++;
           free(ir.body);
         }
       }
@@ -523,6 +533,8 @@ static void *nojs_loader_thread(void *arg) {
     t->state.https_upgrades += resp.upgraded_https;
     t->state.blocked_images += blocked_imgs;
     t->state.blocked_trackers += blocked_trk;
+    t->state.blocked_local_requests += blocked_loc;
+    t->state.stripped_tracking_params += stripped_q;
     t->http_status = resp.status;
     if (ok) {
       t->doc = doc;

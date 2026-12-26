@@ -95,9 +95,33 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   cmd->AppendSwitch("no-default-browser-check");
 
   const pb_engine_policy pol = SnapshotPolicy();
-  if (pol.webrtc_disable_non_proxied_udp) {
+  const bool any_proxy =
+      (pol.proxy_mode == 3 && pol.proxy_server[0] != '\0') ||
+      (pol.proxy_mode == 4 && pol.proxy_pac_url[0] != '\0') ||
+      pol.container_proxy_personal[0] != '\0' ||
+      pol.container_proxy_work[0] != '\0' ||
+      pol.container_proxy_banking[0] != '\0' ||
+      pol.container_proxy_shopping[0] != '\0';
+  if (pol.webrtc_disable_non_proxied_udp || (pol.proxy_fail_closed && any_proxy)) {
     cmd->AppendSwitchASCII("force-webrtc-ip-handling-policy",
                            "disable_non_proxied_udp");
+  }
+  if (pol.proxy_fail_closed && any_proxy) {
+    cmd->AppendSwitch("disable-quic");
+  }
+  if (pol.block_speculation_prefetch) {
+    cmd->AppendSwitchASCII(
+        "disable-features",
+        "PrefetchUseContentRefactor,Prerender2,SpeculationRulesPrefetchProxy,"
+        "Prerender2FallbackPrefetchSpecRules,SearchEnginePreconnect2,"
+        "NetworkErrorLogging,Reporting");
+  } else {
+    cmd->AppendSwitch("pb-allow-speculation-rules");
+  }
+  if (!pol.harden_tls_hsts_altsvc) {
+    cmd->AppendSwitch("pb-allow-tls-resumption");
+    cmd->AppendSwitch("pb-allow-hsts-persist");
+    cmd->AppendSwitch("pb-allow-altsvc");
   }
 
 #if PB_CONTENT_JITLESS

@@ -559,6 +559,33 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     if (const auto *v = root->get("image_blocked_extensions");
         v && v->as_string())
       state.prefs.image_blocked_extensions = *v->as_string();
+    if (const auto *v = root->get("block_local_network_access");
+        v && v->as_bool())
+      state.prefs.block_local_network_access = *v->as_bool();
+    if (const auto *v = root->get("block_speculation_prefetch");
+        v && v->as_bool())
+      state.prefs.block_speculation_prefetch = *v->as_bool();
+    if (const auto *v = root->get("harden_tls_hsts_altsvc");
+        v && v->as_bool())
+      state.prefs.harden_tls_hsts_altsvc = *v->as_bool();
+    if (const auto *v = root->get("proxy_fail_closed"); v && v->as_bool())
+      state.prefs.proxy_fail_closed = *v->as_bool();
+    if (const auto *v = root->get("strip_tracking_params"); v && v->as_bool())
+      state.prefs.strip_tracking_params = *v->as_bool();
+    if (const auto *v = root->get("block_bounce_tracking"); v && v->as_bool())
+      state.prefs.block_bounce_tracking = *v->as_bool();
+    if (const auto *v = root->get("container_proxy_personal");
+        v && v->as_string())
+      state.prefs.container_proxy_personal = *v->as_string();
+    if (const auto *v = root->get("container_proxy_work");
+        v && v->as_string())
+      state.prefs.container_proxy_work = *v->as_string();
+    if (const auto *v = root->get("container_proxy_banking");
+        v && v->as_string())
+      state.prefs.container_proxy_banking = *v->as_string();
+    if (const auto *v = root->get("container_proxy_shopping");
+        v && v->as_string())
+      state.prefs.container_proxy_shopping = *v->as_string();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -809,7 +836,17 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"image_block_jpeg\": " + bstr(state.prefs.image_block_jpeg) + ",\n";
   prefs_json += "  \"image_block_bmp_ico\": " + bstr(state.prefs.image_block_bmp_ico) + ",\n";
   prefs_json += "  \"image_filter_strip_accept\": " + bstr(state.prefs.image_filter_strip_accept) + ",\n";
-  prefs_json += "  \"image_blocked_extensions\": " + detail::escape_json(state.prefs.image_blocked_extensions) + "\n";
+  prefs_json += "  \"image_blocked_extensions\": " + detail::escape_json(state.prefs.image_blocked_extensions) + ",\n";
+  prefs_json += "  \"block_local_network_access\": " + bstr(state.prefs.block_local_network_access) + ",\n";
+  prefs_json += "  \"block_speculation_prefetch\": " + bstr(state.prefs.block_speculation_prefetch) + ",\n";
+  prefs_json += "  \"harden_tls_hsts_altsvc\": " + bstr(state.prefs.harden_tls_hsts_altsvc) + ",\n";
+  prefs_json += "  \"proxy_fail_closed\": " + bstr(state.prefs.proxy_fail_closed) + ",\n";
+  prefs_json += "  \"strip_tracking_params\": " + bstr(state.prefs.strip_tracking_params) + ",\n";
+  prefs_json += "  \"block_bounce_tracking\": " + bstr(state.prefs.block_bounce_tracking) + ",\n";
+  prefs_json += "  \"container_proxy_personal\": " + detail::escape_json(state.prefs.container_proxy_personal) + ",\n";
+  prefs_json += "  \"container_proxy_work\": " + detail::escape_json(state.prefs.container_proxy_work) + ",\n";
+  prefs_json += "  \"container_proxy_banking\": " + detail::escape_json(state.prefs.container_proxy_banking) + ",\n";
+  prefs_json += "  \"container_proxy_shopping\": " + detail::escape_json(state.prefs.container_proxy_shopping) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

@@ -32,6 +32,8 @@ struct tab_snapshot {
   int blocked_images = 0;
   int blocked_popups = 0;
   int https_upgrades = 0;
+  int blocked_local_requests = 0;
+  int stripped_tracking_params = 0;
   std::uint64_t favicon_rev = 0;
   int favicon_w = 0;
   int favicon_h = 0;
@@ -116,6 +118,16 @@ struct engine_policy {
   bool image_block_bmp_ico = false;
   bool image_filter_strip_accept = true;
   std::string image_blocked_extensions;
+  bool block_local_network_access = true;
+  bool block_speculation_prefetch = true;
+  bool harden_tls_hsts_altsvc = true;
+  bool proxy_fail_closed = true;
+  bool strip_tracking_params = true;
+  bool block_bounce_tracking = true;
+  std::string container_proxy_personal;
+  std::string container_proxy_work;
+  std::string container_proxy_banking;
+  std::string container_proxy_shopping;
   std::string profile_key_file;
 };
 
@@ -255,6 +267,20 @@ public:
     raw.image_filter_strip_accept = pol.image_filter_strip_accept ? 1 : 0;
     copy_str(raw.image_blocked_extensions, sizeof(raw.image_blocked_extensions),
              pol.image_blocked_extensions);
+    raw.block_local_network_access = pol.block_local_network_access ? 1 : 0;
+    raw.block_speculation_prefetch = pol.block_speculation_prefetch ? 1 : 0;
+    raw.harden_tls_hsts_altsvc = pol.harden_tls_hsts_altsvc ? 1 : 0;
+    raw.proxy_fail_closed = pol.proxy_fail_closed ? 1 : 0;
+    raw.strip_tracking_params = pol.strip_tracking_params ? 1 : 0;
+    raw.block_bounce_tracking = pol.block_bounce_tracking ? 1 : 0;
+    copy_str(raw.container_proxy_personal, sizeof(raw.container_proxy_personal),
+             pol.container_proxy_personal);
+    copy_str(raw.container_proxy_work, sizeof(raw.container_proxy_work),
+             pol.container_proxy_work);
+    copy_str(raw.container_proxy_banking, sizeof(raw.container_proxy_banking),
+             pol.container_proxy_banking);
+    copy_str(raw.container_proxy_shopping, sizeof(raw.container_proxy_shopping),
+             pol.container_proxy_shopping);
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);
@@ -457,6 +483,8 @@ public:
     out.blocked_images = raw.blocked_images;
     out.blocked_popups = raw.blocked_popups;
     out.https_upgrades = raw.https_upgrades;
+    out.blocked_local_requests = raw.blocked_local_requests;
+    out.stripped_tracking_params = raw.stripped_tracking_params;
     out.favicon_rev = raw.favicon_rev;
     out.favicon_w = raw.favicon_w;
     out.favicon_h = raw.favicon_h;

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// test_pb_net_guard.c: CI unit test suite for Progressive Browser Block 1
+// Chromium Network Hardening (#1 - #5) in src/engine/pb_net_guard.h.
+#include "pb_net_guard.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static pb_engine_policy make_default_policy(void) {
+  pb_engine_policy pol;
+  memset(&pol, 0, sizeof(pol));
+  pol.block_local_network_access = 1;
+  pol.block_speculation_prefetch = 1;
+  pol.harden_tls_hsts_altsvc = 1;
+  pol.proxy_fail_closed = 1;
+  pol.strip_tracking_params = 1;
+  pol.block_bounce_tracking = 1;
+  return pol;
+}
+
+static void test_critique_1_local_network_guard(void) {
+  pb_engine_policy pol = make_default_policy();
+  const char *pub = "https://tracker-site.example/page";
+
+  // Public -> loopback / 0.0.0.0 / obfuscated IPv4 / IPv6 / IPv4-mapped IPv6
+  assert(pb_net_should_block_local_access(pub, "http://127.0.0.1:12345/ping", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://127.42.0.1/api", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://0.0.0.0:8080/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "ws://localhost:9222/json", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "https://sub.localhost/x", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://0x7f000001/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://2130706433/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://0177.0.0.1/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://[::1]:8000/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://[::]:8000/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://[::ffff:127.0.0.1]/", 0, &pol) == 1);
+
+  // Public -> RFC1918 / link-local / cloud metadata / CGNAT / ULA / *.local
+  assert(pb_net_should_block_local_access(pub, "http://10.0.0.1/admin", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://172.16.4.2/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://192.168.1.1/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://169.254.169.254/latest/meta-data/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://100.64.0.9/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://[fc00::1]/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://[fe80::1]/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://printer.local/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://[::ffff:192.168.0.1]/", 0, &pol) == 1);
+  assert(pb_net_should_block_local_access(pub, "http://router/", 0, &pol) == 1);
+
+  // Public -> public MUST be allowed
+  assert(pb_net_should_block_local_access(pub, "https://1.1.1.1/dns-query", 0, &pol) == 0);
+  assert(pb_net_should_block_local_access(pub, "https://8.8.8.8/", 0, &pol) == 0);
+  assert(pb_net_should_block_local_access(pub, "https://172.32.0.1/", 0, &pol) == 0);
+  assert(pb_net_should_block_local_access(pub, "https://example.org/app.js", 0, &pol) == 0);
+
+  // Direct user navigation to localhost / local-to-local MUST be allowed
+  assert(pb_net_should_block_local_access("", "http://127.0.0.1:8080/", 1, &pol) == 0);
+  assert(pb_net_should_block_local_access("http://localhost:3000/", "http://127.0.0.1:3000/api", 0, &pol) == 0);
+
+  // Explicit opt-out honors policy
+  pol.block_local_network_access = 0;
+  assert(pb_net_should_block_local_access(pub, "http://127.0.0.1:8080/", 0, &pol) == 0);
+}
+
+static void test_critique_2_and_3_speculation_nel_altsvc(void) {
+  pb_engine_policy pol = make_default_policy();
+
+  assert(pb_net_is_speculative_request("prefetch", "", 0, &pol) == 1);
+  assert(pb_net_is_speculative_request("prefetch;prerender", "", 0, &pol) == 1);
+  assert(pb_net_is_speculative_request("", "prefetch", 0, &pol) == 1);
+  assert(pb_net_is_speculative_request("", "", 1, &pol) == 1);
+  assert(pb_net_is_speculative_request("", "", 0, &pol) == 0);
+
+  assert(pb_net_should_strip_response_header("NEL", &pol) == 1);
+  assert(pb_net_should_strip_response_header("report-to", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Reporting-Endpoints", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Speculation-Rules", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Alt-Svc", &pol) == 1);
+  assert(pb_net_should_strip_response_header("Content-Type", &pol) == 0);
+
+  pol.harden_tls_hsts_altsvc = 0;
+  assert(pb_net_should_strip_response_header("Alt-Svc", &pol) == 0);
+}
+
+static void test_critique_4_container_proxy(void) {
+  pb_engine_policy pol = make_default_policy();
+  snprintf(pol.container_proxy_work, sizeof(pol.container_proxy_work),
+           "socks5://127.0.0.1:1080");
+  snprintf(pol.container_proxy_banking, sizeof(pol.container_proxy_banking),
+           "direct");
+  pol.proxy_mode = 3;
+  snprintf(pol.proxy_server, sizeof(pol.proxy_server), "http://127.0.0.1:8118");
+
+  assert(strcmp(pb_net_container_proxy_rule(&pol, "work"),
+                "socks5://127.0.0.1:1080") == 0);
+  assert(pb_net_has_active_proxy(&pol, "work") == 1);
+  assert(pb_net_has_active_proxy(&pol, "banking") == 0);
+  assert(pb_net_has_active_proxy(&pol, "personal") == 1); // inherits global
+}
+
+static void test_critique_5_link_decoration_and_bounce(void) {
+  pb_engine_policy pol = make_default_policy();
+  char out[2048];
+
+  // Strip tracking params while keeping real params and #fragment
+  int n = pb_net_clean_url(
+      "https://example.org/watch?v=abc123&fbclid=IwAR0xyz&utm_source=news&t=42&gclid=999#sec2",
+      out, sizeof(out), &pol);
+  assert(n == 3);
+  assert(strcmp(out, "https://example.org/watch?v=abc123&t=42#sec2") == 0);
+
+  // Strip ALL params when every query param is a tracker
+  n = pb_net_clean_url("https://example.org/post?yclid=123&utm_medium=social",
+                       out, sizeof(out), &pol);
+  assert(n == 2);
+  assert(strcmp(out, "https://example.org/post") == 0);
+
+  // Clean URL untouched
+  n = pb_net_clean_url("https://example.org/search?q=privacy&page=2",
+                       out, sizeof(out), &pol);
+  assert(n == 0);
+
+  // Bounce tracker unwrap + nested param strip
+  assert(pb_net_is_bounce_tracker_url("https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org") == 1);
+  assert(pb_net_is_bounce_tracker_url("https://example.org/") == 0);
+  n = pb_net_clean_url(
+      "https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Farticle%3Fok%3D1%26fbclid%3Dzzz",
+      out, sizeof(out), &pol);
+  assert(n == 2);
+  assert(strcmp(out, "https://example.org/article?ok=1") == 0);
+
+  // Security: NEVER unwrap a public bounce tracker into localhost/LAN!
+  n = pb_net_clean_url(
+      "https://l.facebook.com/l.php?u=http%3A%2F%2F127.0.0.1%3A8080%2Fadmin&fbclid=1",
+      out, sizeof(out), &pol);
+  assert(strstr(out, "l.facebook.com") != NULL);
+}
+
+int main(void) {
+  test_critique_1_local_network_guard();
+  test_critique_2_and_3_speculation_nel_altsvc();
+  test_critique_4_container_proxy();
+  test_critique_5_link_decoration_and_bounce();
+  printf("ALL pb_net_guard Block 1 tests (#1-#5) PASSED!\n");
+  return 0;
+}

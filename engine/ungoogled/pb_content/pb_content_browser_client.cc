@@ -10,13 +10,19 @@
 #include "net/base/net_errors.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
+#include "net/proxy_resolution/proxy_config.h"
+#include "net/proxy_resolution/proxy_config_with_annotation.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/loader/url_loader_throttle.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "url/gurl.h"
 
 #include "pb_image_filter.h"
+#include "pb_net_guard.h"
 
 namespace pb_content {
 
@@ -90,6 +96,51 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     const bool is_image =
         request->resource_type ==
         static_cast<int>(blink::mojom::ResourceType::kImage);
+    const bool is_prefetch =
+        request->resource_type ==
+        static_cast<int>(blink::mojom::ResourceType::kPrefetch);
+    is_main_frame_ = is_main_frame;
+    last_url_ = url.spec();
+
+    // 0a. Block public -> loopback / RFC1918 / 0.0.0.0 probes (Critique #1).
+    std::string initiator_url;
+    if (request->request_initiator && !request->request_initiator->opaque()) {
+      initiator_url = request->request_initiator->GetURL().spec();
+    } else if (request->referrer.is_valid()) {
+      initiator_url = request->referrer.spec();
+    }
+    if (pb_net_should_block_local_access(initiator_url.c_str(),
+                                         url.spec().c_str(),
+                                         is_main_frame ? 1 : 0, &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked public->local/LAN access");
+      return;
+    }
+
+    // 0b. Block speculative prefetch / prerender requests (Critique #2).
+    const std::string sec_purpose =
+        request->headers.GetHeader("Sec-Purpose").value_or(std::string());
+    const std::string purpose =
+        request->headers.GetHeader("Purpose").value_or(std::string());
+    if (pb_net_is_speculative_request(sec_purpose.c_str(), purpose.c_str(),
+                                      is_prefetch ? 1 : 0, &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked speculative prefetch");
+      return;
+    }
+
+    // 0c. Strip link-decoration tracking params & unwrap bounce redirects (#5).
+    if (is_main_frame && pol_.strip_tracking_params) {
+      char cleaned[2048];
+      if (pb_net_clean_url(url.spec().c_str(), cleaned, sizeof(cleaned),
+                           &pol_) > 0) {
+        GURL clean_gurl(cleaned);
+        if (clean_gurl.is_valid()) {
+          request->url = clean_gurl;
+          last_url_ = clean_gurl.spec();
+        }
+      }
+    }
 
     // 1. ETP tracker blocking on subresources.
     const int etp =
@@ -133,12 +184,55 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     is_image_ = is_image;
   }
 
+  void WillRedirectRequest(
+      net::RedirectInfo *redirect_info,
+      const network::mojom::URLResponseHead &response_head,
+      bool *defer,
+      network::HttpRequestHeadersUpdateParams *headers_update_params) override {
+    (void)response_head;
+    (void)defer;
+    (void)headers_update_params;
+    if (!redirect_info)
+      return;
+    const std::string target = redirect_info->new_url.spec();
+    if (pb_net_should_block_local_access(last_url_.c_str(), target.c_str(),
+                                         is_main_frame_ ? 1 : 0, &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked redirect to local/LAN");
+      return;
+    }
+    if (is_main_frame_ && pol_.strip_tracking_params) {
+      char cleaned[2048];
+      if (pb_net_clean_url(target.c_str(), cleaned, sizeof(cleaned), &pol_) >
+          0) {
+        GURL clean_gurl(cleaned);
+        if (clean_gurl.is_valid()) {
+          redirect_info->new_url = clean_gurl;
+        }
+      }
+    }
+    last_url_ = redirect_info->new_url.spec();
+  }
+
   void WillProcessResponse(const GURL &response_url,
                            network::mojom::URLResponseHead *response_head,
                            bool *defer) override {
     (void)response_url;
     (void)defer;
-    if (!is_image_ || !response_head || !response_head->headers)
+    if (!response_head || !response_head->headers)
+      return;
+    // Strip NEL, Report-To, Reporting-Endpoints, Speculation-Rules (#2) &
+    // Alt-Svc (#3) response headers before network state caches them.
+    static constexpr const char *kStripHeaders[] = {
+        "NEL", "Report-To", "Reporting-Endpoints", "Speculation-Rules",
+        "Alt-Svc",
+    };
+    for (const char *hdr : kStripHeaders) {
+      if (pb_net_should_strip_response_header(hdr, &pol_)) {
+        response_head->headers->RemoveHeader(hdr);
+      }
+    }
+    if (!is_image_)
       return;
     if (!pb_image_filter_is_active(&pol_))
       return;
@@ -158,6 +252,8 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
  private:
   pb_engine_policy pol_;
   bool is_image_ = false;
+  bool is_main_frame_ = false;
+  std::string last_url_;
 };
 
 } // namespace
@@ -216,5 +312,56 @@ PbContentBrowserClient::CreateURLLoaderThrottles(
 }
 
 bool PbContentBrowserClient::ShouldEnableStrictSiteIsolation() { return true; }
+
+void PbContentBrowserClient::ConfigureNetworkContextParams(
+    content::BrowserContext *context,
+    bool in_memory,
+    const base::FilePath &relative_partition_path,
+    network::mojom::NetworkContextParams *network_context_params,
+    cert_verifier::mojom::CertVerifierCreationParams
+        *cert_verifier_creation_params) {
+  content::ContentBrowserClient::ConfigureNetworkContextParams(
+      context, in_memory, relative_partition_path, network_context_params,
+      cert_verifier_creation_params);
+  if (!network_context_params)
+    return;
+
+  const pb_engine_policy pol = SnapshotPolicy();
+  network_context_params->enable_referrers = (pol.trim_referer < 2);
+
+  // Per-container proxy override (Critique #4) with fail-closed semantics.
+  const std::string container_key = ConsumePendingPartitionContainer();
+  const char *crule = pb_net_container_proxy_rule(&pol, container_key.c_str());
+  if (crule && crule[0] != '\0') {
+    if (pb_ng_strcaseeq(crule, "direct")) {
+      network_context_params->initial_proxy_config =
+          net::ProxyConfigWithAnnotation::CreateDirect();
+    } else {
+      net::ProxyConfig cfg;
+      cfg.proxy_rules().ParseFromString(crule);
+      if (!pol.proxy_fail_closed && pol.proxy_bypass_list[0] != '\0') {
+        cfg.proxy_rules().bypass_rules.ParseFromString(pol.proxy_bypass_list);
+      }
+      network_context_params->initial_proxy_config =
+          net::ProxyConfigWithAnnotation(cfg, MISSING_TRAFFIC_ANNOTATION);
+    }
+  } else if (pol.proxy_mode == 3 && pol.proxy_server[0] != '\0') {
+    net::ProxyConfig cfg;
+    cfg.proxy_rules().ParseFromString(pol.proxy_server);
+    if (pol.proxy_bypass_list[0] != '\0') {
+      cfg.proxy_rules().bypass_rules.ParseFromString(pol.proxy_bypass_list);
+    }
+    network_context_params->initial_proxy_config =
+        net::ProxyConfigWithAnnotation(cfg, MISSING_TRAFFIC_ANNOTATION);
+  } else if (pol.proxy_mode == 4 && pol.proxy_pac_url[0] != '\0') {
+    net::ProxyConfig cfg =
+        net::ProxyConfig::CreateFromCustomPacURL(GURL(pol.proxy_pac_url));
+    if (pol.proxy_fail_closed) {
+      cfg.set_pac_mandatory(true);
+    }
+    network_context_params->initial_proxy_config =
+        net::ProxyConfigWithAnnotation(cfg, MISSING_TRAFFIC_ANNOTATION);
+  }
+}
 
 } // namespace pb_content

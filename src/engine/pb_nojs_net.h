@@ -10,6 +10,7 @@
 #include "pb_engine_capi.h"
 #include "pb_features.h"
 #include "pb_image_filter.h"
+#include "pb_net_guard.h"
 #include "pb_zip.h"
 
 #include <arpa/inet.h>
@@ -59,6 +60,8 @@ typedef struct pb_nojs_response {
   int upgraded_https;
   int blocked_tracker;
   int blocked_image;
+  int blocked_local;
+  int stripped_params;
 } pb_nojs_response;
 
 // ---- Per-Container In-Memory Cookie Jar ------------------------------------
@@ -507,9 +510,32 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
 
   char cur_url[2048];
   snprintf(cur_url, sizeof(cur_url), "%s", raw_url);
+  char prev_url[2048];
+  snprintf(prev_url, sizeof(prev_url), "%s", referer ? referer : "");
   int cidx = pb_nojs_container_idx(container_key);
 
   for (int hop = 0; hop < 6; ++hop) {
+    // #5: Strip link-decoration tracking query params & unwrap bounce wrappers.
+    if (pol && !is_image && pol->strip_tracking_params) {
+      char cleaned[2048];
+      int stripped = pb_net_clean_url(cur_url, cleaned, sizeof(cleaned), pol);
+      if (stripped > 0) {
+        snprintf(cur_url, sizeof(cur_url), "%s", cleaned);
+        out->stripped_params += stripped;
+      }
+    }
+
+    // #1: Block public origins/redirects from probing loopback or private LAN.
+    if (pol &&
+        pb_net_should_block_local_access(prev_url, cur_url,
+                                         (!is_image && hop == 0) ? 1 : 0,
+                                         pol)) {
+      out->blocked_local = 1;
+      snprintf(out->error, sizeof(out->error),
+               "Blocked public access to local/LAN host");
+      return 0;
+    }
+
     pb_nojs_url u;
     if (!pb_nojs_parse_url(cur_url, &u)) {
       snprintf(out->error, sizeof(out->error), "Unsupported URL: %.200s", cur_url);
@@ -575,6 +601,11 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
         return 0;
       }
       SSL_CTX_set_min_proto_version(sctx, TLS1_2_VERSION);
+      // #3: Disable TLS Session Tickets / Resumption tracking by default.
+      if (!pol || pol->harden_tls_hsts_altsvc) {
+        SSL_CTX_set_session_cache_mode(sctx, SSL_SESS_CACHE_OFF);
+        SSL_CTX_set_options(sctx, SSL_OP_NO_TICKET);
+      }
 #if defined(__ANDROID__)
       SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER, NULL);
       SSL_CTX_set_cert_verify_callback(sctx, pb_nojs_android_verify_cb,
@@ -785,10 +816,16 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
           } else if (kl == 16 && strncasecmp(line, "Content-Encoding", 16) == 0) {
             if (vl >= 4 && strncasecmp(vp, "gzip", 4) == 0) is_gzip = 1;
           } else if (kl == 10 && strncasecmp(line, "Set-Cookie", 10) == 0) {
-            char tmpck[640];
-            size_t cp = vl < sizeof(tmpck) - 1 ? vl : sizeof(tmpck) - 1;
-            memcpy(tmpck, vp, cp); tmpck[cp] = '\0';
-            pb_nojs_store_set_cookie(cidx, u.host, tmpck);
+            // #5: Ignore cookies dropped by bounce-tracker redirectors.
+            int drop_bounce =
+                (pol && pol->block_bounce_tracking && status >= 300 &&
+                 status < 400 && pb_net_is_bounce_tracker_host(u.host));
+            if (!drop_bounce) {
+              char tmpck[640];
+              size_t cp = vl < sizeof(tmpck) - 1 ? vl : sizeof(tmpck) - 1;
+              memcpy(tmpck, vp, cp); tmpck[cp] = '\0';
+              pb_nojs_store_set_cookie(cidx, u.host, tmpck);
+            }
           }
         }
       }
@@ -805,6 +842,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
         snprintf(out->error, sizeof(out->error), "Invalid redirect");
         return 0;
       }
+      snprintf(prev_url, sizeof(prev_url), "%s", cur_url);
       snprintf(cur_url, sizeof(cur_url), "%s", next_url);
       continue;
     }
