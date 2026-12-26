@@ -122,7 +122,8 @@ static void pb_content_ensure_loaded(void) {
   PB_LOAD(tab_char, "pb_engine_tab_char");
   PB_LOAD(tab_poll, "pb_engine_tab_poll");
   PB_LOAD(tab_copy_rgba, "pb_engine_tab_copy_rgba");
-  PB_LOAD(tab_copy_favicon, "pb_engine_tab_copy_favicon");
+  PB_LOAD(tab_copy_favicon, "pb_engine_tab_copy_favicon_rgba");
+  if (!g_api.tab_copy_favicon) PB_LOAD(tab_copy_favicon, "pb_engine_tab_copy_favicon");
   PB_LOAD(tab_set_app_id, "pb_engine_tab_set_app_id");
 #undef PB_LOAD
 
@@ -223,7 +224,7 @@ void pb_engine_tab_key(pb_engine_tab *t, int vk, uint32_t m, int d) { if (g_api.
 void pb_engine_tab_char(pb_engine_tab *t, uint32_t cp) { if (g_api.tab_char) g_api.tab_char(t, cp); }
 int pb_engine_tab_poll(pb_engine_tab *t, pb_engine_tab_state *s) { return g_api.tab_poll ? g_api.tab_poll(t, s) : 0; }
 int pb_engine_tab_copy_rgba(pb_engine_tab *t, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) { return g_api.tab_copy_rgba ? g_api.tab_copy_rgba(t, d, c, w, h, r) : 0; }
-int pb_engine_tab_copy_favicon(pb_engine_tab *t, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) { return g_api.tab_copy_favicon ? g_api.tab_copy_favicon(t, d, c, w, h, r) : 0; }
+int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *t, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) { return g_api.tab_copy_favicon ? g_api.tab_copy_favicon(t, d, c, w, h, r) : 0; }
 void pb_engine_tab_set_app_id(pb_engine_tab *t, uint64_t id) { if (g_api.tab_set_app_id) g_api.tab_set_app_id(t, id); }
 
 // Extension no-ops until Stage 2 PB-GeckoExt port over //content/.
@@ -232,16 +233,16 @@ int pb_engine_ext_install(const char *p, char *u, size_t uc, char *e, size_t ec)
   if (e && ec) snprintf(e, ec, "Extensions not enabled in //content/ backend");
   return 0;
 }
-int pb_engine_ext_uninstall(const char *u) { (void)u; return 0; }
 int pb_engine_ext_set_enabled(const char *u, int en) { (void)u; (void)en; return 0; }
-int pb_engine_ext_poll(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
+int pb_engine_ext_remove(const char *u) { (void)u; return 0; }
+int pb_engine_ext_list(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
+int pb_engine_ext_copy_icon_rgba(const char *u, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) { (void)u; (void)d; (void)c; (void)w; (void)h; (void)r; return 0; }
+int pb_engine_ext_list_menus(pb_engine_ext_menu_item *o, int m) { (void)o; (void)m; return 0; }
+void pb_engine_ext_click_menu(const char *u, const char *m, uint64_t t, const char *p, const char *l, const char *s) { (void)u; (void)m; (void)t; (void)p; (void)l; (void)s; }
 void pb_engine_ext_sync_tabs(const char *j) { (void)j; }
 void pb_engine_ext_sync_bookmarks(const char *j) { (void)j; }
 void pb_engine_ext_sync_history(const char *j) { (void)j; }
-int pb_engine_ext_poll_actions(char *o, size_t c) { if (o && c) o[0] = '\0'; return 0; }
-int pb_engine_ext_poll_menus(pb_engine_ext_menu_item *o, int m) { (void)o; (void)m; return 0; }
-void pb_engine_ext_trigger_menu(const char *u, const char *m, const char *l, const char *s, const char *p) { (void)u; (void)m; (void)l; (void)s; (void)p; }
-int pb_engine_ext_copy_icon(const char *u, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) { (void)u; (void)d; (void)c; (void)w; (void)h; (void)r; return 0; }
+int pb_engine_ext_poll_action(char *o, size_t c) { if (o && c) o[0] = '\0'; return 0; }
 void pb_engine_ext_trigger_action(const char *u, uint64_t t) { (void)u; (void)t; }
 int pb_engine_ext_popup_open(const char *u, int w, int h) { (void)u; (void)w; (void)h; return 0; }
 void pb_engine_ext_popup_close(void) {}
