@@ -222,12 +222,15 @@ jobs:
               obj/base/base/scoped_hardware_buffer_handle.o
           fi
           if [ "${target}" != "linux-cef" ]; then
-            echo "=== Compiling pb_content embedder objects (${target}, ${profile}) ==="
+            echo "=== Compiling pb_content embedder objects & resource pak (${target}, ${profile}) ==="
             ninja -C "${OUT_DIR}" -j4 \
               obj/pb_content/pb_content/pb_content_main_delegate.o \
               obj/pb_content/pb_content/pb_content_browser_client.o \
-              obj/pb_content/pb_content/pb_content_capi.o
+              obj/pb_content/pb_content/pb_content_capi.o \
+              obj/pb_content/pb_content/pb_content_wasm_stubs.o \
+              pb_content:pb_content_pak
             file "${OUT_DIR}/obj/pb_content/pb_content/pb_content_capi.o" || true
+            ls -lh "${OUT_DIR}/pb_content.pak" || true
           fi
           df -h
       - name: Split-archive source tree (uploaded once) and initial out/ directory
@@ -714,12 +717,10 @@ jobs:
             cp -a "${out_dir}/"*.pak "${stage}/Release/" 2>/dev/null || true
             cp -a src/engine/pb_engine_capi.h "${stage}/include/"
             ls -lh "${stage}/Release/"
-            if [ "${target}" = "android-content" ]; then
-              file "${stage}/Release/libpb_content.so"
-              readelf -h "${stage}/Release/libpb_content.so" | grep -E "Class:|Machine:"
-              readelf -l "${stage}/Release/libpb_content.so" | grep LOAD | head -n 6
-              nm -D "${stage}/Release/libpb_content.so" | grep -E " pb_engine_(init|get_caps|backend_name|tab_create)$"
-            fi
+            file "${stage}/Release/libpb_content.so"
+            readelf -h "${stage}/Release/libpb_content.so" | grep -E "Class:|Machine:"
+            readelf -l "${stage}/Release/libpb_content.so" | grep LOAD | head -n 6
+            nm -D "${stage}/Release/libpb_content.so" | grep -E " pb_engine_(init|pump|get_caps|backend_name|tab_create|tab_copy_favicon_rgba)$"
             chmod +x engine/ungoogled/scripts/audit_domains.sh
             if [ "${target}" = "linux-content" ]; then
               PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh \

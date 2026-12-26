@@ -9,14 +9,18 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include "base/files/file_path.h"
 #include "content/public/app/content_main_delegate.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_main_runner.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/content_client.h"
 
 #include "pb_engine_capi.h"
 
@@ -31,6 +35,22 @@ namespace pb_content {
 // Thread-safe global privacy & content policy mirrored from pb_engine_apply_policy().
 pb_engine_policy SnapshotPolicy();
 void StorePolicy(const pb_engine_policy &policy);
+
+// Minimal ContentClient backed by pb_content.pak via ui::ResourceBundle.
+class PbContentClient final : public content::ContentClient {
+ public:
+  PbContentClient();
+  ~PbContentClient() override;
+
+  std::u16string GetLocalizedString(int message_id) override;
+  std::string_view GetDataResource(
+      int resource_id,
+      ui::ResourceScaleFactor scale_factor) override;
+  scoped_refptr<base::RefCountedMemory> GetDataResourceBytes(
+      int resource_id) override;
+  std::string GetDataResourceString(int resource_id) override;
+  gfx::Image &GetNativeImageNamed(int resource_id) override;
+};
 
 // Standalone BrowserContext rooted at <profile_dir>/content (or off-the-record
 // when profile_dir is empty). Multi-Account Containers isolate cookies, cache,
@@ -84,7 +104,8 @@ class PbContentBrowserClient final : public content::ContentBrowserClient {
 };
 
 // ContentMainDelegate configuring ungoogled + profile-specific switches
-// (full, trimmed, hardened-no-jit) for Linux & Android.
+// (full, trimmed, hardened-no-jit), ResourceBundle, and external-loop
+// BrowserMainRunner initialization for Linux & Android.
 class PbContentMainDelegate final : public content::ContentMainDelegate {
  public:
   PbContentMainDelegate();
@@ -92,13 +113,23 @@ class PbContentMainDelegate final : public content::ContentMainDelegate {
 
   std::optional<int> BasicStartupComplete() override;
   void PreSandboxStartup() override;
+  std::variant<int, content::MainFunctionParams> RunProcess(
+      const std::string &process_type,
+      content::MainFunctionParams main_function_params) override;
+  content::ContentClient *CreateContentClient() override;
   content::ContentBrowserClient *CreateContentBrowserClient() override;
 
+  void ShutdownBrowserRunner();
+
  private:
+  void InitializeResourceBundle();
+
+  std::unique_ptr<PbContentClient> content_client_;
   std::unique_ptr<PbContentBrowserClient> browser_client_;
+  std::unique_ptr<content::BrowserMainRunner> browser_runner_;
 };
 
-// Owns one WebContents tab + off-screen RGBA8888 surface snapshot.
+// Owns one WebContents tab + off-screen RGBA8888 surface snapshot + input routing.
 class PbContentTab final : public content::WebContentsObserver {
  public:
   PbContentTab(content::BrowserContext *ctx, const std::string &url, int width,
@@ -111,6 +142,14 @@ class PbContentTab final : public content::WebContentsObserver {
   void GoForward();
   void Reload();
   void Stop();
+  void SetZoom(int zoom_percent);
+  void Find(const char *query, int forward, int match_case, int find_next);
+  void StopFind();
+  void MouseMove(int x, int y, int leave);
+  void MouseButton(int x, int y, int button, int mouse_up, int click_count);
+  void MouseWheel(int x, int y, int dx, int dy);
+  void Key(int windows_vk, uint32_t mods, int is_down);
+  void Char(uint32_t codepoint);
   void RequestFrameReadback();
 
   bool PollState(pb_engine_tab_state *out);
@@ -127,6 +166,7 @@ class PbContentTab final : public content::WebContentsObserver {
   content::WebContents *web_contents() const { return web_contents_.get(); }
 
  private:
+  content::RenderWidgetHost *GetRenderWidgetHost() const;
   void OnFrameCaptured(const SkBitmap &bitmap);
   void OnFrameCaptureFailed();
 
@@ -135,6 +175,7 @@ class PbContentTab final : public content::WebContentsObserver {
   uint64_t app_tab_id_ = 0;
   int width_ = 800;
   int height_ = 600;
+  int mouse_mods_ = 0;
 
   std::mutex mu_;
   pb_engine_tab_state state_{};

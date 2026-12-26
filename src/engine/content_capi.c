@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef PB_CHROMIUM_PROFILE
 #define PB_CHROMIUM_PROFILE "trimmed"
@@ -69,9 +70,31 @@ static void pb_content_ensure_loaded(void) {
   memset(&g_api, 0, sizeof(g_api));
 
   const char *env_path = getenv("PB_CONTENT_LIB");
-  const char *candidates[3] = {env_path, "libpb_content.so", "./libpb_content.so"};
+  char exe_sibling[4096];
+  exe_sibling[0] = '\0';
+#if !defined(__ANDROID__)
+  ssize_t exe_len = readlink("/proc/self/exe", exe_sibling, sizeof(exe_sibling) - 1);
+  if (exe_len > 0) {
+    exe_sibling[exe_len] = '\0';
+    char *slash = strrchr(exe_sibling, '/');
+    if (slash) {
+      size_t dir_len = (size_t)(slash - exe_sibling + 1);
+      const char *lib_name = "libpb_content.so";
+      if (dir_len + strlen(lib_name) < sizeof(exe_sibling)) {
+        strcpy(slash + 1, lib_name);
+      } else {
+        exe_sibling[0] = '\0';
+      }
+    } else {
+      exe_sibling[0] = '\0';
+    }
+  }
+#endif
+  const char *candidates[4] = {
+      env_path, exe_sibling[0] ? exe_sibling : NULL, "libpb_content.so",
+      "./libpb_content.so"};
   void *dl = NULL;
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     if (!candidates[i] || candidates[i][0] == '\0')
       continue;
     dl = dlopen(candidates[i], RTLD_NOW | RTLD_LOCAL);

@@ -1,18 +1,84 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// pb_content_main_delegate.cc: configures Chromium //content/ startup switches
-// for Progressive Browser's ungoogled / FSDG / hardened-no-jit profiles across
-// Desktop Linux and Android.
+// pb_content_main_delegate.cc: configures Chromium //content/ startup switches,
+// ResourceBundle (pb_content.pak), ContentClient, and external-loop
+// BrowserMainRunner initialization for Progressive Browser's ungoogled / FSDG /
+// hardened-no-jit profiles across Desktop Linux and Android.
 #include "pb_content_embedder.h"
 
 #include <cstdlib>
+#include <utility>
 
+#include "base/base_paths.h"
 #include "base/command_line.h"
+#include "base/files/file.h"
+#include "base/files/file_util.h"
+#include "base/files/memory_mapped_file.h"
+#include "base/memory/ref_counted_memory.h"
+#include "base/no_destructor.h"
+#include "base/path_service.h"
+#include "base/process/current_process.h"
+#include "build/build_config.h"
 #include "content/public/common/content_switches.h"
+#include "content/public/common/main_function_params.h"
+#include "ui/base/l10n/l10n_util.h"
+#include "ui/base/resource/resource_bundle.h"
+#include "ui/base/resource/resource_scale_factor.h"
+#include "ui/gfx/image/image.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/apk_assets.h"
+#include "base/base_paths_android.h"
+#endif
 
 namespace pb_content {
 
+// ---- PbContentClient -------------------------------------------------------
+
+PbContentClient::PbContentClient() = default;
+PbContentClient::~PbContentClient() = default;
+
+std::u16string PbContentClient::GetLocalizedString(int message_id) {
+  if (!ui::ResourceBundle::HasSharedInstance())
+    return std::u16string();
+  return l10n_util::GetStringUTF16(message_id);
+}
+
+std::string_view PbContentClient::GetDataResource(
+    int resource_id, ui::ResourceScaleFactor scale_factor) {
+  if (!ui::ResourceBundle::HasSharedInstance())
+    return std::string_view();
+  return ui::ResourceBundle::GetSharedInstance().GetRawDataResourceForScale(
+      resource_id, scale_factor);
+}
+
+scoped_refptr<base::RefCountedMemory> PbContentClient::GetDataResourceBytes(
+    int resource_id) {
+  if (!ui::ResourceBundle::HasSharedInstance())
+    return nullptr;
+  return ui::ResourceBundle::GetSharedInstance().LoadDataResourceBytes(
+      resource_id);
+}
+
+std::string PbContentClient::GetDataResourceString(int resource_id) {
+  if (!ui::ResourceBundle::HasSharedInstance())
+    return std::string();
+  return ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
+      resource_id);
+}
+
+gfx::Image &PbContentClient::GetNativeImageNamed(int resource_id) {
+  if (!ui::ResourceBundle::HasSharedInstance()) {
+    static base::NoDestructor<gfx::Image> kEmpty;
+    return *kEmpty;
+  }
+  return ui::ResourceBundle::GetSharedInstance().GetNativeImageNamed(
+      resource_id);
+}
+
+// ---- PbContentMainDelegate -------------------------------------------------
+
 PbContentMainDelegate::PbContentMainDelegate() = default;
-PbContentMainDelegate::~PbContentMainDelegate() = default;
+PbContentMainDelegate::~PbContentMainDelegate() { ShutdownBrowserRunner(); }
 
 std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   auto *cmd = base::CommandLine::ForCurrentProcess();
@@ -39,11 +105,18 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   cmd->AppendSwitchASCII("js-flags", "--jitless --no-expose-wasm");
 #endif
 
-#if defined(__ANDROID__)
-  // Allow early single-process bringup before ChildProcessService wiring when
-  // PB_ANDROID_SINGLE_PROCESS=1 is set in the environment.
-  const char *sp = std::getenv("PB_ANDROID_SINGLE_PROCESS");
-  if (sp && sp[0] == '1') {
+  if (const char *ns = std::getenv("PB_CONTENT_NO_SANDBOX");
+      ns && ns[0] == '1') {
+    cmd->AppendSwitch("no-sandbox");
+    cmd->AppendSwitch("no-zygote");
+  }
+
+#if BUILDFLAG(IS_ANDROID)
+  // Pure-FOSS NativeActivity APKs default to single-process until
+  // ChildProcessService Java bindings are wired; opt out with
+  // PB_ANDROID_MULTI_PROCESS=1.
+  const char *mp = std::getenv("PB_ANDROID_MULTI_PROCESS");
+  if (!mp || mp[0] != '1') {
     cmd->AppendSwitch(switches::kSingleProcess);
   }
 #else
@@ -56,7 +129,93 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   return std::nullopt;
 }
 
-void PbContentMainDelegate::PreSandboxStartup() {}
+void PbContentMainDelegate::InitializeResourceBundle() {
+  if (ui::ResourceBundle::HasSharedInstance())
+    return;
+
+#if BUILDFLAG(IS_ANDROID)
+  base::MemoryMappedFile::Region pak_region =
+      base::MemoryMappedFile::Region::kWholeFile;
+  int pak_fd =
+      base::android::OpenApkAsset("assets/pb_content.pak", &pak_region);
+  if (pak_fd >= 0) {
+    base::File android_pak(pak_fd);
+    ui::ResourceBundle::InitSharedInstanceWithPakFileRegion(
+        android_pak.Duplicate(), pak_region);
+    ui::ResourceBundle::GetSharedInstance().AddDataPackFromFileRegion(
+        std::move(android_pak), pak_region, ui::k100Percent);
+    return;
+  }
+  base::FilePath app_data;
+  if (base::PathService::Get(base::DIR_ANDROID_APP_DATA, &app_data)) {
+    base::FilePath cand =
+        app_data.AppendASCII("paks").AppendASCII("pb_content.pak");
+    if (base::PathExists(cand)) {
+      ui::ResourceBundle::InitSharedInstanceWithPakPath(cand);
+    }
+  }
+#else
+  base::FilePath pak_path;
+  if (const char *env_pak = std::getenv("PB_CONTENT_PAK");
+      env_pak && env_pak[0] != '\0') {
+    base::FilePath cand(env_pak);
+    if (base::PathExists(cand))
+      pak_path = cand;
+  }
+  if (pak_path.empty()) {
+    for (int key : {base::DIR_MODULE, base::DIR_ASSETS, base::DIR_EXE}) {
+      base::FilePath dir;
+      if (base::PathService::Get(key, &dir)) {
+        base::FilePath cand = dir.AppendASCII("pb_content.pak");
+        if (base::PathExists(cand)) {
+          pak_path = cand;
+          break;
+        }
+      }
+    }
+  }
+  if (!pak_path.empty()) {
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(pak_path);
+  }
+#endif
+}
+
+void PbContentMainDelegate::PreSandboxStartup() {
+  InitializeResourceBundle();
+}
+
+std::variant<int, content::MainFunctionParams>
+PbContentMainDelegate::RunProcess(
+    const std::string &process_type,
+    content::MainFunctionParams main_function_params) {
+  // Child processes (renderer, gpu-process, utility, zygote) run Chromium's
+  // standard subprocess loop.
+  if (!process_type.empty()) {
+    return std::move(main_function_params);
+  }
+
+  base::CurrentProcess::GetInstance().SetProcessType(
+      base::CurrentProcessType::PROCESS_BROWSER);
+
+  // External-loop browser embedding (matching Chromium ContentShell/CEF):
+  // initialize BrowserMainRunner (BrowserThread::UI/IO, NetworkService, Viz)
+  // and return 0 so skiff/SDL3 drives UI ticks via pb_engine_pump().
+  browser_runner_ = content::BrowserMainRunner::Create();
+  const int init_exit_code =
+      browser_runner_->Initialize(std::move(main_function_params));
+  if (init_exit_code >= 0) {
+    browser_runner_.reset();
+    return init_exit_code;
+  }
+  return 0;
+}
+
+content::ContentClient *PbContentMainDelegate::CreateContentClient() {
+  if (!content_client_) {
+    content_client_ = std::make_unique<PbContentClient>();
+  }
+  return content_client_.get();
+}
 
 content::ContentBrowserClient *
 PbContentMainDelegate::CreateContentBrowserClient() {
@@ -64,6 +223,13 @@ PbContentMainDelegate::CreateContentBrowserClient() {
     browser_client_ = std::make_unique<PbContentBrowserClient>();
   }
   return browser_client_.get();
+}
+
+void PbContentMainDelegate::ShutdownBrowserRunner() {
+  if (browser_runner_) {
+    browser_runner_->Shutdown();
+    browser_runner_.reset();
+  }
 }
 
 } // namespace pb_content

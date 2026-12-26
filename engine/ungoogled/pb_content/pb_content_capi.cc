@@ -11,11 +11,15 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
+#include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/app/content_main.h"
 #include "content/public/app/content_main_runner.h"
+#include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -25,7 +29,14 @@
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/common/referrer.h"
+#include "content/public/common/stop_find_action.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 
@@ -72,6 +83,15 @@ void CopyStr(char *dst, size_t cap, const std::string &src) {
   dst[n] = '\0';
 }
 
+int ToBlinkModifiers(uint32_t mods) {
+  int out = 0;
+  if (mods & (1u << 1)) out |= blink::WebInputEvent::kShiftKey;
+  if (mods & (1u << 2)) out |= blink::WebInputEvent::kControlKey;
+  if (mods & (1u << 3)) out |= blink::WebInputEvent::kAltKey;
+  if (mods & (1u << 7)) out |= blink::WebInputEvent::kMetaKey;
+  return out;
+}
+
 } // namespace
 
 pb_engine_policy SnapshotPolicy() {
@@ -115,6 +135,13 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
 PbContentTab::~PbContentTab() {
   Observe(nullptr);
   web_contents_.reset();
+}
+
+content::RenderWidgetHost *PbContentTab::GetRenderWidgetHost() const {
+  if (!web_contents_)
+    return nullptr;
+  auto *rwhv = web_contents_->GetRenderWidgetHostView();
+  return rwhv ? rwhv->GetRenderWidgetHost() : nullptr;
 }
 
 void PbContentTab::Resize(int width, int height) {
@@ -163,6 +190,129 @@ void PbContentTab::Reload() {
 void PbContentTab::Stop() {
   if (web_contents_)
     web_contents_->Stop();
+}
+
+void PbContentTab::SetZoom(int zoom_percent) {
+  if (!web_contents_)
+    return;
+  const int clamped = std::clamp(zoom_percent, 25, 500);
+  const double level =
+      blink::ZoomFactorToZoomLevel(static_cast<double>(clamped) / 100.0);
+  content::HostZoomMap::SetZoomLevel(web_contents_.get(), level);
+}
+
+void PbContentTab::Find(const char *query, int forward, int match_case,
+                        int find_next) {
+  if (!web_contents_ || !query || query[0] == '\0')
+    return;
+  auto opts = blink::mojom::FindOptions::New();
+  opts->forward = (forward != 0);
+  opts->match_case = (match_case != 0);
+  opts->new_session = (find_next == 0);
+  opts->find_match = true;
+  web_contents_->Find(base::UTF8ToUTF16(query), std::move(opts), false,
+                      [](int) {});
+}
+
+void PbContentTab::StopFind() {
+  if (web_contents_)
+    web_contents_->StopFinding(content::STOP_FIND_ACTION_CLEAR_SELECTION);
+}
+
+void PbContentTab::MouseMove(int x, int y, int leave) {
+  auto *rwh = GetRenderWidgetHost();
+  if (!rwh)
+    return;
+  const auto type = leave ? blink::WebInputEvent::Type::kMouseLeave
+                          : blink::WebInputEvent::Type::kMouseMove;
+  const gfx::PointF pt(static_cast<float>(x), static_cast<float>(y));
+  blink::WebMouseEvent ev(type, pt, pt,
+                          blink::WebPointerProperties::Button::kNoButton, 0,
+                          mouse_mods_, base::TimeTicks::Now());
+  rwh->ForwardMouseEvent(ev);
+}
+
+void PbContentTab::MouseButton(int x, int y, int button, int mouse_up,
+                               int click_count) {
+  auto *rwh = GetRenderWidgetHost();
+  if (!rwh)
+    return;
+  auto btn = blink::WebPointerProperties::Button::kLeft;
+  int mod_bit = blink::WebInputEvent::kLeftButtonDown;
+  if (button == 2) {
+    btn = blink::WebPointerProperties::Button::kMiddle;
+    mod_bit = blink::WebInputEvent::kMiddleButtonDown;
+  } else if (button == 3) {
+    btn = blink::WebPointerProperties::Button::kRight;
+    mod_bit = blink::WebInputEvent::kRightButtonDown;
+  }
+  if (mouse_up)
+    mouse_mods_ &= ~mod_bit;
+  else
+    mouse_mods_ |= mod_bit;
+  if (!mouse_up)
+    rwh->Focus();
+  const auto type = mouse_up ? blink::WebInputEvent::Type::kMouseUp
+                             : blink::WebInputEvent::Type::kMouseDown;
+  const gfx::PointF pt(static_cast<float>(x), static_cast<float>(y));
+  blink::WebMouseEvent ev(type, pt, pt, btn, std::max(1, click_count),
+                          mouse_mods_, base::TimeTicks::Now());
+  rwh->ForwardMouseEvent(ev);
+}
+
+void PbContentTab::MouseWheel(int x, int y, int dx, int dy) {
+  auto *rwh = GetRenderWidgetHost();
+  if (!rwh)
+    return;
+  blink::WebMouseWheelEvent ev(blink::WebInputEvent::Type::kMouseWheel,
+                               mouse_mods_, base::TimeTicks::Now());
+  ev.SetPositionInWidget(static_cast<float>(x), static_cast<float>(y));
+  ev.SetPositionInScreen(static_cast<float>(x), static_cast<float>(y));
+  ev.delta_x = static_cast<float>(dx);
+  ev.delta_y = static_cast<float>(dy);
+  ev.wheel_ticks_x = ev.delta_x / 120.0f;
+  ev.wheel_ticks_y = ev.delta_y / 120.0f;
+  ev.phase = blink::WebMouseWheelEvent::kPhaseBegan;
+  ev.has_synthetic_phase = true;
+  rwh->ForwardWheelEvent(ev);
+}
+
+void PbContentTab::Key(int windows_vk, uint32_t mods, int is_down) {
+  auto *rwh = GetRenderWidgetHost();
+  if (!rwh)
+    return;
+  const int bmods = ToBlinkModifiers(mods);
+  const auto type = is_down ? blink::WebInputEvent::Type::kRawKeyDown
+                            : blink::WebInputEvent::Type::kKeyUp;
+  input::NativeWebKeyboardEvent ev(type, bmods, base::TimeTicks::Now());
+  ev.windows_key_code = windows_vk;
+  ev.native_key_code = windows_vk;
+  rwh->ForwardKeyboardEvent(ev);
+
+  if (is_down && windows_vk == 0x0D &&
+      (bmods & (blink::WebInputEvent::kControlKey |
+                blink::WebInputEvent::kAltKey |
+                blink::WebInputEvent::kMetaKey)) == 0) {
+    input::NativeWebKeyboardEvent ch(blink::WebInputEvent::Type::kChar, bmods,
+                                     base::TimeTicks::Now());
+    ch.windows_key_code = 0x0D;
+    ch.native_key_code = 0x0D;
+    ch.text[0] = u'\r';
+    ch.unmodified_text[0] = u'\r';
+    rwh->ForwardKeyboardEvent(ch);
+  }
+}
+
+void PbContentTab::Char(uint32_t codepoint) {
+  auto *rwh = GetRenderWidgetHost();
+  if (!rwh || codepoint == 0 || codepoint > 0xFFFFu)
+    return;
+  input::NativeWebKeyboardEvent ev(blink::WebInputEvent::Type::kChar, 0,
+                                   base::TimeTicks::Now());
+  ev.windows_key_code = static_cast<int>(codepoint);
+  ev.text[0] = static_cast<char16_t>(codepoint);
+  ev.unmodified_text[0] = static_cast<char16_t>(codepoint);
+  rwh->ForwardKeyboardEvent(ev);
 }
 
 void PbContentTab::RequestFrameReadback() {
@@ -281,7 +431,9 @@ PB_CONTENT_EXPORT int pb_engine_preinit(int argc, char **argv) {
   (void)argv;
   return -1;
 #else
-  base::CommandLine::Init(argc, argv);
+  if (!base::CommandLine::InitializedForCurrentProcess()) {
+    base::CommandLine::Init(argc, argv);
+  }
   const auto *cmd = base::CommandLine::ForCurrentProcess();
   if (!cmd->HasSwitch("type"))
     return -1;
@@ -296,11 +448,15 @@ PB_CONTENT_EXPORT int pb_engine_preinit(int argc, char **argv) {
 PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
                                      int software_rendering,
                                      const char *profile_dir) {
-  (void)software_rendering;
   if (pb_content::g_initialized)
     return 1;
   if (!base::CommandLine::InitializedForCurrentProcess()) {
     base::CommandLine::Init(argc, argv);
+  }
+  if (software_rendering) {
+    auto *cmd = base::CommandLine::ForCurrentProcess();
+    cmd->AppendSwitch("disable-gpu");
+    cmd->AppendSwitch("disable-gpu-compositing");
   }
   pb_content::g_delegate = new pb_content::PbContentMainDelegate();
   pb_content::g_runner = content::ContentMainRunner::Create().release();
@@ -310,6 +466,18 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
   params.argv = const_cast<const char **>(argv);
 #endif
   if (pb_content::g_runner->Initialize(std::move(params)) != -1) {
+    delete pb_content::g_runner;
+    pb_content::g_runner = nullptr;
+    delete pb_content::g_delegate;
+    pb_content::g_delegate = nullptr;
+    return 0;
+  }
+  // Drives ContentMainRunnerImpl::RunBrowser() -> PbContentMainDelegate::RunProcess()
+  // which initializes BrowserMainRunner (UI/IO threads, NetworkService, Viz)
+  // and returns 0 so skiff/SDL3 retains control of the outer event loop.
+  if (pb_content::g_runner->Run() != 0) {
+    pb_content::g_delegate->ShutdownBrowserRunner();
+    pb_content::g_runner->Shutdown();
     delete pb_content::g_runner;
     pb_content::g_runner = nullptr;
     delete pb_content::g_delegate;
@@ -337,6 +505,9 @@ PB_CONTENT_EXPORT void pb_engine_shutdown(void) {
     return;
   delete pb_content::g_context;
   pb_content::g_context = nullptr;
+  if (pb_content::g_delegate) {
+    pb_content::g_delegate->ShutdownBrowserRunner();
+  }
   if (pb_content::g_runner) {
     pb_content::g_runner->Shutdown();
     delete pb_content::g_runner;
@@ -347,7 +518,11 @@ PB_CONTENT_EXPORT void pb_engine_shutdown(void) {
   pb_content::g_initialized = false;
 }
 
-PB_CONTENT_EXPORT void pb_engine_pump(void) {}
+PB_CONTENT_EXPORT void pb_engine_pump(void) {
+  if (!pb_content::g_initialized)
+    return;
+  base::RunLoop().RunUntilIdle();
+}
 
 PB_CONTENT_EXPORT int pb_engine_is_live(void) {
   return pb_content::g_initialized ? 1 : 0;
@@ -399,6 +574,15 @@ PB_CONTENT_EXPORT void pb_engine_apply_policy(const pb_engine_policy *policy) {
 
 PB_CONTENT_EXPORT void pb_engine_clear_cookies(const char *container_key) {
   (void)container_key;
+  if (!pb_content::g_initialized || !pb_content::g_context)
+    return;
+  if (auto *remover = pb_content::g_context->GetBrowsingDataRemover()) {
+    remover->Remove(
+        base::Time(), base::Time::Max(),
+        content::BrowsingDataRemover::DATA_TYPE_COOKIES,
+        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
+            content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
+  }
 }
 
 PB_CONTENT_EXPORT pb_engine_tab *pb_engine_tab_create(
@@ -454,30 +638,36 @@ PB_CONTENT_EXPORT void pb_engine_tab_select_all(pb_engine_tab *tab) {
 }
 
 PB_CONTENT_EXPORT void pb_engine_tab_set_zoom(pb_engine_tab *tab, int pct) {
-  (void)tab;
-  (void)pct;
+  if (tab && tab->impl) tab->impl->SetZoom(pct);
 }
 
 PB_CONTENT_EXPORT void pb_engine_tab_find(pb_engine_tab *tab, const char *q,
                                           int fwd, int mc, int next) {
-  (void)tab; (void)q; (void)fwd; (void)mc; (void)next;
+  if (tab && tab->impl) tab->impl->Find(q, fwd, mc, next);
 }
 
-PB_CONTENT_EXPORT void pb_engine_tab_stop_find(pb_engine_tab *tab) { (void)tab; }
+PB_CONTENT_EXPORT void pb_engine_tab_stop_find(pb_engine_tab *tab) {
+  if (tab && tab->impl) tab->impl->StopFind();
+}
+
 PB_CONTENT_EXPORT void pb_engine_tab_mouse_move(pb_engine_tab *t, int x, int y, int l) {
-  (void)t; (void)x; (void)y; (void)l;
+  if (t && t->impl) t->impl->MouseMove(x, y, l);
 }
+
 PB_CONTENT_EXPORT void pb_engine_tab_mouse_button(pb_engine_tab *t, int x, int y, int b, int up, int c) {
-  (void)t; (void)x; (void)y; (void)b; (void)up; (void)c;
+  if (t && t->impl) t->impl->MouseButton(x, y, b, up, c);
 }
+
 PB_CONTENT_EXPORT void pb_engine_tab_mouse_wheel(pb_engine_tab *t, int x, int y, int dx, int dy) {
-  (void)t; (void)x; (void)y; (void)dx; (void)dy;
+  if (t && t->impl) t->impl->MouseWheel(x, y, dx, dy);
 }
+
 PB_CONTENT_EXPORT void pb_engine_tab_key(pb_engine_tab *t, int vk, uint32_t m, int d) {
-  (void)t; (void)vk; (void)m; (void)d;
+  if (t && t->impl) t->impl->Key(vk, m, d);
 }
+
 PB_CONTENT_EXPORT void pb_engine_tab_char(pb_engine_tab *t, uint32_t cp) {
-  (void)t; (void)cp;
+  if (t && t->impl) t->impl->Char(cp);
 }
 
 PB_CONTENT_EXPORT int pb_engine_tab_poll(pb_engine_tab *tab,
@@ -495,9 +685,9 @@ PB_CONTENT_EXPORT int pb_engine_tab_copy_rgba(pb_engine_tab *tab,
              : 0;
 }
 
-PB_CONTENT_EXPORT int pb_engine_tab_copy_favicon(pb_engine_tab *t, uint8_t *d,
-                                                 size_t c, int *w, int *h,
-                                                 uint64_t *r) {
+PB_CONTENT_EXPORT int pb_engine_tab_copy_favicon_rgba(pb_engine_tab *t, uint8_t *d,
+                                                      size_t c, int *w, int *h,
+                                                      uint64_t *r) {
   (void)t; (void)d; (void)c; (void)w; (void)h; (void)r;
   return 0;
 }
@@ -513,18 +703,18 @@ PB_CONTENT_EXPORT int pb_engine_ext_install(const char *p, char *u, size_t uc, c
   if (e && ec) std::snprintf(e, ec, "Extensions not yet enabled in //content/ backend");
   return 0;
 }
-PB_CONTENT_EXPORT int pb_engine_ext_uninstall(const char *u) { (void)u; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_remove(const char *u) { (void)u; return 0; }
 PB_CONTENT_EXPORT int pb_engine_ext_set_enabled(const char *u, int en) { (void)u; (void)en; return 0; }
-PB_CONTENT_EXPORT int pb_engine_ext_poll(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_list(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
 PB_CONTENT_EXPORT void pb_engine_ext_sync_tabs(const char *j) { (void)j; }
 PB_CONTENT_EXPORT void pb_engine_ext_sync_bookmarks(const char *j) { (void)j; }
 PB_CONTENT_EXPORT void pb_engine_ext_sync_history(const char *j) { (void)j; }
-PB_CONTENT_EXPORT int pb_engine_ext_poll_actions(char *o, size_t c) { if (o && c) o[0] = '\0'; return 0; }
-PB_CONTENT_EXPORT int pb_engine_ext_poll_menus(pb_engine_ext_menu_item *o, int m) { (void)o; (void)m; return 0; }
-PB_CONTENT_EXPORT void pb_engine_ext_trigger_menu(const char *u, const char *m, const char *l, const char *s, const char *p) {
-  (void)u; (void)m; (void)l; (void)s; (void)p;
+PB_CONTENT_EXPORT int pb_engine_ext_poll_action(char *o, size_t c) { if (o && c) o[0] = '\0'; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_list_menus(pb_engine_ext_menu_item *o, int m) { (void)o; (void)m; return 0; }
+PB_CONTENT_EXPORT void pb_engine_ext_click_menu(const char *u, const char *m, uint64_t t, const char *p, const char *l, const char *s) {
+  (void)u; (void)m; (void)t; (void)p; (void)l; (void)s;
 }
-PB_CONTENT_EXPORT int pb_engine_ext_copy_icon(const char *u, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) {
+PB_CONTENT_EXPORT int pb_engine_ext_copy_icon_rgba(const char *u, uint8_t *d, size_t c, int *w, int *h, uint64_t *r) {
   (void)u; (void)d; (void)c; (void)w; (void)h; (void)r; return 0;
 }
 PB_CONTENT_EXPORT void pb_engine_ext_trigger_action(const char *u, uint64_t t) { (void)u; (void)t; }

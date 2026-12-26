@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Direct //content/ C-ABI embedder for Progressive Browser (Linux & Android).
-# Produces libpb_content.so implementing src/engine/pb_engine_capi.h directly
-# over Chromium //content/public with ZERO //chrome and ZERO //cef overhead.
+# Produces libpb_content.so + pb_content.pak implementing src/engine/pb_engine_capi.h
+# directly over Chromium //content/public with ZERO //chrome and ZERO //cef overhead.
 
 import("//build/config/features.gni")
+import("//tools/grit/repack.gni")
 if (is_android) {
   import("//third_party/jni_zero/jni_zero.gni")
 }
@@ -13,8 +14,37 @@ declare_args() {
   pb_chromium_profile = "full"
 }
 
+# Lean core resource pack providing Blink UA stylesheets, form controls,
+# network error templates, and UI strings without chrome:// or DevTools bloat.
+repack("pb_content_pak") {
+  sources = [
+    "$root_gen_dir/content/content_resources.pak",
+    "$root_gen_dir/net/net_resources.pak",
+    "$root_gen_dir/third_party/blink/public/resources/blink_resources.pak",
+    "$root_gen_dir/third_party/blink/public/resources/blink_scaled_resources_100_percent.pak",
+    "$root_gen_dir/third_party/blink/public/strings/blink_strings_en-US.pak",
+    "$root_gen_dir/ui/resources/ui_resources_100_percent.pak",
+    "$root_gen_dir/ui/strings/app_locale_settings_en-US.pak",
+    "$root_gen_dir/ui/strings/ax_strings_en-US.pak",
+    "$root_gen_dir/ui/strings/ui_strings_en-US.pak",
+  ]
+
+  deps = [
+    "//content:content_resources",
+    "//net:net_resources",
+    "//third_party/blink/public:resources",
+    "//third_party/blink/public:scaled_resources_100_percent",
+    "//third_party/blink/public/strings",
+    "//ui/resources",
+    "//ui/strings",
+  ]
+
+  output = "$root_out_dir/pb_content.pak"
+}
+
 _pb_content_deps = [
   "//base",
+  "//components/input",
   "//components/viz/common",
   "//content/public/app",
   "//content/public/browser",
@@ -28,6 +58,7 @@ _pb_content_deps = [
   "//services/network/public/mojom",
   "//skia",
   "//third_party/blink/public/common",
+  "//third_party/blink/public/mojom:mojom_platform",
   "//ui/base",
   "//ui/events",
   "//ui/gfx",
@@ -81,7 +112,7 @@ shared_library("pb_content") {
     defines += [ "PB_CONTENT_JITLESS=0" ]
   }
 
-  deps = _pb_content_deps
+  deps = _pb_content_deps + [ ":pb_content_pak" ]
 
   if (is_android) {
     deps += [ ":pb_content_jni_registration_source_set" ]
