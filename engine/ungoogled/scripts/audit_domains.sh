@@ -68,7 +68,7 @@ for domain in "${FORBIDDEN_DOMAINS[@]}"; do
       if [ -d "${TARGET_DIR}" ]; then
         while IFS= read -r match_file; do
           echo "    -> file: ${match_file}"
-          strings -n 6 "${match_file}" | grep -F "${domain}" | head -n 5 | sed 's/^/       | /' || true
+          strings -n 6 "${match_file}" | grep -C 5 -F "${domain}" | head -n 15 | sed 's/^/       | /' || true
         done < <(grep -a -r -l -F "${domain}" "${TARGET_DIR}" 2>/dev/null | head -n 5 || true)
       else
         strings -n 6 "${TARGET_DIR}" | grep -F "${domain}" | head -n 5 | sed 's/^/       | /' || true

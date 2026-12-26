@@ -726,7 +726,14 @@ jobs:
                 --check-elf-unbundle="${stage}/Release/libpb_content.so" \
                 "${stage}"
             else
-              PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh "${stage}"
+              if ! PB_AUDIT_STRICT=1 ./engine/ungoogled/scripts/audit_domains.sh "${stage}"; then
+                echo "=== Locating exact .o/.a object files containing matched domains ==="
+                for d in google-analytics.com googletagmanager.com doubleclick.net; do
+                  echo "--- ${d} ---"
+                  grep -a -r -l -F "${d}" "${out_dir}/obj" 2>/dev/null | head -n 10 || true
+                done
+                exit 1
+              fi
             fi
           fi
           XZ_OPT="-T0" tar -cJf "${RUNNER_TEMP}/${pkg}.tar.xz" -C "${RUNNER_TEMP}" "${pkg}"
