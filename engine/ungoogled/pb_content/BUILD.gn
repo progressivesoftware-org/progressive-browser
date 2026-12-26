@@ -33,6 +33,7 @@ _pb_content_deps = [
   "//ui/gfx",
   "//ui/gfx/geometry",
   "//url",
+  "//v8:v8_headers",
 ]
 
 if (is_android) {
@@ -53,6 +54,7 @@ shared_library("pb_content") {
     "pb_content_capi.cc",
     "pb_content_embedder.h",
     "pb_content_main_delegate.cc",
+    "pb_content_wasm_stubs.cc",
   ]
 
   include_dirs = [ "include" ]
