@@ -101,8 +101,11 @@ if [ -n "${CHECK_ELF}" ]; then
     echo "FAIL: forbidden Widevine linkage detected in ${CHECK_ELF}!" >&2
     exit 1
   fi
+  # Note: Chromium 158 decodes/encodes PNG via memory-safe Rust Skia codecs
+  # (SK_CODEC_{DE,EN}CODES_PNG_WITH_RUST), so --as-needed drops unused C libpng;
+  # verify all actively linked unbundled system libraries instead.
   missing=0
-  for expected_soname in libz.so libpng libjpeg libwebp libfreetype libfontconfig libxml2 libxslt libopus libFLAC libdav1d libbrotlidec libzstd; do
+  for expected_soname in libz.so libminizip libjpeg libwebp libfreetype libfontconfig libharfbuzz libxml2 libxslt libopus libFLAC libdav1d libbrotlidec libzstd; do
     if echo "${needed}" | grep -q "${expected_soname}"; then
       printf "  [OK]   unbundled system library linked: %s\n" "${expected_soname}"
     else
