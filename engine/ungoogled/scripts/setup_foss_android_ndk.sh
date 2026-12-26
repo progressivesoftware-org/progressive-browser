@@ -304,6 +304,20 @@ for triple_dir in "${MANDK_ROOT}/sysroot/usr/lib/"*; do
     "${CLANG_PREFIX}/bin/llvm-ar" rcs "${SYSROOT_DST}/usr/lib/${triple}/libatomic.a"
     echo "  Created stub ${triple}/libatomic.a (AArch64 inline/compiler-rt atomics)"
   fi
+  # Distro Clang defaults to CLANG_DEFAULT_RTLIB=libgcc and passes `-lgcc` to
+  # ld.lld on --target=aarch64-linux-android28 even with --unwindlib=none.
+  # Point libgcc.a at source-built compiler-rt Android builtins (static archive
+  # so ld.lld pulls only unresolved builtins with zero duplicate symbols).
+  if [ ! -e "${SYSROOT_DST}/usr/lib/${triple}/libgcc.a" ]; then
+    RT_BUILTINS="$(find "${MANDK_ROOT}" -name 'libclang_rt.builtins-*-android.a' -type f 2>/dev/null | head -n 1 || true)"
+    if [ -n "${RT_BUILTINS}" ]; then
+      ensure_symlink "${RT_BUILTINS}" "${SYSROOT_DST}/usr/lib/${triple}/libgcc.a"
+      echo "  Linked ${triple}/libgcc.a -> ${RT_BUILTINS}"
+    elif [ -x "${CLANG_PREFIX}/bin/llvm-ar" ]; then
+      "${CLANG_PREFIX}/bin/llvm-ar" rcs "${SYSROOT_DST}/usr/lib/${triple}/libgcc.a"
+      echo "  Created stub ${triple}/libgcc.a"
+    fi
+  fi
 done
 
 # Link source-built compiler-rt Android builtins (if present in minimal-android-ndk)
