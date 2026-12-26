@@ -131,6 +131,14 @@ endif()
 # deduced local-class definitions across modules.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-modules-reduced-bmi>)
+  if(NOT ANDROID AND PB_ENABLE_CFI)
+    add_compile_options(-fsanitize=cfi -fvisibility=hidden -flto=thin)
+    add_link_options(-fsanitize=cfi -flto=thin)
+  endif()
+endif()
+if(NOT ANDROID AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+  # Protect pure-C11 engine/platform buffers without altering C++26 BMI hashes.
+  add_compile_options($<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>)
 endif()
 
 set(PB_CONSTEXPR_STEPS 300000000 CACHE STRING
@@ -321,16 +329,11 @@ else()
   target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
     FILES src/app/program.cc)
   target_compile_features(progressive-browser PRIVATE cxx_std_26)
-  # Critique #20: baseline ELF exploit mitigations (stack protector, Full RELRO, NX stack)
-  # + opt-in GrapheneOS hardened_malloc and Clang forward-edge CFI.
+  # Critique #20: Full RELRO + immediate binding + NX stack ELF hardening
+  # + opt-in GrapheneOS hardened_malloc (Clang CFI applied uniformly above).
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(progressive-browser PRIVATE -fstack-protector-strong)
     target_link_options(progressive-browser PRIVATE
       "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
-  endif()
-  if(PB_ENABLE_CFI AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(progressive-browser PRIVATE -fsanitize=cfi -fvisibility=hidden -flto=thin)
-    target_link_options(progressive-browser PRIVATE -fsanitize=cfi -flto=thin)
   endif()
   if(PB_HARDENED_MALLOC)
     if(PB_HARDENED_MALLOC_PATH AND EXISTS "${PB_HARDENED_MALLOC_PATH}")
