@@ -50,6 +50,11 @@ on:
         required: false
         default: ''
         type: string
+      resume_src_artifact:
+        description: 'Optional artifact name for stage1b-src when resuming across identical target source trees'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -308,7 +313,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: ${{ inputs.resume_run_id != '' }}
         with:
-          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          name: ${{ inputs.resume_src_artifact != '' && inputs.resume_src_artifact || format('stage1b-src-{0}-{1}-{2}', inputs.target, inputs.profile, inputs.arch) }}
           run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
@@ -410,7 +415,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: ${{ inputs.resume_run_id != '' }}
         with:
-          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          name: ${{ inputs.resume_src_artifact != '' && inputs.resume_src_artifact || format('stage1b-src-{0}-{1}-{2}', inputs.target, inputs.profile, inputs.arch) }}
           run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
@@ -504,7 +509,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: ${{ inputs.resume_run_id != '' }}
         with:
-          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          name: ${{ inputs.resume_src_artifact != '' && inputs.resume_src_artifact || format('stage1b-src-{0}-{1}-{2}', inputs.target, inputs.profile, inputs.arch) }}
           run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
@@ -598,7 +603,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: ${{ inputs.resume_run_id != '' }}
         with:
-          name: stage1b-src-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          name: ${{ inputs.resume_src_artifact != '' && inputs.resume_src_artifact || format('stage1b-src-{0}-{1}-{2}', inputs.target, inputs.profile, inputs.arch) }}
           run-id: ${{ inputs.resume_src_run_id != '' && inputs.resume_src_run_id || inputs.resume_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
