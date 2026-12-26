@@ -104,7 +104,7 @@ jobs:
         run: |
           extra=()
           if [ "$PB_ANDROID_ENGINE" = "content" ]; then
-            extra+=(-DPB_ENGINE=content -DPB_CHROMIUM_PROFILE="$PB_ANDROID_PROFILE" -DPB_ENABLE_JS=ON -DPB_ENABLE_EXTENSIONS=OFF)
+            extra+=(-DPB_ENGINE=content -DPB_CHROMIUM_PROFILE="$PB_ANDROID_PROFILE" -DPB_ENABLE_JS=ON -DPB_ENABLE_EXTENSIONS=OFF -DPB_ANDROID_MIN_API=28)
             if [ -n "${PB_CONTENT_ROOT:-}" ]; then
               extra+=(-DPB_CONTENT_ROOT="$PB_CONTENT_ROOT")
             fi
@@ -136,6 +136,8 @@ jobs:
             zipalign -c 4 "$apk"
             java -jar "$HOME/.cache/pb-android-$ABI/tools/apksigner.jar" verify --verbose "$apk"
             ls -lh "$apk"
+            stat -c '%s %n' "$apk"
+            unzip -l -v "$apk" || unzip -l "$apk"
           done
 
       - name: Name artifact

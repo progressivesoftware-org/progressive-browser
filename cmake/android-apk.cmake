@@ -14,6 +14,9 @@ function(pb_add_android_apk target)
   if(NOT DEFINED PB_ANDROID_EXTRA_LIBRARIES)
     set(PB_ANDROID_EXTRA_LIBRARIES "" CACHE STRING "Additional shared libraries bundled into APK lib/<abi>/")
   endif()
+  if(NOT DEFINED PB_ANDROID_EXTRA_ASSETS)
+    set(PB_ANDROID_EXTRA_ASSETS "" CACHE STRING "Additional runtime data files bundled into APK assets/")
+  endif()
 
   if(PB_ANDROID_MIN_API LESS 21 OR PB_ANDROID_TARGET_API LESS PB_ANDROID_MIN_API)
     message(FATAL_ERROR "Android packaging requires 21 <= PB_ANDROID_MIN_API <= PB_ANDROID_TARGET_API")
@@ -87,6 +90,10 @@ function(pb_add_android_apk target)
   foreach(elib IN LISTS PB_ANDROID_EXTRA_LIBRARIES)
     list(APPEND extra_lib_args --library "${elib}")
   endforeach()
+  set(extra_asset_args)
+  foreach(easset IN LISTS PB_ANDROID_EXTRA_ASSETS)
+    list(APPEND extra_asset_args --asset "${easset}")
+  endforeach()
   foreach(variant stripped debug)
     set(variant_out "${out}/${variant}")
     file(MAKE_DIRECTORY "${variant_out}")
@@ -97,14 +104,14 @@ function(pb_add_android_apk target)
     add_custom_command(OUTPUT "${variant_out}/progressive-browser-unsigned.apk"
       COMMAND "${Python3_EXECUTABLE}" "${packager}"
         --resources "${variant_out}/pb-resources.apk" --dex "${out}/classes.dex"
-        --library "$<TARGET_FILE:${target}>" ${extra_lib_args} ${strip_args}
+        --library "$<TARGET_FILE:${target}>" ${extra_lib_args} ${extra_asset_args} ${strip_args}
         ${search} --readelf "${PB_READELF}" --abi "${PB_ANDROID_ABI}"
         --out "${variant_out}/progressive-browser-unaligned.apk"
       COMMAND "${PB_ZIPALIGN}" -f 4
         "${variant_out}/progressive-browser-unaligned.apk"
         "${variant_out}/progressive-browser-unsigned.apk"
       COMMAND "${PB_ZIPALIGN}" -c 4 "${variant_out}/progressive-browser-unsigned.apk"
-      DEPENDS ${target} ${PB_ANDROID_EXTRA_LIBRARIES} "${out}/classes.dex" "${variant_out}/pb-resources.apk"
+      DEPENDS ${target} ${PB_ANDROID_EXTRA_LIBRARIES} ${PB_ANDROID_EXTRA_ASSETS} "${out}/classes.dex" "${variant_out}/pb-resources.apk"
         "${packager}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../android/abis.json"
       VERBATIM COMMAND_EXPAND_LISTS)
     add_custom_target(pb-apk-${variant}-unsigned

@@ -70,7 +70,7 @@ def native_closure(roots, directories, readelf, abi='arm64-v8a'):
     return result
 
 
-def package(resources, dex, libraries, output, abi='arm64-v8a', strip_tool=None):
+def package(resources, dex, libraries, output, abi='arm64-v8a', strip_tool=None, assets=()):
     with zipfile.ZipFile(resources) as source:
         entries = {info.filename: source.read(info) for info in source.infolist() if not info.is_dir()}
     if 'AndroidManifest.xml' not in entries:
@@ -78,6 +78,8 @@ def package(resources, dex, libraries, output, abi='arm64-v8a', strip_tool=None)
     if any(name.startswith(('lib/', 'META-INF/')) or name == 'classes.dex' for name in entries):
         raise ValueError('resource APK already contains code or signatures')
     entries['classes.dex'] = dex.read_bytes()
+    for asset in assets:
+        entries[f'assets/{asset.name}'] = asset.read_bytes()
     with tempfile.TemporaryDirectory() as temporary:
         for name, path in libraries.items():
             if strip_tool:
@@ -100,6 +102,8 @@ def main():
     parser.add_argument('--dex', type=Path, required=True)
     parser.add_argument('--library', type=Path, action='append', required=True)
     parser.add_argument('--library-dir', type=Path, action='append', default=[])
+    parser.add_argument('--asset', type=Path, action='append', default=[],
+                        help='Additional runtime data files bundled into APK assets/')
     parser.add_argument('--readelf', default='readelf')
     parser.add_argument('--strip-tool', help='Strip temporary library copies before packaging')
     parser.add_argument('--abi', default='arm64-v8a', choices=sorted(ABIS))
@@ -107,10 +111,12 @@ def main():
     args = parser.parse_args()
     try:
         libraries = native_closure(args.library, args.library_dir, args.readelf, args.abi)
-        package(args.resources, args.dex, libraries, args.out, args.abi, args.strip_tool)
+        package(args.resources, args.dex, libraries, args.out, args.abi, args.strip_tool, args.asset)
     except (ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f'APK: {error}\n')
-    print(f'{args.out}: {", ".join(sorted(libraries))}, generated classes.dex')
+    extras = [f'assets/{a.name}' for a in args.asset]
+    summary = sorted(libraries) + ['generated classes.dex'] + extras
+    print(f'{args.out}: {", ".join(summary)}')
 
 
 if __name__ == '__main__':
