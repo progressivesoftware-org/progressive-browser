@@ -458,6 +458,33 @@ else
         "${REPO_ROOT}/src/engine/pb_features.h" \
         "${REPO_ROOT}/src/engine/pb_image_filter.h" \
         "${SRC_DIR}/pb_content/include/"
+  if [ "${TARGET}" = "linux-content" ]; then
+    # Linux libpb_content.so is a dlopen()-loaded shared library: switch V8 TLS
+    # from local-exec (R_X86_64_TPOFF32, illegal in -shared) to local-dynamic
+    # and switch gwp_asan off static initial-exec TLS (matching CEF's Linux fixes).
+    python3 - "${SRC_DIR}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def sub(rel, old, new):
+    p = root / rel
+    if not p.is_file():
+        return
+    txt = p.read_text(encoding="utf-8")
+    if old in txt and new not in txt:
+        p.write_text(txt.replace(old, new, 1), encoding="utf-8")
+        print(f"Applied linux-content shared-library TLS fix to {rel}")
+sub(
+    "v8/src/common/thread-local-storage.h",
+    "#if defined(COMPONENT_BUILD) || defined(V8_TLS_USED_IN_LIBRARY)",
+    "#if defined(COMPONENT_BUILD) || defined(V8_TLS_USED_IN_LIBRARY) || defined(V8_TARGET_OS_LINUX)",
+)
+sub(
+    "components/gwp_asan/client/thread_local_state.h",
+    "#elif BUILDFLAG(IS_POSIX) && defined(COMPONENT_BUILD)",
+    "#elif BUILDFLAG(IS_POSIX)",
+)
+PY
+  fi
 fi
 
 # Apply Progressive Browser's own patch series (skipping CEF-only compat patches

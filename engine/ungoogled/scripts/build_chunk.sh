@@ -54,7 +54,7 @@ else
   # Ensure resumed Linux unbundle trees carry the latest opus_utils & libxml2
   # 2.9/2.12+ compatibility fixes without disturbing unrelated file mtimes.
   python3 - "${SRC_DIR}" <<'PY'
-import pathlib, sys
+import os, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 def patch_file(rel, old, new):
     p = root / rel
@@ -84,6 +84,17 @@ patch_file(
     "void XSLTProcessor::ParseErrorFunc(void* user_data, const xmlError* error) {",
     "#if LIBXML_VERSION >= 21200\nvoid XSLTProcessor::ParseErrorFunc(void* user_data, const xmlError* error) {\n#else\nvoid XSLTProcessor::ParseErrorFunc(void* user_data, xmlError* error) {\n#endif",
 )
+if os.environ.get("PB_TARGET") == "linux-content":
+    patch_file(
+        "v8/src/common/thread-local-storage.h",
+        "#if defined(COMPONENT_BUILD) || defined(V8_TLS_USED_IN_LIBRARY)",
+        "#if defined(COMPONENT_BUILD) || defined(V8_TLS_USED_IN_LIBRARY) || defined(V8_TARGET_OS_LINUX)",
+    )
+    patch_file(
+        "components/gwp_asan/client/thread_local_state.h",
+        "#elif BUILDFLAG(IS_POSIX) && defined(COMPONENT_BUILD)",
+        "#elif BUILDFLAG(IS_POSIX)",
+    )
 PY
 fi
 
