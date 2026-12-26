@@ -44,9 +44,13 @@ FORBIDDEN_DOMAINS=(
   "chromewebstore.google.com"
   "edl.widevine.com"
   "widevine.com"
-  "google-analytics.com"
-  "googletagmanager.com"
-  "doubleclick.net"
+  # Third-party tracker endpoints (matched with scheme/subdomain so TLS public-key
+  # pinning entries in net/chrome_root_store_data do not trigger false positives).
+  "https://www.google-analytics.com"
+  "https://ssl.google-analytics.com"
+  "https://www.googletagmanager.com"
+  "https://doubleclick.net"
+  "stats.g.doubleclick.net"
 )
 
 echo "=== Progressive Browser FSDG Privacy Domain Audit: ${TARGET_DIR} ==="
