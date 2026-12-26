@@ -50,6 +50,41 @@ if [ "${PB_TARGET:-}" = "android-content" ]; then
   MANDK_ROOT="${PB_ANDROID_NDK_ROOT:-${HOME}/.cache/pb-android-arm64-v8a-api28}"
   chmod +x "${SCRIPT_DIR}/setup_foss_android_ndk.sh"
   "${SCRIPT_DIR}/setup_foss_android_ndk.sh" "${SRC_DIR}" "${MANDK_ROOT}" "${CLANG_PREFIX}" 28
+else
+  # Ensure resumed Linux unbundle trees carry the latest opus_utils & libxml2
+  # 2.9/2.12+ compatibility fixes without disturbing unrelated file mtimes.
+  python3 - "${SRC_DIR}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def patch_file(rel, old, new):
+    p = root / rel
+    if not p.is_file():
+        return
+    txt = p.read_text(encoding="utf-8")
+    if old in txt and new not in txt:
+        p.write_text(txt.replace(old, new), encoding="utf-8")
+        print(f"Synced Linux system-unbundle compat fix into {rel}")
+patch_file(
+    "third_party/iamf_tools/src/iamf/cli/codec/opus_utils.cc",
+    '#include "include/opus_defines.h"',
+    '#include "third_party/opus/src/include/opus_defines.h"',
+)
+patch_file(
+    "third_party/blink/renderer/core/xml/parser/xml_document_parser.cc",
+    "  if (RuntimeEnabledFeatures::XMLNoExternalEntitiesEnabled()) {\n    options |= XML_PARSE_NO_XXE;\n  }",
+    "#ifdef XML_PARSE_NO_XXE\n  if (RuntimeEnabledFeatures::XMLNoExternalEntitiesEnabled()) {\n    options |= XML_PARSE_NO_XXE;\n  }\n#endif",
+)
+patch_file(
+    "third_party/blink/renderer/core/xml/xslt_processor.h",
+    "  static void ParseErrorFunc(void* user_data, const xmlError*);",
+    "#if LIBXML_VERSION >= 21200\n  static void ParseErrorFunc(void* user_data, const xmlError*);\n#else\n  static void ParseErrorFunc(void* user_data, xmlError*);\n#endif",
+)
+patch_file(
+    "third_party/blink/renderer/core/xml/xslt_processor_libxslt.cc",
+    "void XSLTProcessor::ParseErrorFunc(void* user_data, const xmlError* error) {",
+    "#if LIBXML_VERSION >= 21200\nvoid XSLTProcessor::ParseErrorFunc(void* user_data, const xmlError* error) {\n#else\nvoid XSLTProcessor::ParseErrorFunc(void* user_data, xmlError* error) {\n#endif",
+)
+PY
 fi
 
 echo "=== Progressive Browser Stage 1b Build Chunk ==="
