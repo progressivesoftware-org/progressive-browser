@@ -64,6 +64,16 @@ for domain in "${FORBIDDEN_DOMAINS[@]}"; do
   printf "  %-42s %s matches\n" "${domain}" "${count}"
   if [ "${count}" -gt 0 ]; then
     hits=$((hits + count))
+    if command -v strings >/dev/null 2>&1; then
+      if [ -d "${TARGET_DIR}" ]; then
+        while IFS= read -r match_file; do
+          echo "    -> file: ${match_file}"
+          strings -n 6 "${match_file}" | grep -F "${domain}" | head -n 5 | sed 's/^/       | /' || true
+        done < <(grep -a -r -l -F "${domain}" "${TARGET_DIR}" 2>/dev/null | head -n 5 || true)
+      else
+        strings -n 6 "${TARGET_DIR}" | grep -F "${domain}" | head -n 5 | sed 's/^/       | /' || true
+      fi
+    fi
   fi
 done
 

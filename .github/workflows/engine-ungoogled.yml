@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'patch-audit (~2 min), gn-check (~15 min full prep + gn gen + ninja -n), or full-build (chunked compile)'
+        description: 'patch-audit (~2 min), gn-check (~15 min), full-build (chunked compile), or package-only (~1 min audit+package from resume_run_id)'
         required: true
         default: 'patch-audit'
         type: choice
@@ -13,6 +13,7 @@ on:
           - patch-audit
           - gn-check
           - full-build
+          - package-only
       target:
         description: 'Target platform & embedder (linux-cef, linux-content, android-content)'
         required: true
@@ -646,8 +647,8 @@ jobs:
 
   audit_and_package:
     name: FSDG binary audit & package (${{ inputs.target }}, ${{ inputs.profile }}, ${{ inputs.arch }})
-    if: ${{ !cancelled() && !failure() && inputs.mode == 'full-build' && (needs.build_01.outputs.status == 'completed' || needs.build_02.outputs.status == 'completed' || needs.build_03.outputs.status == 'completed' || needs.build_04.outputs.status == 'completed') }}
-    needs: [build_01, build_02, build_03, build_04]
+    if: ${{ !cancelled() && !failure() && ((inputs.mode == 'full-build' && (needs.build_01.outputs.status == 'completed' || needs.build_02.outputs.status == 'completed' || needs.build_03.outputs.status == 'completed' || needs.build_04.outputs.status == 'completed')) || (inputs.mode == 'package-only' && inputs.resume_run_id != '')) }}
+    needs: [patch_audit, build_01, build_02, build_03, build_04]
     runs-on: ${{ inputs.target == 'android-content' && 'ubuntu-24.04' || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 60
     steps:
@@ -665,8 +666,16 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/src-parts
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode != 'package-only' }}
         with:
           name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/out-parts
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode == 'package-only' }}
+        with:
+          name: stage1b-out-${{ inputs.target }}-${{ inputs.profile }}-${{ inputs.arch }}
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/out-parts
       - name: Audit binary (domains + ELF unbundle) & package drop-in engine tarball
         run: |
