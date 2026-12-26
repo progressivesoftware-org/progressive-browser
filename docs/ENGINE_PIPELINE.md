@@ -110,20 +110,34 @@ passes with 0 blobs, using only pure-FOSS components (zero Google binary NDK/SDK
   - **`linux-content` (`hardened-no-jit`, `x64`)**: 11,630 GN targets, 35,001 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
   - **`android-content` (`trimmed`, `arm64`)**: 13,249 GN targets (2.89 s), 40,128 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
   - **`android-content` (`hardened-no-jit`, `arm64`)**: 13,249 GN targets (2.56 s), 39,751 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
-- **Complete `full-build` + FSDG binary audit — `android-content` (`hardened-no-jit`, `arm64`, API 28)**:
-  - Compiled & linked all **38,374** Ninja steps end-to-end on pure FOSS toolchains (`engine-ungoogled.yml`, packaged artifact `pb-engine-android-content-hardened-no-jit-fsdg-arm64`, **44,874,554 bytes / 42.8 MiB** `.tar.xz`).
-  - Stripped `libpb_content.so`: **155,584,960 bytes (148.4 MiB)** raw AArch64 ELF, 16 KB `PT_LOAD` aligned, exporting the full `pb_engine_*` C ABI (`nm -D` verified); bundled assets `icudtl.dat` (8.85 MiB) + V8 lite `snapshot_blob.bin` (69.9 KiB).
-  - Strict post-build audit (`PB_AUDIT_STRICT=1 audit_domains.sh`): **0 forbidden Google/SafeBrowsing/WebStore/Widevine/Update/Mtalk/tracker endpoint hits**.
+- **Complete `full-build` + FSDG binary audit — Desktop Linux `linux-content` (`trimmed`, `x86_64`, Zero-CEF)**:
+  - Compiled & linked all 35,112+ Ninja steps end-to-end on pure FOSS toolchains (`engine-ungoogled.yml` run `51995381292`, packaged artifact `pb-engine-linux-content-trimmed-fsdg-x86_64`, **53.54 MiB** / `56,142,251` bytes `.tar.xz`).
+  - Stripped `libpb_content.so` (**182 MiB** raw x86-64 ELF) + `icudtl.dat` (11 MiB) + `v8_context_snapshot.bin` (694 KiB) + `snapshot_blob.bin` (349 KiB) + `pb_content.pak` (297 KiB), exporting all 55 canonical `pb_engine_*` C-ABI symbols with live `BrowserMainRunner`, `PbContentClient`, `aura::ScreenOzone` + per-tab `aura::WindowTreeHost`, and full input/zoom/find/cookie-clear forwarding.
+  - Strict post-build audit (`PB_AUDIT_STRICT=1 audit_domains.sh --check-elf-unbundle`): **0 forbidden domain hits**, and all **14/14 unbundled FOSS system libraries** dynamically linked in `DT_NEEDED` (`libz`, `libminizip`, `libjpeg`, `libwebp`, `libfreetype`, `libfontconfig`, `libharfbuzz`, `libxml2`, `libxslt`, `libopus`, `libFLAC`, `libdav1d`, `libbrotlidec`, `libzstd`; Chromium 158 uses memory-safe Rust Skia PNG codecs).
+  - Packaged into a complete Zero-CEF Linux `progressive-browser` tarball (`desktop.yml` run `52009875867`, **82.75 MiB** / `86,765,519` bytes — **4.1× smaller than the 341 MiB stock CEF Linux tarball**, 0 `libcef` linkage) and live-booted under Xvfb (`http://127.0.0.1:18080/` returned `GET / HTTP/1.1 200`, Blink parsed `<title>PB Zero-CEF Live Test</title>` and delivered it live into the Firefox Proton tab bar; `use_partition_alloc_as_malloc = false` + `enable_backup_ref_ptr_support = false` subsequently added to `linux-content.gn` & `android-content.gn` to prevent `IsManagedByPartitionAlloc()` crashes when `dlopen()`ing `libpb_content.so` into glibc/Bionic hosts).
+- **Complete `full-build` + FSDG binary audits — Android `android-content` (`arm64`, API 28)**:
+  - **`hardened-no-jit` (zero-JIT / zero-WASM + live `BrowserMainRunner` + `pb_content.pak`)**: `engine-ungoogled.yml` run `51927007387`, engine artifact `pb-engine-android-content-hardened-no-jit-fsdg-arm64` (**43.02 MiB** / `45,109,560` bytes `.tar.xz`), stripped `libpb_content.so` **148.44 MiB** (`155,650,496` B, 16 KB `PT_LOAD`), `icudtl.dat` (8.85 MiB), `pb_content.pak` (218 KiB), `snapshot_blob.bin` (70 KiB), **0 forbidden domain hits**.
+  - **`trimmed` (full V8 TurboFan + Maglev + WebAssembly + live `BrowserMainRunner` + `pb_content.pak`)**: `engine-ungoogled.yml` run `51895271037`, engine artifact `pb-engine-android-content-trimmed-fsdg-arm64` (**45.99 MiB** / `48,224,801` bytes `.tar.xz`), stripped `libpb_content.so` **163.06 MiB** (`170,985,920` B, 16 KB `PT_LOAD`), `icudtl.dat` (8.85 MiB), `pb_content.pak` (218 KiB), `snapshot_blob.bin` (75 KiB), **0 forbidden domain hits**.
 
-#### Measured Pure-FOSS Android APK Sizes (`arm64-v8a`, zero Gradle / zero Google NDK)
+#### Measured Pure-FOSS Distribution Sizes (Desktop Linux `x86_64` & Android `arm64-v8a`)
 
-Measured on the same commit (`da123fa`) via `.github/workflows/android.yml`
-(`zipalign -c 4`, `apksigner verify --verbose`, `dexdump -c`, and 16 KB ELF + `DT_NEEDED` audits all passing):
+**Desktop Linux (`x86_64`, `.tar.gz`):**
+
+| Variant | Archive Size | Engine Backend | JS / WASM | FSDG / Unbundle Audit |
+| --- | --- | --- | --- | --- |
+| **`pb-nojs` (Zero-JS)** | **~7 MiB** | Pure-C11 `pb_nojs` | None (zero JS) | 100% FOSS |
+| **`pb-content` (`trimmed`, Zero-CEF)** | **82.75 MiB** (`86,765,519` B) | Direct Chromium 158 `//content/` (`libpb_content.so`) | Full V8 JIT + WASM | **0 forbidden domains**, **14/14 unbundled system libs**, **4.1× smaller than CEF** |
+| **Stock CEF (Stage 1a baseline)** | **341 MiB** | Prebuilt `libcef.so` | Full V8 JIT + WASM | Stage 1a GUI baseline |
+
+**Pure-FOSS Android APKs (`arm64-v8a`, zero Gradle / zero Google NDK — `zipalign -c 4`, `apksigner verify --verbose`, `dexdump -c`, and 16 KB ELF + `DT_NEEDED` all passing):**
 
 | Variant (`arm64-v8a`) | Stripped Test-Signed APK | Debug APK | `libpb_content.so` (raw → APK) | `libprogressive_browser.so` (raw → APK) | Runtime Assets (raw → APK) | Min SDK / Sig |
 | --- | --- | --- | --- | --- | --- | --- |
 | **`pb-nojs` (Zero-JS)** | **7.71 MiB** (`8,085,992` B) | 8.72 MiB (`9,142,760` B) | — | 21.70 MiB → 7.70 MiB | — | API 23 / v1+v2+v3 |
-| **`pb-content` (`hardened-no-jit`)** | **70.22 MiB** (`73,634,290` B) | 71.02 MiB (`74,465,778` B) | 148.38 MiB → 61.90 MiB | 16.22 MiB → 5.25 MiB | `icudtl.dat` 8.85 MiB → 2.99 MiB + `snapshot_blob.bin` 70 KiB → 67 KiB | API 28 / v3 |
+| **`pb-content` (`hardened-no-jit`)** | **70.45 MiB** (`73,871,925` B) | 71.25 MiB (`74,707,509` B) | 148.44 MiB → 61.94 MiB | 16.22 MiB → 5.25 MiB | `icudtl.dat` 8.85 MiB → 2.99 MiB + `pb_content.pak` 218 KiB → 199 KiB + `snapshot_blob.bin` 70 KiB → 67 KiB | API 28 / v3 |
+| **`pb-content` (`trimmed`, full V8 JIT + WASM)** | **75.34 MiB** (`79,004,213` B) | 76.14 MiB (`79,839,797` B) | 163.06 MiB → 66.83 MiB | 16.22 MiB → 5.25 MiB | `icudtl.dat` 8.85 MiB → 2.99 MiB + `pb_content.pak` 218 KiB → 199 KiB + `snapshot_blob.bin` 75 KiB → 71 KiB | API 28 / v3 |
+
+*(Adding full V8 TurboFan + Maglev JIT + WebAssembly on Android costs only **+4.89 MiB** in APK size over `hardened-no-jit`.)*
 
 ## Running the Pipeline
 
@@ -144,7 +158,11 @@ Workflow: [`.github/workflows/engine-ungoogled.yml`](../.github/workflows/engine
 
 To package the built Android `libpb_content.so` directly into a pure-FOSS APK, dispatch
 [`.github/workflows/android.yml`](../.github/workflows/android.yml) with
-`engine=content`, `chromium_profile=hardened-no-jit`, and `content_run_id=<engine-ungoogled-run-id>` (or `content_tarball_url`).
+`engine=content`, `chromium_profile=hardened-no-jit|trimmed|full`, and `content_run_id=<engine-ungoogled-run-id>` (or `content_tarball_url`).
+
+To build, package, and live-test a Zero-CEF Desktop Linux tarball directly against our FSDG `libpb_content.so`, dispatch
+[`.github/workflows/desktop.yml`](../.github/workflows/desktop.yml) with
+`build_linux_content=true`, `chromium_profile=trimmed|hardened-no-jit|full`, and `content_run_id=<engine-ungoogled-run-id>` (or `content_tarball_url`).
 
 ## Switching `desktop.yml` to the Custom FSDG Engine
 

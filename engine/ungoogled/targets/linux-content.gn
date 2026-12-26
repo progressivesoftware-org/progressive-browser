@@ -11,3 +11,8 @@ enable_extensions = false
 enable_webui_bookmarks = false
 enable_webui_history = false
 enable_webui_ntp = false
+# libpb_content.so is dlopen()'d into progressive-browser (glibc malloc +
+# unbundled system libs); disable PartitionAlloc malloc interposition so cross-
+# boundary system allocations never trip IsManagedByPartitionAlloc().
+use_partition_alloc_as_malloc = false
+enable_backup_ref_ptr_support = false

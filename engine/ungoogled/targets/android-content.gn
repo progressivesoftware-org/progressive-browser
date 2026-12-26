@@ -37,3 +37,7 @@ enable_chrome_android_internal = false
 enable_arcore = false
 enable_cardboard = false
 enable_openxr = false
+# libpb_content.so is dlopen()'d into Android NativeActivity (Bionic malloc);
+# disable PartitionAlloc malloc interposition inside the shared library.
+use_partition_alloc_as_malloc = false
+enable_backup_ref_ptr_support = false

@@ -140,6 +140,7 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
     props.bounds = gfx::Rect(width_, height_);
     host_ = aura::WindowTreeHost::Create(std::move(props));
     host_->InitHost();
+    host_->SetBoundsInPixels(gfx::Rect(width_, height_));
     host_->window()->Show();
     host_->Show();
     if (aura::Window *content_win = web_contents_->GetNativeView()) {
@@ -153,6 +154,7 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
     if (auto *rwhv = web_contents_->GetRenderWidgetHostView()) {
       rwhv->SetSize(gfx::Size(width_, height_));
     }
+    web_contents_->WasShown();
   }
   Observe(web_contents_.get());
   state_.width = width_;
@@ -396,6 +398,9 @@ void PbContentTab::OnFrameCaptured(const SkBitmap &bitmap) {
     state_.width = w;
     state_.height = h;
     state_.frame_rev++;
+    if (state_.frame_rev == 1) {
+      std::fprintf(stderr, "[pb-content] first frame captured: %dx%d\n", w, h);
+    }
   }
 }
 

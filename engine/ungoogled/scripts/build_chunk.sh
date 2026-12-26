@@ -43,6 +43,30 @@ if [ "${PB_TARGET:-}" != "linux-cef" ] && [ -d "${REPO_PB_CONTENT}" ] && [ -d "$
       echo "Synced updated pb_content/${f} into resumed source tree"
     fi
   done
+  # Ensure resumed direct //content/ shared-library builds disable
+  # PartitionAlloc malloc interposition (avoids IsManagedByPartitionAlloc crashes
+  # when libpb_content.so is dlopen()'d into a glibc/Bionic host executable).
+  python3 - "${OUT_DIR}/args.gn" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if p.is_file():
+    txt = p.read_text(encoding="utf-8")
+    orig = txt
+    for k, v in (
+        ("use_partition_alloc_as_malloc", "false"),
+        ("enable_backup_ref_ptr_support", "false"),
+    ):
+        pat = re.compile(rf"^{k}\s*=.*$", re.MULTILINE)
+        if pat.search(txt):
+            txt = pat.sub(f"{k} = {v}", txt)
+        else:
+            if txt and not txt.endswith("\n"):
+                txt += "\n"
+            txt += f"{k} = {v}\n"
+    if txt != orig:
+        p.write_text(txt, encoding="utf-8")
+        print(f"Synced shared-library PartitionAlloc flags into {p}")
+PY
 fi
 if [ "${PB_TARGET:-}" = "android-content" ]; then
   CLANG_REAL="$(readlink -f "${CC}")"
