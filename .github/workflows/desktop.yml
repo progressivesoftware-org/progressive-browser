@@ -6,6 +6,20 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      chromium_profile:
+        description: Chromium supply profile for linux-content build (trimmed, hardened-no-jit, full)
+        type: choice
+        options: [trimmed, hardened-no-jit, full]
+        default: trimmed
+      content_run_id:
+        description: Optional engine-ungoogled.yml workflow run ID providing pb-engine-linux-content-* artifact
+        type: string
+        default: ''
+      content_tarball_url:
+        description: Optional HTTPS URL to prebuilt pb-engine-linux-content-*.tar.xz
+        type: string
+        default: ''
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -13,9 +27,11 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.content_run_id == '' && inputs.content_tarball_url == '') }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +106,7 @@ jobs:
           if-no-files-found: error
 
   linux-nojs:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.content_run_id == '' && inputs.content_tarball_url == '') }}
     name: linux-nojs (x86_64, Zero-JS)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -153,3 +170,171 @@ jobs:
           name: ${{ steps.called.outputs.name }}
           path: build-nojs/progressive-browser-nojs-*-linux-x86_64.tar.gz
           if-no-files-found: error
+
+  linux-content:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.content_run_id != '' || inputs.content_tarball_url != '') }}
+    name: linux-content (x86_64, ${{ inputs.chromium_profile }}, Zero-CEF FSDG)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PB_PROFILE: ${{ inputs.chromium_profile }}
+      PB_CONTENT_RUN_ID: ${{ inputs.content_run_id }}
+      PB_CONTENT_URL: ${{ inputs.content_tarball_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop-setup
+      - name: Install unbundled FOSS runtime libraries & Xvfb smoke-test tools
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends \
+            libdav1d7 libflac12t64 libopus0 libxslt1.1 libxml2 \
+            libwebp7 libwebpmux3 libwebpdemux2 libbrotli1 libzstd1 \
+            libnss3 libnspr4 libatk-bridge2.0-0 libminizip1t64 \
+            libharfbuzz0b libfontconfig1 libfreetype6 libjpeg-turbo8 \
+            libpng16-16t64 libdrm2 libgbm1 \
+            xvfb x11-apps imagemagick libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+      - name: Download prebuilt linux-content engine artifact
+        if: env.PB_CONTENT_RUN_ID != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: pb-engine-linux-content-${{ inputs.chromium_profile }}-fsdg-x86_64
+          run-id: ${{ inputs.content_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/pb-content-artifact
+      - name: Stage prebuilt linux-content engine bundle
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pb-content-dist"
+          if [ -n "${PB_CONTENT_RUN_ID}" ]; then
+            tarball="$(find "$RUNNER_TEMP/pb-content-artifact" -name '*.tar.xz' | head -n 1)"
+            test -f "${tarball}"
+            tar -xJf "${tarball}" -C "$RUNNER_TEMP/pb-content-dist" --strip-components=1
+          else
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/pb-content.tar.xz" "$PB_CONTENT_URL"
+            tar -xJf "$RUNNER_TEMP/pb-content.tar.xz" -C "$RUNNER_TEMP/pb-content-dist" --strip-components=1
+          fi
+          ls -lh "$RUNNER_TEMP/pb-content-dist/Release"
+          echo "=== ldd libpb_content.so ==="
+          ldd "$RUNNER_TEMP/pb-content-dist/Release/libpb_content.so"
+          if ldd "$RUNNER_TEMP/pb-content-dist/Release/libpb_content.so" | grep -q "not found"; then
+            echo "ERROR: unresolved shared library in libpb_content.so" >&2
+            exit 1
+          fi
+          echo "PB_CONTENT_ROOT=$RUNNER_TEMP/pb-content-dist/Release" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build-content
+          key: desktop-content-x86_64-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', '.github/actions/desktop-setup/action.yml') }}
+          restore-keys: |
+            desktop-content-x86_64-
+      - name: Clean stale archives
+        run: rm -f build-content/progressive-browser-content-*-linux-x86_64.tar.gz
+      - name: Configure (Zero-CEF direct //content/)
+        run: |
+          cmake -S . -B build-content -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_BUILD_RPATH='$ORIGIN' \
+            -DPB_ENGINE=content \
+            -DPB_CHROMIUM_PROFILE="$PB_PROFILE" \
+            -DPB_CONTENT_ROOT="$PB_CONTENT_ROOT" \
+            -DPB_ENABLE_JS=ON \
+            -DPB_ENABLE_EXTENSIONS=OFF \
+            -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
+      - name: Build
+        run: cmake --build build-content --target progressive-browser --parallel 4
+      - name: Name artifact
+        id: called
+        run: |
+          version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build-content/CMakeCache.txt)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          echo "name=progressive-browser-content-${PB_PROFILE}-${version}-${commit}-linux-x86_64" >> "$GITHUB_OUTPUT"
+      - name: Package Zero-CEF Linux tarball
+        run: |
+          set -euo pipefail
+          staging="build-content/${{ steps.called.outputs.name }}"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          install -m 755 build-content/progressive-browser "$staging/progressive-browser"
+          ldd build-content/progressive-browser \
+            | awk '$1 ~ /^(libc\+\+|libunwind)/ && $2 == "=>" && $3 ~ /^\// {
+                     print $1 "\t" $3 }' \
+            | while IFS=$'\t' read -r asked found; do
+                cp -L "$found" "$staging/$asked"
+              done
+          cp -a "$PB_CONTENT_ROOT/." "$staging/"
+          for built in $(find build-content -maxdepth 6 -name '*.so*' -type f); do
+            name="$(basename "$built")"
+            if ldd build-content/progressive-browser | grep -q "$name"; then
+              cp -n "$built" "$staging/" || true
+            fi
+          done
+          ! ldd "$staging/progressive-browser" | grep -qi "libcef"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
+          ls -lh "$staging/"
+          tar -czf "${staging}.tar.gz" -C build-content "$(basename "$staging")"
+          ls -lh "${staging}.tar.gz"
+          stat -c '%s %n' "${staging}.tar.gz"
+      - name: Live Zero-CEF Xvfb runtime smoke test
+        env:
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          PB_CONTENT_NO_SANDBOX: "1"
+        run: |
+          set -euo pipefail
+          staging="build-content/${{ steps.called.outputs.name }}"
+          mkdir -p /tmp/pb-content-test-web
+          cat > /tmp/pb-content-test-web/index.html <<'HTML'
+          <!doctype html>
+          <html>
+            <head><meta charset="utf-8"><title>PB Zero-CEF Live Test</title></head>
+            <body style="background:#1c1b22;color:#fbfbfe;font-family:sans-serif;padding:40px">
+              <h1 id="hdr">Progressive Browser //content/</h1>
+              <p id="js">JS pending...</p>
+              <script>document.getElementById('js').textContent = 'V8 LIVE: ' + (21 * 2) + ' (Zero CEF, FSDG)';</script>
+            </body>
+          </html>
+          HTML
+          python3 -m http.server 18080 --bind 127.0.0.1 --directory /tmp/pb-content-test-web >/tmp/pb-http.log 2>&1 &
+          http_pid=$!
+          Xvfb :99 -screen 0 1280x800x24 &
+          xvfb_pid=$!
+          trap 'kill $http_pid $xvfb_pid 2>/dev/null || true' EXIT
+          sleep 2
+
+          DISPLAY=:99 "$staging/progressive-browser" --software --ephemeral --era=proton --dark \
+            --width=1280 --height=800 --url=http://127.0.0.1:18080/ > live_content_zero_cef.log 2>&1 &
+          pid=$!
+          sleep 10
+          if kill -0 "$pid" 2>/dev/null; then
+            DISPLAY=:99 xwd -root -silent | convert xwd:- live_content_zero_cef.png
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          else
+            echo "WARNING: progressive-browser exited before capture; dumping log:"
+            cat live_content_zero_cef.log || true
+            exit 1
+          fi
+          echo "=== live_content_zero_cef.log ==="
+          cat live_content_zero_cef.log || true
+          echo "=== local HTTP server hits ==="
+          cat /tmp/pb-http.log || true
+          ls -lh live_content_zero_cef.png
+      - name: Upload Zero-CEF Linux tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.name }}
+          path: build-content/progressive-browser-content-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+      - name: Upload Zero-CEF live screenshot & logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.called.outputs.name }}-smoke
+          path: |
+            live_content_zero_cef.png
+            live_content_zero_cef.log
+          if-no-files-found: warn

@@ -10,7 +10,6 @@
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
-#include "base/no_destructor.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -49,7 +48,9 @@ namespace pb_content {
 namespace {
 
 std::mutex &PolicyMutex() {
-  static base::NoDestructor<std::mutex> mu;
+  // Heap-allocated leaky mutex avoids both -Wexit-time-destructors on Android
+  // Bionic and base::NoDestructor's trivial-destructor static_assert on Linux.
+  static std::mutex *const mu = new std::mutex();
   return *mu;
 }
 
