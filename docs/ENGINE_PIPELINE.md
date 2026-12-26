@@ -99,15 +99,31 @@ For `target = android-content` (`arm64`),
 populates Chromium 158's expected `third_party/android_toolchain/ndk` and
 `third_party/android_sdk/public` paths **strictly after** `audit_fsdg_sources.py`
 passes with 0 blobs, using only pure-FOSS components (zero Google binary NDK/SDK):
-- Source-built AOSP Bionic sysroot + `compiler-rt` Android builtins from `j4niwzis/minimal-android-ndk.cpp`
+- Source-built AOSP Bionic sysroot + `compiler-rt` Android builtins from `j4niwzis/minimal-android-ndk.cpp` (augmented cleanly from AOSP source headers with API 35/36 media/buffer/keycode enums, Linux 6.8 `UFFDIO_MOVE` UAPI, and in-tree ICU/Vulkan headers)
 - Upstream FOSS LLVM/Clang 23 + `lld-23` and Rust Foundation `aarch64-linux-android` stdlib
-- Distro FOSS OpenJDK 17 (`javap`), `aapt2`, `aidl`, `zipalign`, `dexdump`, `protoc`, and AOSP `android-sdk-platform-23` (`android.jar` / `framework.aidl`)
+- Distro FOSS OpenJDK 17 (`javap`), `aapt2`, `aidl`, `zipalign`, `dexdump`, `protoc`, and AOSP `android-sdk-platform-23` (`android.jar` augmented with source-compiled AOSP `Process.isIsolated()` and `SurfaceControl` stubs)
 
-Verified real Chromium `158.0.8127.108` `gn-check` + C++23 object cross-compile smoke tests in CI:
-- **`linux-content` (`trimmed`, `x64`)**: 11,630 GN targets, 35,112 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
-- **`linux-content` (`hardened-no-jit`, `x64`)**: 11,630 GN targets, 35,001 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
-- **`android-content` (`trimmed`, `arm64`)**: 13,249 GN targets (2.89 s), 40,128 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
-- **`android-content` (`hardened-no-jit`, `arm64`)**: 13,249 GN targets (2.56 s), 39,751 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
+#### Verified Real Chromium `158.0.8127.108` CI Results
+
+- **`gn-check` + C++23 object smoke tests**:
+  - **`linux-content` (`trimmed`, `x64`)**: 11,630 GN targets, 35,112 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
+  - **`linux-content` (`hardened-no-jit`, `x64`)**: 11,630 GN targets, 35,001 Ninja steps, 0 blobs, `x86-64` C++23 `cycleclock.o` PASS
+  - **`android-content` (`trimmed`, `arm64`)**: 13,249 GN targets (2.89 s), 40,128 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
+  - **`android-content` (`hardened-no-jit`, `arm64`)**: 13,249 GN targets (2.56 s), 39,751 Ninja steps, 0 blobs, `ARM aarch64` C++23 `cycleclock.o` PASS
+- **Complete `full-build` + FSDG binary audit — `android-content` (`hardened-no-jit`, `arm64`, API 28)**:
+  - Compiled & linked all **38,374** Ninja steps end-to-end on pure FOSS toolchains (`engine-ungoogled.yml`, packaged artifact `pb-engine-android-content-hardened-no-jit-fsdg-arm64`, **44,874,554 bytes / 42.8 MiB** `.tar.xz`).
+  - Stripped `libpb_content.so`: **155,584,960 bytes (148.4 MiB)** raw AArch64 ELF, 16 KB `PT_LOAD` aligned, exporting the full `pb_engine_*` C ABI (`nm -D` verified); bundled assets `icudtl.dat` (8.85 MiB) + V8 lite `snapshot_blob.bin` (69.9 KiB).
+  - Strict post-build audit (`PB_AUDIT_STRICT=1 audit_domains.sh`): **0 forbidden Google/SafeBrowsing/WebStore/Widevine/Update/Mtalk/tracker endpoint hits**.
+
+#### Measured Pure-FOSS Android APK Sizes (`arm64-v8a`, zero Gradle / zero Google NDK)
+
+Measured on the same commit (`da123fa`) via `.github/workflows/android.yml`
+(`zipalign -c 4`, `apksigner verify --verbose`, `dexdump -c`, and 16 KB ELF + `DT_NEEDED` audits all passing):
+
+| Variant (`arm64-v8a`) | Stripped Test-Signed APK | Debug APK | `libpb_content.so` (raw → APK) | `libprogressive_browser.so` (raw → APK) | Runtime Assets (raw → APK) | Min SDK / Sig |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`pb-nojs` (Zero-JS)** | **7.71 MiB** (`8,085,992` B) | 8.72 MiB (`9,142,760` B) | — | 21.70 MiB → 7.70 MiB | — | API 23 / v1+v2+v3 |
+| **`pb-content` (`hardened-no-jit`)** | **70.22 MiB** (`73,634,290` B) | 71.02 MiB (`74,465,778` B) | 148.38 MiB → 61.90 MiB | 16.22 MiB → 5.25 MiB | `icudtl.dat` 8.85 MiB → 2.99 MiB + `snapshot_blob.bin` 70 KiB → 67 KiB | API 28 / v3 |
 
 ## Running the Pipeline
 
@@ -122,7 +138,13 @@ Workflow: [`.github/workflows/engine-ungoogled.yml`](../.github/workflows/engine
 2. **`mode: gn-check` (~15 min):**
    - Runs full FSDG prep for the selected `(target, profile, arch)` and verifies `gn gen` + `ninja -n` graph generation for `libcef` or `pb_content` without running the multi-hour compile chunks.
 3. **`mode: full-build`:**
-   - Runs the complete FSDG build (`prep_full` -> `build_01..04` -> `audit_and_package`) with pure system toolchains and outputs `pb-engine-<target>-<profile>-fsdg-<ver>-<cpu>.tar.xz` + `.sha256`.
+   - Runs the complete FSDG build (`prep_full` -> `build_01..04` -> `audit_and_package`) with pure system toolchains and outputs `pb-engine-<target>-<profile>-fsdg-<ver>-<cpu>.tar.xz` + `.sha256`. Supports `resume_run_id` / `resume_src_run_id` for resuming interrupted multi-chunk runs from checkpoint artifacts.
+4. **`mode: package-only`:**
+   - Re-runs `audit_domains.sh` (`PB_AUDIT_STRICT=1`) and packages a previously completed `build_04` checkpoint (`resume_run_id`) without recompiling.
+
+To package the built Android `libpb_content.so` directly into a pure-FOSS APK, dispatch
+[`.github/workflows/android.yml`](../.github/workflows/android.yml) with
+`engine=content`, `chromium_profile=hardened-no-jit`, and `content_run_id=<engine-ungoogled-run-id>` (or `content_tarball_url`).
 
 ## Switching `desktop.yml` to the Custom FSDG Engine
 
