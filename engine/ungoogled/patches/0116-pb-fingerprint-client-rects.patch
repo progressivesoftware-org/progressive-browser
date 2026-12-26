@@ -2,7 +2,8 @@ From: Progressive Browser Project <https://github.com/progressivesoftware-org/pr
 Subject: [PATCH] Add deterministic per-session subpixel jitter to DOM ClientRects
 
 Mitigates Element/Range getClientRects() and getBoundingClientRect() subpixel
-fingerprinting in JS bindings without perturbing internal Blink layout
+fingerprinting in JS bindings without perturbing internal Blink layout,
+rebased cleanly on top of ungoogled-chromium's bromite client-rects patch
 (Chromium Critique #12; opt-out: --pb-disable-client-rects-noise).
 
 --- a/third_party/blink/renderer/core/dom/element.cc
@@ -43,7 +44,7 @@ fingerprinting in JS bindings without perturbing internal Blink layout
    }
    return MakeGarbageCollected<DOMRectList>(rects);
  }
-@@ -3579,7 +3597,24 @@
+@@ -3585,7 +3603,24 @@
    // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
    // impact is understood.
    SyncScrollAttemptHeuristic::DidAccessScrollOffset();
@@ -80,12 +81,10 @@ fingerprinting in JS bindings without perturbing internal Blink layout
  #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
  #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
  #include "third_party/blink/renderer/core/dom/character_data.h"
-@@ -1675,7 +1677,22 @@
-   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
-   // impact is understood.
-   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
--  return DOMRect::FromRectF(BoundingRect());
-+  gfx::RectF rect = BoundingRect();
+@@ -1685,6 +1687,20 @@
+   if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
+     rect.Scale(owner_document_->GetNoiseFactorX(), owner_document_->GetNoiseFactorY());
+   }
 +  if (!rect.IsEmpty() && !base::CommandLine::ForCurrentProcess()->HasSwitch(
 +                             "pb-disable-client-rects-noise")) {
 +    static const uint64_t kPbRangeSeed = base::RandUint64();
@@ -100,7 +99,6 @@ fingerprinting in JS bindings without perturbing internal Blink layout
 +        1e-4f;
 +    rect.Offset(dx, dy);
 +  }
-+  return DOMRect::FromRectF(rect);
+   return DOMRect::FromRectF(rect);
  }
  
- // TODO(editing-dev): We should make
