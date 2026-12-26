@@ -1,0 +1,89 @@
+# Progressive Browser Critiques #23, #26, #30: Disable Compression Dictionary
+# Transport, suppress background CSP violation reports (--pb-allow-csp-reports),
+# demote FetchLaterAPI, and enable ReduceAcceptLanguage (MaxAcceptLanguage=1).
+
+--- a/services/network/public/cpp/features.cc
++++ b/services/network/public/cpp/features.cc
+@@ -190,7 +190,7 @@
+ 
+ // Enables support for the `Variants` response header and reduce
+ // accept-language. https://github.com/Tanych/accept-language
+-BASE_FEATURE(kReduceAcceptLanguage, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kReduceAcceptLanguage, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE_PARAM(base::TimeDelta,
+                    kReduceAcceptLanguageCacheDuration,
+@@ -200,7 +200,7 @@
+ 
+ // Enables support for the `Variants` response header and reduce
+ // Accept-Language HTTP header only.
+-BASE_FEATURE(kReduceAcceptLanguageHTTP, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kReduceAcceptLanguageHTTP, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // When enabled this feature will limit the total number of languages for
+ // Accept-Language to enhance privacy. See details in
+@@ -213,7 +213,7 @@
+                    kMaxAcceptLanguage,
+                    &kReduceAcceptLanguageCount,
+                    /*name=*/"MaxAcceptLanguage",
+-                   /*default_value=*/10);
++                   /*default_value=*/1);
+ 
+ // Enables Local Network Access checks.
+ // Blocks local network requests without user permission to prevent exploitation
+@@ -286,7 +286,7 @@
+ //     true.
+ //   * The network service may register a HTTP response as a dictionary if the
+ //     response header contains a `use-as-dictionary` header.
+-BASE_FEATURE(kCompressionDictionaryTransport, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kCompressionDictionaryTransport, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // When this feature is enabled, preloaded dictionaries will not be used for
+ // network requests if the binary has not yet been preloaded.
+@@ -459,7 +459,7 @@
+                    1'000'000);
+ 
+ BASE_FEATURE(kCompressionDictionaryLimitEarlyMatching,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kNetworkServiceTaskScheduler, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE_PARAM(bool,
+--- a/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
++++ b/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
+@@ -32,6 +32,7 @@
+ #include <utility>
+ 
+ #include "base/debug/dump_without_crashing.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -1422,8 +1423,14 @@
+       !ShouldBypassContentSecurityPolicy(relevant_delegate->Url())) {
+     return;
+   }
+-  PostViolationReport(violation_data, context_frame, report_endpoints,
+-                      use_reporting_api);
++  // Progressive Browser (Critique #26): suppress out-of-band CSP violation
++  // POST beacons by default unless --pb-allow-csp-reports is set.
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-csp-reports")) {
++    PostViolationReport(violation_data, context_frame, report_endpoints,
++                        use_reporting_api);
++  }
+ 
+   // Fire a violation event if we're working with a delegate and we don't have a
+   // `context_frame` (i.e. we're not processing 'frame-ancestors').
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3092,7 +3092,7 @@
+       // The Blink runtime-enabled feature name for the API's IDL.
+       // https://chromestatus.com/feature/4654499737632768
+       name: "FetchLaterAPI",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // The retry ability for Fetch keepalive requests.

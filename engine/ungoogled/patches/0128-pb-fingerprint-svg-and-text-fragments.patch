@@ -1,0 +1,78 @@
+# Progressive Browser Critique #31: Add deterministic per-session subpixel
+# jitter to SVG getBBox()/getComputedTextLength() and disable Text Fragments
+# (#:~:text=) XS-Leak vector by default.
+
+--- a/third_party/blink/renderer/core/svg/svg_graphics_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_graphics_element.cc
+@@ -21,6 +21,8 @@
+ 
+ #include "third_party/blink/renderer/core/svg/svg_graphics_element.h"
+ 
++#include "base/command_line.h"
++#include "base/rand_util.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/layout/svg/layout_svg_container.h"
+@@ -273,6 +275,19 @@
+       UseCounter::Count(GetDocument(), WebFeature::kGetBBoxForText);
+     }
+   }
++  if (!bounding_box.IsEmpty() &&
++      (!base::CommandLine::InitializedForCurrentProcess() ||
++       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-disable-client-rects-noise"))) {
++    static const uint64_t kPbSvgSeed = base::RandUint64();
++    const float dx =
++        (static_cast<float>(static_cast<int32_t>(kPbSvgSeed & 0xFFu) - 128) /
++         128.0f) * 1e-4f;
++    const float dy =
++        (static_cast<float>(static_cast<int32_t>((kPbSvgSeed >> 8) & 0xFFu) - 128) /
++         128.0f) * 1e-4f;
++    bounding_box.Offset(dx, dy);
++  }
+   return SVGRectTearOff::CreateDetached(bounding_box);
+ }
+ 
+--- a/third_party/blink/renderer/core/svg/svg_text_content_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_text_content_element.cc
+@@ -20,6 +20,8 @@
+ 
+ #include "third_party/blink/renderer/core/svg/svg_text_content_element.h"
+ 
++#include "base/command_line.h"
++#include "base/rand_util.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_dom_point_init.h"
+ #include "third_party/blink/renderer/core/css/css_property_names.h"
+ #include "third_party/blink/renderer/core/css_value_keywords.h"
+@@ -115,9 +117,19 @@
+   auto* layout_object = GetLayoutObject();
+   if (IsNGTextOrInline(layout_object)) {
+     SvgTextQuery query(*layout_object);
+-    return NoopWillBeInvScaleScalar(
++    float len = NoopWillBeInvScaleScalar(
+         query.SubStringLength(0, query.NumberOfCharacters()),
+         layout_object->Style().EffectiveZoom());
++    if (len > 0.0f && (!base::CommandLine::InitializedForCurrentProcess() ||
++                       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                           "pb-disable-client-rects-noise"))) {
++      static const uint64_t kPbSvgTextSeed = base::RandUint64();
++      const float jitter =
++          (static_cast<float>(static_cast<int32_t>(kPbSvgTextSeed & 0xFFu) - 128) /
++           128.0f) * 1e-4f;
++      len += jitter;
++    }
++    return len;
+   }
+   return 0;
+ }
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -6846,7 +6846,7 @@
+       name: "TextFragmentIdentifiers",
+       origin_trial_feature_name: "TextFragmentIdentifiers",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "TextFragmentAnchor",
+     },
+     {

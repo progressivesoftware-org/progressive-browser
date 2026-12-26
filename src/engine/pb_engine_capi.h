@@ -173,6 +173,16 @@ typedef struct pb_engine_policy {
   uint32_t matrix_block_mask;     // #22: PB_MATRIX_* bitmask
   char matrix_allowlist[512];     // #22: comma-separated trusted target/origin domains
   int freeze_background_tabs;     // #22: hide & freeze idle background tabs to cut RAM/CPU
+  // Wave 2 Hardening (#23 - #40): Hidden channels, OS bounds, Offline & Audit
+  int block_compression_dict;     // #23: strip Use-As-Dictionary / Available-Dictionary
+  int strip_auth_on_redirect;     // #24: strip Authorization on cross-origin 3xx redirects
+  int block_csp_reports;          // #26: block application/csp-report & reports+json beacons
+  int block_origin_trials;        // #34: strip Origin-Trial & X-Client-Data headers
+  int block_external_protocols;   // #38: default-deny non-web external URI schemes
+  int block_mixed_content;        // #38: block passive http:// subresources on https:// pages
+  int offline_mode;               // #39: strict browser-wide network kill-switch
+  int container_auto_purge;       // #39: auto-clear container cookies when its last tab closes
+  int force_nosniff;              // #40: enforce X-Content-Type-Options: nosniff on responses
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

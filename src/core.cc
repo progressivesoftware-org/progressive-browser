@@ -335,6 +335,17 @@ struct browser_prefs {
   std::uint32_t matrix_block_mask = 0x9Bu; // 3P script/frame/ws/font/wasm
   std::string matrix_allowlist;
   bool freeze_background_tabs = true;
+
+  // Wave 2 Hardening (#23 - #40)
+  bool block_compression_dict = true;
+  bool strip_auth_on_redirect = true;
+  bool block_csp_reports = true;
+  bool block_origin_trials = true;
+  bool block_external_protocols = true;
+  bool block_mixed_content = true;
+  bool offline_mode = false;
+  bool container_auto_purge = false;
+  bool force_nosniff = true;
 };
 
 struct browser_state {

@@ -1,0 +1,66 @@
+# Progressive Browser Critique #28: Disable SharedWorker, WebTransport, and
+# DirectSockets by default (--pb-allow-shared-workers / --pb-allow-webtransport).
+
+--- a/third_party/blink/renderer/core/workers/shared_worker.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker.cc
+@@ -33,6 +33,7 @@
+ 
+ #include <optional>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/buildflag.h"
+@@ -129,6 +130,15 @@
+         connector_override) {
+   DCHECK(IsMainThread());
+ 
++  // Progressive Browser (Critique #28): disable SharedWorker by default.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-shared-workers")) {
++    exception_state.ThrowSecurityError(
++        "SharedWorker is disabled by Progressive Browser privacy policy.");
++    return nullptr;
++  }
++
+   if (context->IsContextDestroyed()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidAccessError,
+                                       "The context provided is invalid.");
+--- a/third_party/blink/renderer/modules/webtransport/web_transport.cc
++++ b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "base/barrier_closure.h"
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/notreached.h"
+ #include "base/numerics/checked_math.h"
+@@ -1293,6 +1294,15 @@
+                                    ExceptionState& exception_state) {
+   DVLOG(1) << "WebTransport::Create() url=" << url;
+   DCHECK(options);
++  // Progressive Browser (Critique #28): disable WebTransport (QUIC datagrams)
++  // by default unless --pb-allow-webtransport is passed.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-webtransport")) {
++    exception_state.ThrowSecurityError(
++        "WebTransport is disabled by Progressive Browser privacy policy.");
++    return nullptr;
++  }
+   UseCounter::Count(ExecutionContext::From(script_state),
+                     WebFeature::kWebTransport);
+   auto* transport =
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2491,7 +2491,7 @@
+     },
+     {
+       name: "DirectSockets",
+-      base_feature_status: "enabled",
++      base_feature_status: "disabled",
+       copied_from_base_feature_if: "overridden",
+       browser_process_read_write_access: true,
+     },

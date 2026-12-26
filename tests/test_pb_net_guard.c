@@ -18,6 +18,14 @@ static pb_engine_policy make_default_policy(void) {
   pol.proxy_fail_closed = 1;
   pol.strip_tracking_params = 1;
   pol.block_bounce_tracking = 1;
+  pol.block_compression_dict = 1;
+  pol.strip_auth_on_redirect = 1;
+  pol.block_csp_reports = 1;
+  pol.block_origin_trials = 1;
+  pol.block_external_protocols = 1;
+  pol.block_mixed_content = 1;
+  pol.offline_mode = 0;
+  pol.force_nosniff = 1;
   return pol;
 }
 
@@ -206,6 +214,67 @@ static void test_critique_22_matrix_firewall(void) {
   assert(pb_net_matrix_should_block("https://example.org/", "https://cdn.other.net/track.js", PB_RES_SCRIPT, &pol) == 0);
 }
 
+static void test_wave2_critiques_23_to_40(void) {
+  pb_engine_policy pol = make_default_policy();
+
+  // #23: Compression Dictionary Transport headers stripped
+  assert(pb_net_should_strip_response_header("Use-As-Dictionary", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Available-Dictionary", &pol) == 1);
+  assert(pb_net_should_strip_request_header("Dictionary-ID", &pol) == 1);
+
+  // #24: Cross-origin redirect strips Authorization; same-origin preserves it
+  assert(pb_net_should_strip_auth_on_redirect("https://api.example.org/a", "https://api.example.org/b", &pol) == 0);
+  assert(pb_net_should_strip_auth_on_redirect("https://api.example.org/a", "https://evil.example.net/b", &pol) == 1);
+  assert(pb_net_should_strip_auth_on_redirect("https://api.example.org/a", "http://api.example.org/a", &pol) == 1);
+  assert(pb_net_should_strip_auth_on_redirect("https://api.example.org:443/a", "https://api.example.org:8443/a", &pol) == 1);
+
+  // #26: CSP & Reporting POST beacon detection
+  assert(pb_net_is_csp_report_request("application/csp-report", &pol) == 1);
+  assert(pb_net_is_csp_report_request("application/reports+json; charset=utf-8", &pol) == 1);
+  assert(pb_net_is_csp_report_request("application/json", &pol) == 0);
+
+  // #34: Origin-Trial & X-Client-Data stripped
+  assert(pb_net_should_strip_response_header("Origin-Trial", &pol) == 1);
+  assert(pb_net_should_strip_response_header("X-Client-Data", &pol) == 1);
+  assert(pb_net_should_strip_request_header("X-Client-Data", &pol) == 1);
+
+  // #38: External OS protocol handler blocking + mixed content + IDN detection
+  assert(pb_net_is_blocked_external_scheme("https://example.org/", &pol) == 0);
+  assert(pb_net_is_blocked_external_scheme("about:preferences", &pol) == 0);
+  assert(pb_net_is_blocked_external_scheme("moz-extension://uuid/popup.html", &pol) == 0);
+  assert(pb_net_is_blocked_external_scheme("tg://resolve?domain=x", &pol) == 1);
+  assert(pb_net_is_blocked_external_scheme("smb://10.0.0.1/share", &pol) == 1);
+  assert(pb_net_is_blocked_external_scheme("vscode://file/etc/passwd", &pol) == 1);
+  assert(pb_net_is_blocked_external_scheme("intent://scan/#Intent;end", &pol) == 1);
+  assert(pb_net_is_blocked_external_scheme("file:///etc/passwd", &pol) == 1);
+
+  assert(pb_net_is_mixed_content("https://bank.example/", "http://cdn.example/img.png", 0, &pol) == 1);
+  assert(pb_net_is_mixed_content("https://bank.example/", "ws://cdn.example/live", 0, &pol) == 1);
+  assert(pb_net_is_mixed_content("https://bank.example/", "https://cdn.example/img.png", 0, &pol) == 0);
+  assert(pb_net_is_mixed_content("https://bank.example/", "http://other.example/", 1, &pol) == 0);
+
+  assert(pb_net_is_suspicious_idn_url("https://xn--80ak6aa92e.com/") == 1);
+  assert(pb_net_is_suspicious_idn_url("https://example.org/") == 0);
+
+  // #39: Global Offline Mode kill-switch
+  assert(pb_net_is_offline_blocked("https://example.org/", &pol) == 0);
+  pol.offline_mode = 1;
+  assert(pb_net_is_offline_blocked("https://example.org/", &pol) == 1);
+  assert(pb_net_is_offline_blocked("wss://socket.example/", &pol) == 1);
+  assert(pb_net_is_offline_blocked("about:config", &pol) == 0);
+
+  // #40: Network audit ring-buffer
+  pb_net_audit_ring ring;
+  memset(&ring, 0, sizeof(ring));
+  pb_net_audit_record_ring(&ring, "mixed_content", "http://cdn.example/a.jpg");
+  pb_net_audit_record_ring(&ring, "offline_mode", "https://tracker.example/x");
+  assert(ring.total_events == 2);
+  assert(strcmp(ring.entries[0].reason, "mixed_content") == 0);
+  assert(strcmp(ring.entries[0].host, "cdn.example") == 0);
+  assert(strcmp(ring.entries[1].reason, "offline_mode") == 0);
+  assert(strcmp(ring.entries[1].host, "tracker.example") == 0);
+}
+
 int main(void) {
   test_critique_1_local_network_guard();
   test_critique_2_and_3_speculation_nel_altsvc();
@@ -213,6 +282,7 @@ int main(void) {
   test_critique_5_link_decoration_and_bounce();
   test_critique_19_per_site_jit_and_webgl();
   test_critique_22_matrix_firewall();
-  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22) PASSED!\n");
+  test_wave2_critiques_23_to_40();
+  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#40) PASSED!\n");
   return 0;
 }

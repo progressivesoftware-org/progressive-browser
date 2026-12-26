@@ -1,0 +1,63 @@
+# Progressive Browser Critiques #25 & #27: Enable NIK cache/connection
+# partitioning, disable cross-host HTTP/2 Connection Coalescing
+# (--pb-allow-connection-coalescing opt-in), and disable NetworkTimeTracker.
+
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -214,16 +214,16 @@
+         "EffectiveConnectionTypeRecomputationInterval", base::Seconds(10)};
+ 
+ BASE_FEATURE(kSplitCacheByIncludeCredentials,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kSplitCacheByNetworkIsolationKey,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kSplitCodeCacheByNetworkIsolationKey,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kPartitionConnectionsByNetworkIsolationKey,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kSplitHostCacheByNetworkAnonymizationKey,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+--- a/net/spdy/spdy_session.cc
++++ b/net/spdy/spdy_session.cc
+@@ -13,6 +13,7 @@
+ #include <tuple>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/containers/span_writer.h"
+@@ -731,6 +732,15 @@
+   if (IsCertStatusError(ssl_info.cert_status))
+     return false;
+ 
++  // Progressive Browser (Critique #25): prevent cross-domain HTTP/2
++  // connection coalescing across distinct hostnames on shared CDNs/IPs.
++  if (old_hostname != new_hostname &&
++      (!base::CommandLine::InitializedForCurrentProcess() ||
++       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-allow-connection-coalescing"))) {
++    return false;
++  }
++
+   if (ssl_info.client_cert_sent &&
+       !(ssl_config_service.CanShareConnectionWithClientCerts(old_hostname) &&
+         ssl_config_service.CanShareConnectionWithClientCerts(new_hostname))) {
+--- a/components/network_time/network_time_tracker.cc
++++ b/components/network_time/network_time_tracker.cc
+@@ -74,7 +74,7 @@
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_IOS)
+ BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);
+ #else
+-BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif
+ 
+ namespace {

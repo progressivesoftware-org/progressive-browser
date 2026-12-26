@@ -15,6 +15,7 @@
 #include "net/proxy_resolution/proxy_config_with_annotation.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
+#include "services/network/public/cpp/http_request_headers_update_params.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -104,12 +105,31 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     is_main_frame_ = is_main_frame;
     last_url_ = url.spec();
 
-    // 0a. Block public -> loopback / RFC1918 / 0.0.0.0 probes (Critique #1).
+    // 0. Global Offline Mode kill-switch (#39) & External Protocol blocker (#38).
+    if (pb_net_is_offline_blocked(url.spec().c_str(), &pol_)) {
+      delegate_->CancelWithError(net::ERR_INTERNET_DISCONNECTED,
+                                 "PB-Content strict Offline Mode");
+      return;
+    }
+    if (pb_net_is_blocked_external_scheme(url.spec().c_str(), &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked external protocol scheme");
+      return;
+    }
+
+    // 0a. Block public -> loopback / RFC1918 / 0.0.0.0 probes (Critique #1)
+    // and passive mixed content http:// on https:// pages (#38).
     std::string initiator_url;
     if (request->request_initiator && !request->request_initiator->opaque()) {
       initiator_url = request->request_initiator->GetURL().spec();
     } else if (request->referrer.is_valid()) {
       initiator_url = request->referrer.spec();
+    }
+    if (pb_net_is_mixed_content(initiator_url.c_str(), url.spec().c_str(),
+                                is_main_frame ? 1 : 0, &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked passive mixed content");
+      return;
     }
     if (pb_net_should_block_local_access(initiator_url.c_str(),
                                          url.spec().c_str(),
@@ -117,6 +137,18 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked public->local/LAN access");
       return;
+    }
+
+    // 0a2. Block background CSP/Reporting POST violation beacons (#26).
+    if (pol_.block_csp_reports) {
+      const std::string ctype =
+          request->headers.GetHeader(net::HttpRequestHeaders::kContentType)
+              .value_or(std::string());
+      if (pb_net_is_csp_report_request(ctype.c_str(), &pol_)) {
+        delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                   "PB-Content blocked CSP report beacon");
+        return;
+      }
     }
 
     // 0b. Block speculative prefetch / prerender requests (Critique #2).
@@ -199,7 +231,8 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       }
     }
 
-    // 3. Privacy headers: DNT, Sec-GPC, Referer trimming, & strip Privacy Sandbox (#6) / high-entropy UA-CH (#10).
+    // 3. Privacy headers: DNT, Sec-GPC, Referer trimming, & strip Privacy Sandbox (#6),
+    // high-entropy UA-CH (#10), Compression Dictionary (#23), and X-Client-Data (#34).
     static constexpr const char *kStripReqHeaders[] = {
         "Sec-Browsing-Topics",
         "Attribution-Reporting-Eligible",
@@ -213,6 +246,9 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         "Sec-CH-UA-Bitness",
         "Sec-CH-UA-WoW64",
         "Sec-CH-UA-Form-Factors",
+        "Available-Dictionary",
+        "Dictionary-ID",
+        "X-Client-Data",
     };
     for (const char *hdr : kStripReqHeaders) {
       if (pb_net_should_strip_request_header(hdr, &pol_)) {
@@ -241,15 +277,31 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       network::HttpRequestHeadersUpdateParams *headers_update_params) override {
     (void)response_head;
     (void)defer;
-    (void)headers_update_params;
     if (!redirect_info)
       return;
     const std::string target = redirect_info->new_url.spec();
+    if (pb_net_is_offline_blocked(target.c_str(), &pol_)) {
+      delegate_->CancelWithError(net::ERR_INTERNET_DISCONNECTED,
+                                 "PB-Content strict Offline Mode");
+      return;
+    }
+    if (pb_net_is_blocked_external_scheme(target.c_str(), &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked external redirect scheme");
+      return;
+    }
     if (pb_net_should_block_local_access(last_url_.c_str(), target.c_str(),
                                          is_main_frame_ ? 1 : 0, &pol_)) {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked redirect to local/LAN");
       return;
+    }
+    // #24: Strip Authorization headers when redirected across origins.
+    if (headers_update_params &&
+        pb_net_should_strip_auth_on_redirect(last_url_.c_str(), target.c_str(),
+                                             &pol_)) {
+      headers_update_params->RemoveHeader("Authorization");
+      headers_update_params->RemoveHeader("Proxy-Authorization");
     }
     if (is_main_frame_ && pol_.strip_tracking_params) {
       char cleaned[2048];
@@ -272,7 +324,8 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (!response_head || !response_head->headers)
       return;
     // Strip NEL, Report-To, Reporting-Endpoints, Speculation-Rules (#2),
-    // Alt-Svc (#3), and Privacy Sandbox ad-tech headers (#6).
+    // Alt-Svc (#3), Privacy Sandbox (#6), UA-CH (#10), Compression Dict (#23),
+    // and Origin-Trial / X-Client-Data (#34).
     static constexpr const char *kStripHeaders[] = {
         "NEL",
         "Report-To",
@@ -287,11 +340,19 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         "Shared-Storage-Write",
         "Accept-CH",
         "Critical-CH",
+        "Use-As-Dictionary",
+        "Origin-Trial",
+        "X-Client-Data",
     };
     for (const char *hdr : kStripHeaders) {
       if (pb_net_should_strip_response_header(hdr, &pol_)) {
         response_head->headers->RemoveHeader(hdr);
       }
+    }
+    // #40: Enforce X-Content-Type-Options: nosniff on subresources.
+    if (!is_main_frame_ && pol_.force_nosniff &&
+        !response_head->headers->HasHeader("X-Content-Type-Options")) {
+      response_head->headers->SetHeader("X-Content-Type-Options", "nosniff");
     }
     if (!is_image_)
       return;

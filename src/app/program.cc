@@ -378,6 +378,15 @@ struct program {
         .matrix_block_mask = state.prefs.matrix_block_mask,
         .matrix_allowlist = state.prefs.matrix_allowlist,
         .freeze_background_tabs = state.prefs.freeze_background_tabs,
+        .block_compression_dict = state.prefs.block_compression_dict,
+        .strip_auth_on_redirect = state.prefs.strip_auth_on_redirect,
+        .block_csp_reports = state.prefs.block_csp_reports,
+        .block_origin_trials = state.prefs.block_origin_trials,
+        .block_external_protocols = state.prefs.block_external_protocols,
+        .block_mixed_content = state.prefs.block_mixed_content,
+        .offline_mode = state.prefs.offline_mode,
+        .container_auto_purge = state.prefs.container_auto_purge,
+        .force_nosniff = state.prefs.force_nosniff,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -758,15 +767,35 @@ struct program {
                 return;
               engine.close_tab(r.id);
               std::size_t removed = state.tabs.size();
+              tab_container closed_container = tab_container::none;
               for (std::size_t i = 0; i < state.tabs.size(); ++i) {
                 if (state.tabs[i].id == r.id) {
                   removed = i;
+                  closed_container = state.tabs[i].container;
                   state.recently_closed.push_back(state.tabs[i]);
                   if (state.recently_closed.size() > 16)
                     state.recently_closed.erase(state.recently_closed.begin());
                   state.tabs.erase(state.tabs.begin() +
                                    static_cast<std::ptrdiff_t>(i));
                   break;
+                }
+              }
+              // Wave 2 (#39): Auto-purge container cookies/cache when its last
+              // tab closes (built-in Cookie AutoDelete / Container Auto-Purge).
+              if (state.prefs.container_auto_purge &&
+                  closed_container != tab_container::none) {
+                bool still_open = false;
+                for (const auto &t : state.tabs) {
+                  if (t.container == closed_container) {
+                    still_open = true;
+                    break;
+                  }
+                }
+                if (!still_open) {
+                  const std::string ckey(container_key(closed_container));
+                  engine.clear_cookies(ckey);
+                  state.privacy_feedback =
+                      "Auto-purged cookies & cache for closed container: " + ckey;
                 }
               }
               if (removed < state.tabs.size() && state.active_tab == r.id)
@@ -2256,6 +2285,75 @@ struct program {
                     state.prefs.freeze_background_tabs
                         ? "Aggressive background tab freezing enabled (30s idle)."
                         : "Background tab freezing disabled.";
+                break;
+              case 16:
+                state.prefs.block_compression_dict =
+                    !state.prefs.block_compression_dict;
+                state.privacy_feedback =
+                    state.prefs.block_compression_dict
+                        ? "Compression Dictionary Transport headers stripped."
+                        : "Compression Dictionary headers allowed.";
+                break;
+              case 17:
+                state.prefs.strip_auth_on_redirect =
+                    !state.prefs.strip_auth_on_redirect;
+                state.privacy_feedback =
+                    state.prefs.strip_auth_on_redirect
+                        ? "Authorization stripped on cross-origin redirects."
+                        : "Cross-origin redirect Authorization stripping disabled.";
+                break;
+              case 18:
+                state.prefs.block_csp_reports = !state.prefs.block_csp_reports;
+                state.privacy_feedback =
+                    state.prefs.block_csp_reports
+                        ? "Out-of-band CSP violation reports blocked."
+                        : "CSP violation reports allowed (restart for Blink flag).";
+                break;
+              case 19:
+                state.prefs.block_origin_trials =
+                    !state.prefs.block_origin_trials;
+                state.privacy_feedback =
+                    state.prefs.block_origin_trials
+                        ? "Origin-Trial tokens & X-Client-Data blocked."
+                        : "Origin-Trial tokens allowed (restart for Blink flag).";
+                break;
+              case 20:
+                state.prefs.block_external_protocols =
+                    !state.prefs.block_external_protocols;
+                state.privacy_feedback =
+                    state.prefs.block_external_protocols
+                        ? "External OS protocol handlers blocked by default."
+                        : "External OS protocol handlers allowed.";
+                break;
+              case 21:
+                state.prefs.block_mixed_content =
+                    !state.prefs.block_mixed_content;
+                state.privacy_feedback =
+                    state.prefs.block_mixed_content
+                        ? "Passive HTTP mixed content blocked on HTTPS pages."
+                        : "Passive HTTP mixed content allowed.";
+                break;
+              case 22:
+                state.prefs.offline_mode = !state.prefs.offline_mode;
+                state.privacy_feedback =
+                    state.prefs.offline_mode
+                        ? "Strict Offline Mode ENABLED (all network traffic blocked)."
+                        : "Offline Mode disabled (network active).";
+                break;
+              case 23:
+                state.prefs.container_auto_purge =
+                    !state.prefs.container_auto_purge;
+                state.privacy_feedback =
+                    state.prefs.container_auto_purge
+                        ? "Container auto-purge enabled (clears cookies when last tab closes)."
+                        : "Container auto-purge disabled.";
+                break;
+              case 24:
+                state.prefs.force_nosniff = !state.prefs.force_nosniff;
+                state.privacy_feedback =
+                    state.prefs.force_nosniff
+                        ? "Forced X-Content-Type-Options: nosniff enabled."
+                        : "Forced nosniff disabled.";
                 break;
               default:
                 break;

@@ -31,3 +31,14 @@
 0119-pb-fingerprint-timers-and-quiet-apis.patch
 0120-pb-sqlite-secure-delete-and-forensics.patch
 0121-pb-disable-service-workers-bg-sync.patch
+0122-pb-disable-compression-dict-and-csp-reports.patch
+0123-pb-clear-window-name-and-disable-bfcache.patch
+0124-pb-strict-partitioning-and-no-coalescing.patch
+0125-pb-disable-webtransport-direct-sockets-shared-workers.patch
+0126-pb-fingerprint-css-media-and-visited.patch
+0127-pb-fingerprint-storage-quota-mask.patch
+0128-pb-fingerprint-svg-and-text-fragments.patch
+0129-pb-fingerprint-media-plugins-webauthn.patch
+0130-pb-disable-sensors-posture-vibration-origintrials.patch
+0131-pb-disable-webgpu-webcodecs-xslt-pip.patch
+0132-pb-vanadium-seccomp-hardening.patch

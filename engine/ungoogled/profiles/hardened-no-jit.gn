@@ -27,4 +27,5 @@ v8_enable_webassembly = false
 v8_enable_maglev = false
 v8_enable_turbofan = false
 v8_enable_drumbrake = false
+init_stack_vars = true
 optimize_for_size = true

@@ -1,0 +1,111 @@
+# Progressive Browser Critiques #33 & #34: Disable Vibration API, Origin Trials
+# token activation (--pb-allow-origin-trials), DevicePosture, ViewportSegments,
+# InstalledApp, OrientationEvent, PaymentLinkDetection, and DeviceAttributes.
+
+--- a/third_party/blink/renderer/modules/vibration/vibration_controller.cc
++++ b/third_party/blink/renderer/modules/vibration/vibration_controller.cc
+@@ -19,6 +19,7 @@
+ 
+ #include "third_party/blink/renderer/modules/vibration/vibration_controller.h"
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -109,6 +110,13 @@
+   if (!navigator.DomWindow())
+     return false;
+ 
++  // Progressive Browser (Critique #33): disable Vibration API by default.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-vibration")) {
++    return false;
++  }
++
+   LocalFrame* frame = navigator.DomWindow()->GetFrame();
+   if (frame && frame->IsInFencedFrameTree()) {
+     Intervention::GenerateReport(
+--- a/third_party/blink/renderer/core/origin_trials/origin_trial_context.cc
++++ b/third_party/blink/renderer/core/origin_trials/origin_trial_context.cc
+@@ -7,6 +7,7 @@
+ #include <ostream>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+@@ -326,6 +327,13 @@
+     const String& token,
+     const OriginInfo origin,
+     const Vector<OriginInfo>* script_origins) {
++  // Progressive Browser (Critique #34): block Origin-Trial token activation
++  // so third parties cannot force-enable experimental Blink APIs.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-origin-trials")) {
++    return;
++  }
+   if (token.empty())
+     return;
+ 
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2437,10 +2437,7 @@
+     },
+     {
+       name: "DeviceAttributes",
+-      status: {
+-        "ChromeOS": "stable",
+-        "default": "experimental",
+-      },
++      status: "experimental",
+     },
+     {
+       name: "DeviceBoundSessionJsApi",
+@@ -2453,7 +2450,7 @@
+     },
+     {
+       name: "DevicePosture",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // crbug.com/520262209: This feature makes the <dialog> element close
+@@ -4011,7 +4008,7 @@
+     {
+       name: "InstalledApp",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -4805,7 +4802,7 @@
+     },
+     {
+       name: "OrientationEvent",
+-      status: {"Android": "stable"},
++      status: "experimental",
+     },
+     {
+       name: "OriginAPI",
+@@ -5023,7 +5020,7 @@
+     {
+       // https://chromestatus.com/feature/5198846820352000
+       name: "PaymentLinkDetection",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "PaymentMethodChangeEvent",
+@@ -7257,7 +7254,7 @@
+     },
+     {
+       name: "ViewportSegments",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "ViewTransitionLongCallbackTimeoutForTesting",

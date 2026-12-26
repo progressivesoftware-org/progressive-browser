@@ -1,0 +1,93 @@
+# Progressive Browser Critique #29: Neutralize :visited history sniffing
+# (--pb-allow-visited-links) and normalize fingerprinting CSS media features
+# (color-gamut, prefers-contrast, prefers-reduced-motion/transparency, posture).
+
+--- a/third_party/blink/renderer/core/dom/visited_link_state.cc
++++ b/third_party/blink/renderer/core/dom/visited_link_state.cc
+@@ -30,6 +30,7 @@
+ 
+ #include "third_party/blink/renderer/core/dom/visited_link_state.h"
+ 
++#include "base/command_line.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "net/base/schemeful_site.h"
+@@ -190,6 +191,13 @@
+   if (attribute.IsNull())
+     return EInsideLink::kNotInsideLink;  // This can happen for <img usemap>
+ 
++  // Progressive Browser (Critique #29): prevent CSS :visited history sniffing.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-visited-links")) {
++    return EInsideLink::kInsideUnvisitedLink;
++  }
++
+   // Cache the feature status to avoid frequent calculation.
+   static const bool are_partitioned_visited_links_enabled =
+       base::FeatureList::IsEnabled(
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/public/common/css/scripting.h"
+ #include "third_party/blink/renderer/core/css/css_resolution_units.h"
+ #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
+@@ -384,6 +385,10 @@
+ 
+ ColorSpaceGamut MediaValues::CalculateColorGamut(LocalFrame* frame) {
+   DCHECK(frame);
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-css-fp-mask")) {
++    return ColorSpaceGamut::kSRGB;
++  }
+   DCHECK(frame->GetPage());
+   const MediaFeatureOverrides* overrides =
+       frame->GetPage()->GetMediaFeatureOverrides();
+@@ -419,6 +424,10 @@
+ mojom::blink::PreferredContrast MediaValues::CalculatePreferredContrast(
+     LocalFrame* frame) {
+   DCHECK(frame);
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-css-fp-mask")) {
++    return mojom::blink::PreferredContrast::kNoPreference;
++  }
+   DCHECK(frame->GetSettings());
+   DCHECK(frame->GetPage());
+   const MediaFeatureOverrides* overrides =
+@@ -440,6 +449,10 @@
+ 
+ bool MediaValues::CalculatePrefersReducedMotion(LocalFrame* frame) {
+   DCHECK(frame);
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-css-fp-mask")) {
++    return false;
++  }
+   DCHECK(frame->GetSettings());
+   const MediaFeatureOverrides* overrides =
+       frame->GetPage()->GetMediaFeatureOverrides();
+@@ -480,6 +493,10 @@
+ 
+ bool MediaValues::CalculatePrefersReducedTransparency(LocalFrame* frame) {
+   DCHECK(frame);
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-css-fp-mask")) {
++    return false;
++  }
+   DCHECK(frame->GetSettings());
+   const MediaFeatureOverrides* overrides =
+       frame->GetPage()->GetMediaFeatureOverrides();
+@@ -550,6 +567,10 @@
+ 
+ mojom::blink::DevicePostureType MediaValues::CalculateDevicePosture(
+     LocalFrame* frame) {
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-css-fp-mask")) {
++    return mojom::blink::DevicePostureType::kContinuous;
++  }
+   return frame->GetDevicePosture();
+ }
+ 

@@ -139,6 +139,15 @@ struct engine_policy {
   std::uint32_t matrix_block_mask = 0x9Bu; // PB_MATRIX_DEFAULT_MASK
   std::string matrix_allowlist;
   bool freeze_background_tabs = true;
+  bool block_compression_dict = true;
+  bool strip_auth_on_redirect = true;
+  bool block_csp_reports = true;
+  bool block_origin_trials = true;
+  bool block_external_protocols = true;
+  bool block_mixed_content = true;
+  bool offline_mode = false;
+  bool container_auto_purge = false;
+  bool force_nosniff = true;
   std::string profile_key_file;
 };
 
@@ -305,6 +314,15 @@ public:
     copy_str(raw.matrix_allowlist, sizeof(raw.matrix_allowlist),
              pol.matrix_allowlist);
     raw.freeze_background_tabs = pol.freeze_background_tabs ? 1 : 0;
+    raw.block_compression_dict = pol.block_compression_dict ? 1 : 0;
+    raw.strip_auth_on_redirect = pol.strip_auth_on_redirect ? 1 : 0;
+    raw.block_csp_reports = pol.block_csp_reports ? 1 : 0;
+    raw.block_origin_trials = pol.block_origin_trials ? 1 : 0;
+    raw.block_external_protocols = pol.block_external_protocols ? 1 : 0;
+    raw.block_mixed_content = pol.block_mixed_content ? 1 : 0;
+    raw.offline_mode = pol.offline_mode ? 1 : 0;
+    raw.container_auto_purge = pol.container_auto_purge ? 1 : 0;
+    raw.force_nosniff = pol.force_nosniff ? 1 : 0;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);

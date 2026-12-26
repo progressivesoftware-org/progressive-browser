@@ -1,0 +1,31 @@
+# Progressive Browser Critique #30: Mask navigator.storage.estimate() quota and
+# usage to a uniform 10 GiB bucket to block disk-capacity fingerprinting and
+# RAM-only/Incognito mode detection (--pb-disable-storage-quota-mask opt-out).
+
+--- a/third_party/blink/renderer/modules/quota/storage_manager.cc
++++ b/third_party/blink/renderer/modules/quota/storage_manager.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/quota/storage_manager.h"
+ 
++#include "base/command_line.h"
+ #include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink.h"
+ #include "third_party/blink/public/mojom/quota/quota_types.mojom-blink.h"
+@@ -69,6 +70,16 @@
+   }
+ 
+   StorageEstimate* estimate = StorageEstimate::Create();
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-storage-quota-mask")) {
++    constexpr uint64_t kUniformQuotaBytes = 10ULL * 1024ULL * 1024ULL * 1024ULL;
++    estimate->setUsage(0);
++    estimate->setQuota(kUniformQuotaBytes);
++    estimate->setUsageDetails(StorageUsageDetails::Create());
++    resolver->Resolve(estimate);
++    return;
++  }
+   estimate->setUsage(usage_in_bytes);
+   estimate->setQuota(quota_in_bytes);
+ 

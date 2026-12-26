@@ -112,7 +112,9 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   std::string disable_feats =
       "BrowsingTopics,InterestGroupStorage,Fledge,PrivacySandboxAdsAPIsOverride,"
       "DeviceBoundSessions,AIPromptAPI,AISummarizationAPI,TranslationAPI,"
-      "LanguageDetectionAPI";
+      "LanguageDetectionAPI,CompressionDictionaryTransport,"
+      "CompressionDictionaryLimitEarlyMatching,BackForwardCache,"
+      "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying";
   if (pol.block_speculation_prefetch) {
     disable_feats +=
         ",PrefetchUseContentRefactor,Prerender2,SpeculationRulesPrefetchProxy,"
@@ -122,16 +124,21 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-allow-speculation-rules");
   }
   cmd->AppendSwitchASCII("disable-features", disable_feats);
+  std::string enable_feats =
+      "ReduceAcceptLanguage,ReduceAcceptLanguageHTTP,StrictOriginIsolation,"
+      "SplitCacheByIncludeCredentials,SplitCacheByNetworkIsolationKey,"
+      "PartitionConnectionsByNetworkIsolationKey,"
+      "ClearCrossSiteCrossBrowsingContextGroupWindowName";
   if (pol.block_local_network_access) {
-    cmd->AppendSwitchASCII("enable-features",
-                           "LocalNetworkAccessChecksWebRTC");
+    enable_feats += ",LocalNetworkAccessChecksWebRTC";
   }
+  cmd->AppendSwitchASCII("enable-features", enable_feats);
   if (!pol.harden_tls_hsts_altsvc) {
     cmd->AppendSwitch("pb-allow-tls-resumption");
     cmd->AppendSwitch("pb-allow-hsts-persist");
     cmd->AppendSwitch("pb-allow-altsvc");
   }
-  // Block 3 Anti-Fingerprinting opt-out switches (enabled by default in Blink).
+  // Block 3 & Block 7 Anti-Fingerprinting opt-out switches (enabled by default in Blink).
   if (!pol.fp_resist_fingerprinting || !pol.fp_canvas_noise)
     cmd->AppendSwitch("pb-disable-canvas-noise");
   if (!pol.fp_resist_fingerprinting || !pol.fp_webgl_mask)
@@ -145,6 +152,9 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-disable-client-rects-noise");
     cmd->AppendSwitch("pb-disable-screen-mask");
     cmd->AppendSwitch("pb-disable-timer-clamp");
+    cmd->AppendSwitch("pb-disable-css-fp-mask");
+    cmd->AppendSwitch("pb-disable-storage-quota-mask");
+    cmd->AppendSwitch("pb-allow-visited-links");
   } else {
     // Also activate ungoogled-chromium's built-in Bromite per-document noise flags.
     cmd->AppendSwitch("fingerprinting-client-rects-noise");
@@ -160,8 +170,15 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   }
   if (!pol.sqlite_secure_delete)
     cmd->AppendSwitch("pb-disable-sqlite-secure-delete");
-  if (!pol.block_service_workers)
+  if (!pol.block_service_workers) {
     cmd->AppendSwitch("pb-allow-service-workers");
+    cmd->AppendSwitch("pb-allow-shared-workers");
+  }
+  // Wave 2 opt-outs (#26, #34).
+  if (!pol.block_csp_reports)
+    cmd->AppendSwitch("pb-allow-csp-reports");
+  if (!pol.block_origin_trials)
+    cmd->AppendSwitch("pb-allow-origin-trials");
   // Block 5 (#19): Global WebGL disable when no per-site allowlist is configured.
   if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
     cmd->AppendSwitch("disable-webgl");
@@ -169,8 +186,10 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   }
 
 #if PB_CONTENT_JITLESS
-  // Hardened zero-JIT profile: Ignition interpreter only, no RWX JIT pages.
+  // Hardened zero-JIT profile: Ignition interpreter only, zero RWX JIT pages,
+  // plus kernel-enforced seccomp W^X (Critique #37 / Vanadium 0234).
   cmd->AppendSwitchASCII("js-flags", "--jitless --no-expose-wasm");
+  cmd->AppendSwitch("pb-enforce-wx-seccomp");
 #endif
 
   if (const char *ns = std::getenv("PB_CONTENT_NO_SANDBOX");

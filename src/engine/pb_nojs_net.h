@@ -525,6 +525,27 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
       }
     }
 
+    // #39: Global Offline Mode kill-switch.
+    if (pol && pb_net_is_offline_blocked(cur_url, pol)) {
+      snprintf(out->error, sizeof(out->error),
+               "Blocked: Browser is in strict Offline Mode");
+      return 0;
+    }
+
+    // #38: Block dangerous external URI schemes & passive mixed content.
+    if (pol && pb_net_is_blocked_external_scheme(cur_url, pol)) {
+      out->blocked_local = 1;
+      snprintf(out->error, sizeof(out->error),
+               "Blocked external protocol URI scheme");
+      return 0;
+    }
+    if (pol && pb_net_is_mixed_content(prev_url, cur_url,
+                                       (!is_image && hop == 0) ? 1 : 0, pol)) {
+      snprintf(out->error, sizeof(out->error),
+               "Blocked insecure mixed content subresource");
+      return 0;
+    }
+
     // #1: Block public origins/redirects from probing loopback or private LAN.
     if (pol &&
         pb_net_should_block_local_access(prev_url, cur_url,

@@ -656,6 +656,24 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.matrix_allowlist = *v->as_string();
     if (const auto *v = root->get("freeze_background_tabs"); v && v->as_bool())
       state.prefs.freeze_background_tabs = *v->as_bool();
+    if (const auto *v = root->get("block_compression_dict"); v && v->as_bool())
+      state.prefs.block_compression_dict = *v->as_bool();
+    if (const auto *v = root->get("strip_auth_on_redirect"); v && v->as_bool())
+      state.prefs.strip_auth_on_redirect = *v->as_bool();
+    if (const auto *v = root->get("block_csp_reports"); v && v->as_bool())
+      state.prefs.block_csp_reports = *v->as_bool();
+    if (const auto *v = root->get("block_origin_trials"); v && v->as_bool())
+      state.prefs.block_origin_trials = *v->as_bool();
+    if (const auto *v = root->get("block_external_protocols"); v && v->as_bool())
+      state.prefs.block_external_protocols = *v->as_bool();
+    if (const auto *v = root->get("block_mixed_content"); v && v->as_bool())
+      state.prefs.block_mixed_content = *v->as_bool();
+    if (const auto *v = root->get("offline_mode"); v && v->as_bool())
+      state.prefs.offline_mode = *v->as_bool();
+    if (const auto *v = root->get("container_auto_purge"); v && v->as_bool())
+      state.prefs.container_auto_purge = *v->as_bool();
+    if (const auto *v = root->get("force_nosniff"); v && v->as_bool())
+      state.prefs.force_nosniff = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -927,7 +945,16 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"matrix_firewall_enabled\": " + bstr(state.prefs.matrix_firewall_enabled) + ",\n";
   prefs_json += "  \"matrix_block_mask\": " + std::to_string(state.prefs.matrix_block_mask) + ",\n";
   prefs_json += "  \"matrix_allowlist\": " + detail::escape_json(state.prefs.matrix_allowlist) + ",\n";
-  prefs_json += "  \"freeze_background_tabs\": " + bstr(state.prefs.freeze_background_tabs) + "\n";
+  prefs_json += "  \"freeze_background_tabs\": " + bstr(state.prefs.freeze_background_tabs) + ",\n";
+  prefs_json += "  \"block_compression_dict\": " + bstr(state.prefs.block_compression_dict) + ",\n";
+  prefs_json += "  \"strip_auth_on_redirect\": " + bstr(state.prefs.strip_auth_on_redirect) + ",\n";
+  prefs_json += "  \"block_csp_reports\": " + bstr(state.prefs.block_csp_reports) + ",\n";
+  prefs_json += "  \"block_origin_trials\": " + bstr(state.prefs.block_origin_trials) + ",\n";
+  prefs_json += "  \"block_external_protocols\": " + bstr(state.prefs.block_external_protocols) + ",\n";
+  prefs_json += "  \"block_mixed_content\": " + bstr(state.prefs.block_mixed_content) + ",\n";
+  prefs_json += "  \"offline_mode\": " + bstr(state.prefs.offline_mode) + ",\n";
+  prefs_json += "  \"container_auto_purge\": " + bstr(state.prefs.container_auto_purge) + ",\n";
+  prefs_json += "  \"force_nosniff\": " + bstr(state.prefs.force_nosniff) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

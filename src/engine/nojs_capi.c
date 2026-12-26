@@ -99,6 +99,15 @@ static pb_engine_policy g_nojs_policy = {
     .matrix_firewall_enabled = 0,
     .matrix_block_mask = PB_MATRIX_DEFAULT_MASK,
     .freeze_background_tabs = 1,
+    .block_compression_dict = 1,
+    .strip_auth_on_redirect = 1,
+    .block_csp_reports = 1,
+    .block_origin_trials = 1,
+    .block_external_protocols = 1,
+    .block_mixed_content = 1,
+    .offline_mode = 0,
+    .container_auto_purge = 0,
+    .force_nosniff = 1,
 };
 
 static int g_nojs_init = 0;

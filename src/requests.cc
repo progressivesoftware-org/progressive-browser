@@ -302,7 +302,7 @@ struct toggle_pref_fp_hardware {};
 struct toggle_pref_fp_timezone {};
 struct toggle_pref_fp_letterboxing {};
 struct toggle_pref_net_guard {
-  int which = 0; // 0..5=Block1, 6=sqlite_secure_delete, 7=block_service_workers, 8=jit_default_disabled, 9=webgl_default_disabled, 10=matrix_firewall, 11=matrix_3p_script, 12=matrix_3p_frame, 13=matrix_3p_xhr, 14=matrix_3p_font, 15=freeze_background_tabs
+  int which = 0; // 0..5=Block1, 6..7=Block4, 8..15=Block5, 16..24=Wave2 (#23-#40)
 };
 struct set_container_proxy {
   std::string container;

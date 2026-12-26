@@ -37,4 +37,5 @@ use_cfi_icall = true
 use_cfi_cast = true
 use_thin_lto = true
 enable_gwp_asan = true
+init_stack_vars = true
 optimize_for_size = true

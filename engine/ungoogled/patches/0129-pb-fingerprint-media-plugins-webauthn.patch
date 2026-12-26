@@ -1,0 +1,80 @@
+# Progressive Browser Critique #32: Neutralize mediaDevices.enumerateDevices(),
+# navigator.plugins enumeration, and PublicKeyCredential platform authenticator
+# fingerprinting probes by default.
+
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+@@ -523,6 +524,18 @@
+     return ScriptPromise<IDLSequence<MediaDeviceInfo>>();
+   }
+ 
++  // Progressive Browser (Critique #32): return empty device list by default
++  // to block hardware mic/camera enumeration (--pb-allow-media-device-enum).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-media-device-enum")) {
++    auto* empty_resolver = MakeGarbageCollected<
++        ScriptPromiseResolver<IDLSequence<MediaDeviceInfo>>>(script_state);
++    auto empty_promise = empty_resolver->Promise();
++    empty_resolver->Resolve(HeapVector<Member<MediaDeviceInfo>>());
++    return empty_promise;
++  }
++
+   auto tracer = std::make_unique<ScopedMediaStreamTracer>(
+       "MediaDevices.EnumerateDevices");
+   auto* result_tracker = MakeGarbageCollected<ScriptPromiseResolverWithTracker<
+--- a/third_party/blink/renderer/modules/plugins/dom_plugin_array.cc
++++ b/third_party/blink/renderer/modules/plugins/dom_plugin_array.cc
+@@ -20,6 +20,7 @@
+ 
+ #include "third_party/blink/renderer/modules/plugins/dom_plugin_array.h"
+ 
++#include "base/command_line.h"
+ #include "build/build_config.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -54,7 +55,10 @@
+ }  // namespace
+ 
+ DOMPluginArray::DOMPluginArray(LocalDOMWindow* window) : window_(window) {
+-  if (IsPdfViewerAvailable()) {
++  if (IsPdfViewerAvailable() &&
++      base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-plugins-enum")) {
+     // See crbug.com/1164635 and https://github.com/whatwg/html/pull/6738.
+     // To reduce fingerprinting and make plugins/mimetypes more
+     // interoperable, this is the spec'd, hard-coded list of plugins:
+--- a/third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ #include <variant>
+ 
++#include "base/command_line.h"
+ #include "third_party/abseil-cpp/absl/functional/overload.h"
+ #include "third_party/blink/public/mojom/webauthn/authenticator.mojom-shared.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+@@ -193,6 +194,14 @@
+       WebFeature::
+           kCredentialManagerIsUserVerifyingPlatformAuthenticatorAvailable);
+ 
++  // Progressive Browser (Critique #32): hide TPM/platform authenticator presence.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-platform-authenticator-probe")) {
++    resolver->Resolve(false);
++    return promise;
++  }
++
+   auto* authenticator =
+       CredentialManagerProxy::From(script_state)->Authenticator();
+   authenticator->IsUserVerifyingPlatformAuthenticatorAvailable(

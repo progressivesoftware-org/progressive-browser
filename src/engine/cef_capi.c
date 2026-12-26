@@ -144,6 +144,15 @@ static pb_engine_policy g_policy = {
     .matrix_block_mask = PB_MATRIX_DEFAULT_MASK,
     .matrix_allowlist = "",
     .freeze_background_tabs = 1,
+    .block_compression_dict = 1,
+    .strip_auth_on_redirect = 1,
+    .block_csp_reports = 1,
+    .block_origin_trials = 1,
+    .block_external_protocols = 1,
+    .block_mixed_content = 1,
+    .offline_mode = 0,
+    .container_auto_purge = 0,
+    .force_nosniff = 1,
     .profile_key_file = "",
 };
 
@@ -352,6 +361,9 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-disable-client-rects-noise");
     append_switch(command_line, "pb-disable-screen-mask");
     append_switch(command_line, "pb-disable-timer-clamp");
+    append_switch(command_line, "pb-disable-css-fp-mask");
+    append_switch(command_line, "pb-disable-storage-quota-mask");
+    append_switch(command_line, "pb-allow-visited-links");
   }
   // Block 1 Chromium Critique hardening switches (#2, #3, #4).
   if (!pol.block_speculation_prefetch)
@@ -369,8 +381,14 @@ static void CEF_CALLBACK app_on_before_command_line(
   }
   if (!pol.sqlite_secure_delete)
     append_switch(command_line, "pb-disable-sqlite-secure-delete");
-  if (!pol.block_service_workers)
+  if (!pol.block_service_workers) {
     append_switch(command_line, "pb-allow-service-workers");
+    append_switch(command_line, "pb-allow-shared-workers");
+  }
+  if (!pol.block_csp_reports)
+    append_switch(command_line, "pb-allow-csp-reports");
+  if (!pol.block_origin_trials)
+    append_switch(command_line, "pb-allow-origin-trials");
   if (pol.fp_resist_fingerprinting) {
     append_switch(command_line, "fingerprinting-client-rects-noise");
     append_switch(command_line, "fingerprinting-canvas-measuretext-noise");
@@ -392,14 +410,16 @@ static void CEF_CALLBACK app_on_before_command_line(
       pol.container_proxy_shopping[0] != '\0';
   if (pol.proxy_fail_closed && any_proxy)
     append_switch(command_line, "disable-quic");
-  char dis_feats[768] = "";
+  char dis_feats[1024] = "";
   snprintf(dis_feats, sizeof(dis_feats),
            "%sHardwareMediaKeyHandling,MediaSessionService,"
            "GlobalMediaControls,UseSecretPortal,"
            "BrowsingTopics,InterestGroupStorage,Fledge,"
            "PrivacySandboxAdsAPIsOverride,DeviceBoundSessions,"
            "AIPromptAPI,AISummarizationAPI,TranslationAPI,"
-           "LanguageDetectionAPI%s",
+           "LanguageDetectionAPI,CompressionDictionaryTransport,"
+           "CompressionDictionaryLimitEarlyMatching,BackForwardCache,"
+           "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying%s",
            getenv("WAYLAND_DISPLAY") != NULL ? "Vulkan," : "",
            pol.block_speculation_prefetch
                ? ",PrefetchUseContentRefactor,Prerender2,"
@@ -410,10 +430,15 @@ static void CEF_CALLBACK app_on_before_command_line(
   if (getenv("WAYLAND_DISPLAY") != NULL)
     append_switch(command_line, "disable-vulkan");
   append_switch_value(command_line, "disable-features", dis_feats);
-  if (pol.block_local_network_access) {
-    append_switch_value(command_line, "enable-features",
-                        "LocalNetworkAccessChecksWebRTC");
-  }
+  char en_feats[512] = "";
+  snprintf(en_feats, sizeof(en_feats),
+           "ReduceAcceptLanguage,ReduceAcceptLanguageHTTP,StrictOriginIsolation,"
+           "SplitCacheByIncludeCredentials,SplitCacheByNetworkIsolationKey,"
+           "PartitionConnectionsByNetworkIsolationKey,"
+           "ClearCrossSiteCrossBrowsingContextGroupWindowName%s",
+           pol.block_local_network_access ? ",LocalNetworkAccessChecksWebRTC"
+                                          : "");
+  append_switch_value(command_line, "enable-features", en_feats);
   if (g_software_mode) {
     append_switch(command_line, "disable-gpu");
     append_switch(command_line, "disable-gpu-compositing");
@@ -1399,7 +1424,40 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       cef_string_clear(&pk);
     }
 
-    if (pb_net_should_block_local_access(
+    // #26: Detect background CSP / Reporting POST beacons.
+    char ctype_buf[128] = "";
+    if (pol.block_csp_reports) {
+      cef_string_t ctk = {0};
+      set_cef_string(&ctk, "Content-Type");
+      cef_string_userfree_t ctv = request->get_header_by_name(request, &ctk);
+      copy_cef_string_to_buf(ctv, ctype_buf, sizeof(ctype_buf));
+      if (ctv)
+        cef_string_userfree_free(ctv);
+      cef_string_clear(&ctk);
+    }
+
+    if (pb_net_is_offline_blocked(url_buf, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pb_net_is_blocked_external_scheme(url_buf, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_local_requests++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pb_net_is_mixed_content(init_url_buf, url_buf,
+                                       rtype == RT_MAIN_FRAME ? 1 : 0, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pb_net_is_csp_report_request(ctype_buf, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pb_net_should_block_local_access(
             init_url_buf, url_buf, rtype == RT_MAIN_FRAME ? 1 : 0, &pol)) {
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_local_requests++;
@@ -1545,6 +1603,49 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
           cef_string_userfree_free(ref);
       }
 
+      // #6, #10, #23, #34: Strip Privacy Sandbox, high-entropy UA-CH,
+      // Compression Dictionary, and X-Client-Data request headers.
+      {
+        cef_string_multimap_t hmap = cef_string_multimap_alloc();
+        if (hmap) {
+          request->get_header_map(request, hmap);
+          size_t cnt = cef_string_multimap_size(hmap);
+          int stripped_any = 0;
+          for (size_t i = 0; i < cnt; ++i) {
+            cef_string_t k = {0};
+            if (cef_string_multimap_key(hmap, i, &k)) {
+              char kbuf[128] = "";
+              copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
+              if (pb_net_should_strip_request_header(kbuf, &pol))
+                stripped_any = 1;
+            }
+            cef_string_clear(&k);
+            if (stripped_any)
+              break;
+          }
+          if (stripped_any) {
+            cef_string_multimap_t nmap = cef_string_multimap_alloc();
+            if (nmap) {
+              for (size_t i = 0; i < cnt; ++i) {
+                cef_string_t k = {0}, v = {0};
+                if (cef_string_multimap_key(hmap, i, &k) &&
+                    cef_string_multimap_value(hmap, i, &v)) {
+                  char kbuf[128] = "";
+                  copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
+                  if (!pb_net_should_strip_request_header(kbuf, &pol))
+                    cef_string_multimap_append(nmap, &k, &v);
+                }
+                cef_string_clear(&k);
+                cef_string_clear(&v);
+              }
+              request->set_header_map(request, nmap);
+              cef_string_multimap_free(nmap);
+            }
+          }
+          cef_string_multimap_free(hmap);
+        }
+      }
+
       // Firefox WebExtension DNR & live async blocking webRequest hooks.
       rv = pb_ext_intercept_resource_load(tab, request, callback, url_buf,
                                           rtype);
@@ -1570,6 +1671,15 @@ static int CEF_CALLBACK resreq_on_resource_response(
     // cross-site redirectors on 3xx responses.
     pb_engine_policy pol = snapshot_policy();
     int status = response->get_status(response);
+    // #40: Enforce X-Content-Type-Options: nosniff on subresources.
+    if (pol.force_nosniff && request->get_resource_type(request) != RT_MAIN_FRAME) {
+      cef_string_t nk = {0}, nv = {0};
+      set_cef_string(&nk, "X-Content-Type-Options");
+      set_cef_string(&nv, "nosniff");
+      response->set_header_by_name(response, &nk, &nv, 0);
+      cef_string_clear(&nk);
+      cef_string_clear(&nv);
+    }
     if (pol.block_bounce_tracking && status >= 300 && status < 400) {
       cef_string_userfree_t u = request->get_url(request);
       char url_buf[2048] = "";

@@ -1,0 +1,142 @@
+# Progressive Browser Critiques #35 & #36: Disable WebGPU, WebCodecs,
+# XSLTProcessor (libxslt RCE surface), EyeDropperAPI, and DocumentPiP
+# by default (--pb-allow-webgpu / --pb-allow-webcodecs / --pb-allow-xslt).
+
+--- a/third_party/blink/renderer/modules/webgpu/gpu.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/notreached.h"
+@@ -388,6 +389,15 @@
+         "Implementation-Status#implementation-status"));
+   }
+ 
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-webgpu")) {
++    auto* denied = MakeGarbageCollected<
++        ScriptPromiseResolver<IDLNullable<GPUAdapter>>>(script_state);
++    auto denied_promise = denied->Promise();
++    denied->Resolve(nullptr);
++    return denied_promise;
++  }
++
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLNullable<GPUAdapter>>>(
+           script_state);
+--- a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/task/bind_post_task.h"
+@@ -278,6 +279,15 @@
+ VideoDecoder* VideoDecoder::Create(ScriptState* script_state,
+                                    const VideoDecoderInit* init,
+                                    ExceptionState& exception_state) {
++  // Progressive Browser (Critique #35): disable WebCodecs by default to
++  // eliminate raw JS codec-parser attack surface (--pb-allow-webcodecs).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-webcodecs")) {
++    exception_state.ThrowSecurityError(
++        "WebCodecs is disabled by Progressive Browser security policy.");
++    return nullptr;
++  }
+   auto* result =
+       MakeGarbageCollected<VideoDecoder>(script_state, init, exception_state);
+   return exception_state.HadException() ? nullptr : result;
+--- a/third_party/blink/renderer/core/xml/xslt_processor.cc
++++ b/third_party/blink/renderer/core/xml/xslt_processor.cc
+@@ -641,6 +641,12 @@
+ }
+ 
+ Document* XSLTProcessor::transformToDocument(Node* source_node) {
++  // Progressive Browser (Critique #36): disable libxslt XSLT transforms
++  // by default (--pb-allow-xslt opt-in).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-xslt")) {
++    return nullptr;
++  }
+   String result_mime_type;
+   String result_string;
+   String result_encoding;
+@@ -653,6 +659,10 @@
+ 
+ DocumentFragment* XSLTProcessor::transformToFragment(Node* source_node,
+                                                      Document* output_doc) {
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-xslt")) {
++    return nullptr;
++  }
+   String result_mime_type;
+   String result_string;
+   String result_encoding;
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2623,35 +2623,26 @@
+     },
+     {
+       name: "DocumentPictureInPictureAPI",
+-      status: {
+-        "Android": "",
+-        "default": "stable",
+-      },
++      status: "experimental",
+     },
+     // Enables `preferInitialWindowPlacement` Document PiP option to skip
+     // re-using the previous pip window bounds.
+     {
+       name: "DocumentPictureInPicturePreferInitialPlacement",
+-      status: {
+-        "Android": "",
+-        "default": "stable",
+-      },
++      status: "experimental",
+     },
+     // Enables propagating user activation from a document picture-in-picture
+     // window up to its opener window and vice versa.
+     {
+       name: "DocumentPictureInPictureUserActivation",
+-      status: {
+-        "Android": "",
+-        "default": "stable",
+-      },
++      status: "experimental",
+     },
+     // Kill switch for letting Blink look up a document's picture-in-picture
+     // window and owner on Android, which lets the window focus its opener
+     // (crbug.com/581052751). Only checked on Android.
+     {
+       name: "DocumentPictureInPictureWindowLookupAndroid",
+-      status: "stable",
++      status: "experimental",
+     },
+     // Enables the ability to use Document Policy header to control feature
+     // DocumentDomain.
+@@ -2946,16 +2937,7 @@
+     },
+     {
+       name: "EyeDropperAPI",
+-      status: {
+-        // EyeDropper UI is available on Android, ChromeOS, Linux (x11), Mac, and Win.
+-        // This list should match the supported operating systems for the
+-        // kEyeDropper base::Feature.
+-        "Android": "stable",
+-        "ChromeOS": "stable",
+-        "Linux": "stable",
+-        "Mac": "stable",
+-        "Win": "stable",
+-      },
++      status: "experimental",
+       // When running under experimental platform variants, such as
+       // Linux/Wayland, EyeDropper base::Feature defined in the browser
+       // process is used to disable it at runtime, if needed.

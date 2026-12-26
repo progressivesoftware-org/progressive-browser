@@ -1,0 +1,42 @@
+# Progressive Browser Critiques #24 & #25: Disable BackForwardCache (including
+# Cache-Control: no-store BFCache), clear window.name across cross-site
+# navigations, and enable StrictOriginIsolation by default.
+
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -171,7 +171,7 @@
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enable using the BackForwardCache.
+-BASE_FEATURE(kBackForwardCache, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kBackForwardCache, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Set a time limit for the page to enter the cache. Disabling this prevents
+ // flakes during testing.
+@@ -234,7 +234,7 @@
+ // restored if cookies change / if HTTPOnly cookies change.
+ // TODO(crbug.com/40189625): Remove this feature and clean up.
+ BASE_FEATURE(kCacheControlNoStoreEnterBackForwardCache,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // When enabled, download_utils::MustDownload() matches the MHTML MIME types
+ // "multipart/related" and "message/rfc822" case-insensitively, so MHTML served
+@@ -264,7 +264,7 @@
+ // Clear the window.name property for the top-level cross-site navigations that
+ // swap BrowsingContextGroups(BrowsingInstances).
+ BASE_FEATURE(kClearCrossSiteCrossBrowsingContextGroupWindowName,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Defer Session Storage scavenging to avoid LevelDB initialization blocking
+ // the critical path of startup.
+@@ -1258,7 +1258,7 @@
+ 
+ // Controls whether site isolation should use origins instead of scheme and
+ // eTLD+1.
+-BASE_FEATURE(kStrictOriginIsolation, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kStrictOriginIsolation, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Disallows window.{alert, prompt, confirm} if triggered inside a subframe that
+ // is not same origin with the main frame.

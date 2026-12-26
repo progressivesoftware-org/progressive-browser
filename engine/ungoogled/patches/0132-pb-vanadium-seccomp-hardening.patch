@@ -1,0 +1,47 @@
+# Progressive Browser Critique #37 (Vanadium parity): Allow MADV_DONTNEED_LOCKED
+# in Linux seccomp-bpf so hardened_malloc works safely in sandboxed processes,
+# and drop PROT_EXEC from RestrictMprotectFlags under --pb-enforce-wx-seccomp.
+
+--- a/sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc
++++ b/sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc
+@@ -253,6 +253,12 @@
+                     ,
+                     advice == MADV_FREE
+ #endif
++#if defined(MADV_DONTNEED_LOCKED)
++                    // Progressive Browser (Critique #37 / Vanadium 0295): required by
++                    // GrapheneOS hardened_malloc inside seccomp-bpf sandboxes.
++                    ,
++                    advice == MADV_DONTNEED_LOCKED
++#endif
+                     ),
+               Allow())
+         .Else(Error(EPERM));
+--- a/sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc
++++ b/sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc
+@@ -24,6 +24,7 @@
+ 
+ #include "base/allocator/partition_alloc_features.h"
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/features.h"
+ #include "base/notreached.h"
+@@ -286,8 +287,15 @@
+ #else
+   const uint64_t kArchSpecificFlags = 0;
+ #endif
+-  const uint64_t kAllowedMask =
+-      PROT_READ | PROT_WRITE | PROT_EXEC | kArchSpecificFlags;
++  // Progressive Browser (Critique #37 / Vanadium 0234): kernel-enforced W^X
++  // forbids mprotect(..., PROT_EXEC) in jitless renderers when enabled.
++  const bool forbid_exec =
++      base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-enforce-wx-seccomp");
++  const uint64_t kAllowedMask = PROT_READ | PROT_WRITE |
++                                (forbid_exec ? 0 : PROT_EXEC) |
++                                kArchSpecificFlags;
+   const Arg<int> prot(2);
+   return If((prot & ~kAllowedMask) == 0, Allow()).Else(CrashSIGSYS());
+ }

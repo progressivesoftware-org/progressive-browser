@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 88> fConfigRows{};
+  std::array<config_pref_row, 97> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 88> defs{{
+      const std::array<row_def, 97> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5435,6 +5435,15 @@ struct about_scroll_body : scene::Node {
           {"network.pb.matrix_firewall.block_3p_xhr", btxt((state.prefs.matrix_block_mask & (1u << 2)) != 0u), "Toggle", toggle_pref_net_guard{13}},
           {"network.pb.matrix_firewall.block_3p_font", btxt((state.prefs.matrix_block_mask & (1u << 4)) != 0u), "Toggle", toggle_pref_net_guard{14}},
           {"browser.tabs.freeze_background", btxt(state.prefs.freeze_background_tabs), "Toggle", toggle_pref_net_guard{15}},
+          {"network.pb.block_compression_dict", btxt(state.prefs.block_compression_dict), "Toggle", toggle_pref_net_guard{16}},
+          {"network.pb.strip_auth_on_redirect", btxt(state.prefs.strip_auth_on_redirect), "Toggle", toggle_pref_net_guard{17}},
+          {"security.csp.block_reports", btxt(state.prefs.block_csp_reports), "Toggle", toggle_pref_net_guard{18}},
+          {"dom.origin_trials.block", btxt(state.prefs.block_origin_trials), "Toggle", toggle_pref_net_guard{19}},
+          {"network.pb.block_external_protocols", btxt(state.prefs.block_external_protocols), "Toggle", toggle_pref_net_guard{20}},
+          {"security.mixed_content.block_display_content", btxt(state.prefs.block_mixed_content), "Toggle", toggle_pref_net_guard{21}},
+          {"network.pb.offline_mode", btxt(state.prefs.offline_mode), "Toggle", toggle_pref_net_guard{22}},
+          {"privacy.container_auto_purge_on_close", btxt(state.prefs.container_auto_purge), "Toggle", toggle_pref_net_guard{23}},
+          {"network.pb.force_nosniff", btxt(state.prefs.force_nosniff), "Toggle", toggle_pref_net_guard{24}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();

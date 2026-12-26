@@ -490,10 +490,21 @@ static inline int pb_net_should_strip_response_header(
         pb_ng_strcaseeq(header_name, "Critical-CH"))
       return 1;
   }
+  // #23: Strip Compression Dictionary Transport (RFC 9842) supercookie headers.
+  if (pol->block_compression_dict) {
+    if (pb_ng_strcaseeq(header_name, "Use-As-Dictionary"))
+      return 1;
+  }
+  // #34: Strip Origin-Trial & X-Client-Data headers.
+  if (pol->block_origin_trials) {
+    if (pb_ng_strcaseeq(header_name, "Origin-Trial") ||
+        pb_ng_strcaseeq(header_name, "X-Client-Data"))
+      return 1;
+  }
   return 0;
 }
 
-// #6: Privacy Sandbox request headers stripped before hitting the wire.
+// #6, #10, #23, #34: Privacy-leaking request headers stripped before the wire.
 static inline int pb_net_should_strip_request_header(
     const char *header_name, const pb_engine_policy *pol) {
   if (!header_name || header_name[0] == '\0' || !pol)
@@ -515,6 +526,17 @@ static inline int pb_net_should_strip_request_header(
         pb_ng_strcaseeq(header_name, "Sec-CH-UA-Bitness") ||
         pb_ng_strcaseeq(header_name, "Sec-CH-UA-WoW64") ||
         pb_ng_strcaseeq(header_name, "Sec-CH-UA-Form-Factors"))
+      return 1;
+  }
+  // #23: Strip outgoing Compression Dictionary request headers.
+  if (pol->block_compression_dict) {
+    if (pb_ng_strcaseeq(header_name, "Available-Dictionary") ||
+        pb_ng_strcaseeq(header_name, "Dictionary-ID"))
+      return 1;
+  }
+  // #34: Never transmit Google Variations X-Client-Data.
+  if (pol->block_origin_trials) {
+    if (pb_ng_strcaseeq(header_name, "X-Client-Data"))
       return 1;
   }
   return 0;
@@ -1002,6 +1024,198 @@ static inline int pb_net_matrix_should_block(const char *origin_url,
     return (mask & PB_MATRIX_3P_WASM) != 0;
   default:
     return 0;
+  }
+}
+
+// ============================================================================
+// Wave 2 Hardening (#24, #26, #38, #39, #40)
+// ============================================================================
+
+// Extract scheme + host + effective port for exact origin comparison (#24).
+static inline int pb_ng_extract_origin_key(const char *url, char *out,
+                                           size_t cap) {
+  if (!url || !out || cap < 8)
+    return 0;
+  const char *scheme = NULL;
+  int def_port = 0;
+  const char *p = NULL;
+  if (pb_ng_strncaseeq(url, "https://", 8)) {
+    scheme = "https";
+    def_port = 443;
+    p = url + 8;
+  } else if (pb_ng_strncaseeq(url, "http://", 7)) {
+    scheme = "http";
+    def_port = 80;
+    p = url + 7;
+  } else if (pb_ng_strncaseeq(url, "wss://", 6)) {
+    scheme = "wss";
+    def_port = 443;
+    p = url + 6;
+  } else if (pb_ng_strncaseeq(url, "ws://", 5)) {
+    scheme = "ws";
+    def_port = 80;
+    p = url + 5;
+  } else {
+    return 0;
+  }
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return 0;
+  const char *auth_end = p;
+  while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#')
+    ++auth_end;
+  const char *at = NULL;
+  for (const char *q = p; q < auth_end; ++q)
+    if (*q == '@') at = q;
+  if (at) p = at + 1;
+  int port = def_port;
+  const char *colon = NULL;
+  if (*p == '[') {
+    const char *rb = p;
+    while (rb < auth_end && *rb != ']') ++rb;
+    if (rb + 1 < auth_end && rb[1] == ':') colon = rb + 1;
+  } else {
+    for (const char *q = p; q < auth_end; ++q) {
+      if (*q == ':') { colon = q; break; }
+    }
+  }
+  if (colon && colon + 1 < auth_end) {
+    int parsed = 0;
+    const char *d = colon + 1;
+    while (d < auth_end && *d >= '0' && *d <= '9' && parsed < 65536)
+      parsed = parsed * 10 + (*d++ - '0');
+    if (parsed > 0 && parsed <= 65535) port = parsed;
+  }
+  int n = snprintf(out, cap, "%s://%s:%d", scheme, host, port);
+  return n > 0 && (size_t)n < cap;
+}
+
+// #24: Strip Authorization headers on cross-origin 3xx redirects so credentials
+// never leak to third-party redirect targets or downgraded HTTP origins.
+static inline int pb_net_should_strip_auth_on_redirect(
+    const char *from_url, const char *to_url, const pb_engine_policy *pol) {
+  if (!pol || !pol->strip_auth_on_redirect)
+    return 0;
+  char o1[600], o2[600];
+  if (!pb_ng_extract_origin_key(from_url, o1, sizeof(o1)) ||
+      !pb_ng_extract_origin_key(to_url, o2, sizeof(o2)))
+    return 1;
+  return pb_ng_strcaseeq(o1, o2) ? 0 : 1;
+}
+
+// #26: Block out-of-band CSP/Reporting violation POST beacons.
+static inline int pb_net_is_csp_report_request(const char *content_type,
+                                               const pb_engine_policy *pol) {
+  if (!pol || !pol->block_csp_reports || !content_type || content_type[0] == '\0')
+    return 0;
+  return pb_ng_strcasecontains(content_type, "application/csp-report") ||
+         pb_ng_strcasecontains(content_type, "application/reports+json");
+}
+
+// #38: Default-deny non-web external OS protocol handlers (smb:, tg:, zoommtg:,
+// vscode:, intent:, steam:, mailto:, etc.) to prevent local app probing & RCE.
+static inline int pb_net_is_blocked_external_scheme(
+    const char *url, const pb_engine_policy *pol) {
+  if (!pol || !pol->block_external_protocols || !url || url[0] == '\0')
+    return 0;
+  const char *colon = strchr(url, ':');
+  if (!colon || colon == url)
+    return 0;
+  for (const char *p = url; p < colon; ++p) {
+    char c = *p;
+    int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+             (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+    if (!ok)
+      return 0; // relative path containing ':'
+  }
+  size_t slen = (size_t)(colon - url);
+  static const char *const kAllowedSchemes[] = {
+      "http", "https", "ws", "wss", "about", "data", "blob",
+      "moz-extension", "view-source", "javascript",
+  };
+  for (size_t i = 0; i < sizeof(kAllowedSchemes) / sizeof(kAllowedSchemes[0]);
+       ++i) {
+    if (strlen(kAllowedSchemes[i]) == slen &&
+        pb_ng_strncaseeq(url, kAllowedSchemes[i], slen))
+      return 0;
+  }
+  return 1;
+}
+
+// #38: Block passive & active mixed content (http:// or ws:// subresources
+// requested from an https:// document, excluding local loopback when allowed).
+static inline int pb_net_is_mixed_content(const char *origin_url,
+                                          const char *target_url,
+                                          int is_main_frame,
+                                          const pb_engine_policy *pol) {
+  if (!pol || !pol->block_mixed_content || is_main_frame)
+    return 0;
+  if (!origin_url || !target_url)
+    return 0;
+  if (!pb_ng_strncaseeq(origin_url, "https://", 8))
+    return 0;
+  if (pb_ng_strncaseeq(target_url, "http://", 7) ||
+      pb_ng_strncaseeq(target_url, "ws://", 5))
+    return 1;
+  return 0;
+}
+
+// #38: Detect Punycode IDN labels (xn--) for homograph spoofing visibility.
+static inline int pb_net_is_suspicious_idn_url(const char *url) {
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return 0;
+  const char *p = host;
+  while (*p != '\0') {
+    if (pb_ng_strncaseeq(p, "xn--", 4))
+      return 1;
+    const char *dot = strchr(p, '.');
+    if (!dot)
+      break;
+    p = dot + 1;
+  }
+  return 0;
+}
+
+// #39: Global browser-wide "Work Offline" network kill-switch.
+static inline int pb_net_is_offline_blocked(const char *url,
+                                            const pb_engine_policy *pol) {
+  if (!pol || !pol->offline_mode || !url)
+    return 0;
+  return pb_ng_strncaseeq(url, "http://", 7) ||
+         pb_ng_strncaseeq(url, "https://", 8) ||
+         pb_ng_strncaseeq(url, "ws://", 5) ||
+         pb_ng_strncaseeq(url, "wss://", 6);
+}
+
+// #40: Lightweight lockless-friendly per-process network audit ring-buffer
+// tracking recent blocked requests for transparency without DevTools overhead.
+#define PB_NET_AUDIT_CAP 64
+typedef struct pb_net_audit_entry {
+  uint64_t seq;
+  char reason[40];
+  char host[128];
+} pb_net_audit_entry;
+
+typedef struct pb_net_audit_ring {
+  uint64_t total_events;
+  pb_net_audit_entry entries[PB_NET_AUDIT_CAP];
+} pb_net_audit_ring;
+
+static inline void pb_net_audit_record_ring(pb_net_audit_ring *ring,
+                                            const char *reason,
+                                            const char *url) {
+  if (!ring)
+    return;
+  uint64_t seq = ++ring->total_events;
+  pb_net_audit_entry *e = &ring->entries[(seq - 1u) % PB_NET_AUDIT_CAP];
+  e->seq = seq;
+  snprintf(e->reason, sizeof(e->reason), "%s", reason ? reason : "blocked");
+  char host[512];
+  if (url && pb_net_extract_host(url, host, sizeof(host))) {
+    snprintf(e->host, sizeof(e->host), "%s", host);
+  } else {
+    snprintf(e->host, sizeof(e->host), "%s", url ? url : "");
   }
 }
 
