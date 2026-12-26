@@ -145,6 +145,12 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-disable-client-rects-noise");
     cmd->AppendSwitch("pb-disable-screen-mask");
     cmd->AppendSwitch("pb-disable-timer-clamp");
+  } else {
+    // Also activate ungoogled-chromium's built-in Bromite per-document noise flags.
+    cmd->AppendSwitch("fingerprinting-client-rects-noise");
+    cmd->AppendSwitch("fingerprinting-canvas-measuretext-noise");
+    if (pol.fp_canvas_noise)
+      cmd->AppendSwitch("fingerprinting-canvas-image-data-noise");
   }
   // Block 4 Local Privacy, Forensics & Service Workers (#16 - #18).
   if (pol.ephemeral_engine_cache) {
@@ -156,6 +162,11 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-disable-sqlite-secure-delete");
   if (!pol.block_service_workers)
     cmd->AppendSwitch("pb-allow-service-workers");
+  // Block 5 (#19): Global WebGL disable when no per-site allowlist is configured.
+  if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
+    cmd->AppendSwitch("disable-webgl");
+    cmd->AppendSwitch("disable-webgl2");
+  }
 
 #if PB_CONTENT_JITLESS
   // Hardened zero-JIT profile: Ignition interpreter only, no RWX JIT pages.

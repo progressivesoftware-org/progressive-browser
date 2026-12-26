@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Progressive Browser Chromium profile: hardened-cfi
+# Maximum exploit-mitigation release profile (Chromium Critique #20):
+#   - All `hardened-no-jit` cuts (zero RWX V8 JIT pages, zero WASM, no PDF/Dawn/printing)
+#   - Clang Control Flow Integrity (forward-edge indirect call + cast CFI) via ThinLTO
+#   - GWP-ASan probabilistic heap UAF/OOB detector enabled
+# Note: ThinLTO + CFI requires a dedicated >= 32 GB RAM builder (exceeds free 16 GB
+# GitHub Actions runners); on Android ARM64, also set `arm_control_flow_integrity = "standard"`
+# when using a source-built Rust stdlib compiled with `-Zbranch-protection=pac-ret,bti`.
+enable_pdf = false
+enable_devtools_frontend = false
+optimize_webui = false
+enable_printing = false
+enable_print_preview = false
+use_cups = false
+enable_extensions = false
+enable_webui_bookmarks = false
+enable_webui_history = false
+enable_webui_ntp = false
+enable_plugins = false
+enable_spellcheck = false
+enable_compose = false
+use_dawn = false
+skia_use_dawn = false
+enable_swiftshader = false
+use_vaapi = false
+use_pulseaudio = false
+rtc_use_pipewire = false
+rtc_link_pipewire = false
+v8_enable_lite_mode = true
+v8_enable_webassembly = false
+v8_enable_maglev = false
+v8_enable_turbofan = false
+v8_enable_drumbrake = false
+is_cfi = true
+use_cfi_icall = true
+use_cfi_cast = true
+use_thin_lto = true
+enable_gwp_asan = true
+optimize_for_size = true

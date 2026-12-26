@@ -24,7 +24,7 @@ on:
           - linux-content
           - android-content
       profile:
-        description: 'Chromium supply profile (full, trimmed, hardened-no-jit)'
+        description: 'Chromium supply profile (full, trimmed, hardened-no-jit, hardened-cfi)'
         required: true
         default: 'trimmed'
         type: choice
@@ -32,6 +32,7 @@ on:
           - full
           - trimmed
           - hardened-no-jit
+          - hardened-cfi
       arch:
         description: 'Target CPU architecture (x86_64 or arm64; android-content defaults to arm64)'
         required: true

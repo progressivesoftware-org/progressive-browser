@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  AndroidManifest-content.xml: Pure-FOSS Android multi-process manifest for
+  PB_ENGINE=content (Chromium //content/ libpb_content.so). Declares four
+  isolatedProcess="true" sandboxed renderer/utility services and one privileged
+  GPU/network helper service (Chromium Critique #21).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.progressivesoftware.browser">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-feature android:glEsVersion="0x00020000" android:required="false" />
+    <application android:label="Progressive Browser" android:allowBackup="false"
+        android:hasCode="true" android:extractNativeLibs="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name="org.libsdl.nativeapp.NativeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
+            android:exported="true" android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.lib_name" android:value="progressive_browser" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Chromium //content/ Android multi-process child service discovery metadata -->
+        <meta-data android:name="org.chromium.content.browser.NUM_SANDBOXED_SERVICES" android:value="4" />
+        <meta-data android:name="org.chromium.content.browser.SANDBOXED_SERVICES_NAME"
+            android:value="org.progressivesoftware.browser.SandboxedProcessService" />
+        <meta-data android:name="org.chromium.content.browser.NUM_PRIVILEGED_SERVICES" android:value="1" />
+        <meta-data android:name="org.chromium.content.browser.PRIVILEGED_SERVICES_NAME"
+            android:value="org.progressivesoftware.browser.PrivilegedProcessService" />
+
+        <!-- Isolated zero-permission sandboxed renderer/utility processes (Android isolatedProcess=true) -->
+        <service android:name="org.progressivesoftware.browser.SandboxedProcessService0"
+            android:process=":sandboxed_process0"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service android:name="org.progressivesoftware.browser.SandboxedProcessService1"
+            android:process=":sandboxed_process1"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service android:name="org.progressivesoftware.browser.SandboxedProcessService2"
+            android:process=":sandboxed_process2"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service android:name="org.progressivesoftware.browser.SandboxedProcessService3"
+            android:process=":sandboxed_process3"
+            android:isolatedProcess="true"
+            android:exported="false" />
+
+        <!-- Privileged helper process for GPU / NetworkService separation -->
+        <service android:name="org.progressivesoftware.browser.PrivilegedProcessService0"
+            android:process=":privileged_process0"
+            android:isolatedProcess="false"
+            android:exported="false" />
+    </application>
+</manifest>

@@ -154,7 +154,7 @@ def compose(
             )
 
     # Profile-specific invariants
-    if profile == "hardened-no-jit":
+    if profile in ("hardened-no-jit", "hardened-cfi"):
         for k, exp in (
             ("v8_enable_lite_mode", "true"),
             ("v8_enable_webassembly", "false"),
@@ -162,8 +162,18 @@ def compose(
             ("v8_enable_maglev", "false"),
         ):
             if merged.get(k) != exp:
-                raise ValueError(f"hardened-no-jit invariant failed: {k}={merged.get(k)} != {exp}")
-    if profile in ("trimmed", "hardened-no-jit"):
+                raise ValueError(f"{profile} invariant failed: {k}={merged.get(k)} != {exp}")
+    if profile == "hardened-cfi":
+        for k, exp in (
+            ("is_cfi", "true"),
+            ("use_cfi_icall", "true"),
+            ("use_cfi_cast", "true"),
+            ("use_thin_lto", "true"),
+            ("enable_gwp_asan", "true"),
+        ):
+            if merged.get(k) != exp:
+                raise ValueError(f"hardened-cfi invariant failed: {k}={merged.get(k)} != {exp}")
+    if profile in ("trimmed", "hardened-no-jit", "hardened-cfi"):
         for k, exp in (("enable_pdf", "false"), ("enable_print_preview", "false"), ("use_dawn", "false")):
             if merged.get(k) != exp:
                 raise ValueError(f"{profile} invariant failed: {k}={merged.get(k)} != {exp}")
@@ -186,7 +196,7 @@ def render_gn(merged: dict[str, str], profile: str, target: str) -> str:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Compose & validate Progressive Browser GN args.")
     parser.add_argument("--engine-dir", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--profile", choices=("full", "trimmed", "hardened-no-jit"), default="full")
+    parser.add_argument("--profile", choices=("full", "trimmed", "hardened-no-jit", "hardened-cfi"), default="full")
     parser.add_argument("--target", choices=("linux-cef", "linux-content", "android-content"), default="linux-cef")
     parser.add_argument("--cpu", default=None, help="Optional target_cpu (x64, arm64, arm)")
     parser.add_argument("--android-ndk-root", default=None, help="Optional pure-FOSS Android NDK root")
@@ -197,7 +207,7 @@ def main(argv: list[str]) -> int:
     if args.validate_all:
         combos = 0
         for target in ("linux-cef", "linux-content", "android-content"):
-            for profile in ("full", "trimmed", "hardened-no-jit"):
+            for profile in ("full", "trimmed", "hardened-no-jit", "hardened-cfi"):
                 cpu = "arm64" if target.startswith("android-") else "x64"
                 merged = compose(args.engine_dir, profile, target, target_cpu=cpu)
                 combos += 1

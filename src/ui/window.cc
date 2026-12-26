@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 80> fConfigRows{};
+  std::array<config_pref_row, 88> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 80> defs{{
+      const std::array<row_def, 88> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5427,6 +5427,14 @@ struct about_scroll_body : scene::Node {
           {"privacy.ephemeral_engine_cache", btxt(state.prefs.ephemeral_engine_cache), "Toggle", toggle_pref_ephemeral_cache{}},
           {"privacy.sqlite.secure_delete", btxt(state.prefs.sqlite_secure_delete), "Toggle", toggle_pref_net_guard{6}},
           {"dom.serviceWorkers.enabled", btxt(!state.prefs.block_service_workers), "Toggle", toggle_pref_net_guard{7}},
+          {"javascript.options.jit.default_disabled", btxt(state.prefs.jit_default_disabled), "Toggle", toggle_pref_net_guard{8}},
+          {"webgl.default_disabled", btxt(state.prefs.webgl_default_disabled), "Toggle", toggle_pref_net_guard{9}},
+          {"network.pb.matrix_firewall.enabled", btxt(state.prefs.matrix_firewall_enabled), "Toggle", toggle_pref_net_guard{10}},
+          {"network.pb.matrix_firewall.block_3p_script", btxt((state.prefs.matrix_block_mask & (1u << 0)) != 0u), "Toggle", toggle_pref_net_guard{11}},
+          {"network.pb.matrix_firewall.block_3p_frame", btxt((state.prefs.matrix_block_mask & (1u << 1)) != 0u), "Toggle", toggle_pref_net_guard{12}},
+          {"network.pb.matrix_firewall.block_3p_xhr", btxt((state.prefs.matrix_block_mask & (1u << 2)) != 0u), "Toggle", toggle_pref_net_guard{13}},
+          {"network.pb.matrix_firewall.block_3p_font", btxt((state.prefs.matrix_block_mask & (1u << 4)) != 0u), "Toggle", toggle_pref_net_guard{14}},
+          {"browser.tabs.freeze_background", btxt(state.prefs.freeze_background_tabs), "Toggle", toggle_pref_net_guard{15}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();

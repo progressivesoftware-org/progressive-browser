@@ -136,6 +136,14 @@ static pb_engine_policy g_policy = {
     .ephemeral_engine_cache = 0,
     .sqlite_secure_delete = 1,
     .block_service_workers = 1,
+    .jit_default_disabled = 0,
+    .webgl_default_disabled = 0,
+    .jit_allowlist = "",
+    .webgl_allowlist = "",
+    .matrix_firewall_enabled = 0,
+    .matrix_block_mask = PB_MATRIX_DEFAULT_MASK,
+    .matrix_allowlist = "",
+    .freeze_background_tabs = 1,
     .profile_key_file = "",
 };
 
@@ -363,6 +371,19 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-disable-sqlite-secure-delete");
   if (!pol.block_service_workers)
     append_switch(command_line, "pb-allow-service-workers");
+  if (pol.fp_resist_fingerprinting) {
+    append_switch(command_line, "fingerprinting-client-rects-noise");
+    append_switch(command_line, "fingerprinting-canvas-measuretext-noise");
+    if (pol.fp_canvas_noise)
+      append_switch(command_line, "fingerprinting-canvas-image-data-noise");
+  }
+  // Block 5 (#19): Global JIT/WebGL disable switches when no allowlist is set.
+  if (pol.jit_default_disabled && pol.jit_allowlist[0] == '\0')
+    append_switch_value(command_line, "js-flags", "--jitless --no-expose-wasm");
+  if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
+    append_switch(command_line, "disable-webgl");
+    append_switch(command_line, "disable-webgl2");
+  }
   const int any_proxy =
       pb_net_has_active_proxy(&pol, NULL) ||
       pol.container_proxy_personal[0] != '\0' ||
@@ -1402,6 +1423,37 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
+    } else if (pol.matrix_firewall_enabled && rtype != RT_MAIN_FRAME) {
+      pb_resource_type pb_rt = PB_RES_OTHER;
+      if (pb_ng_strncaseeq(url_buf, "ws://", 5) ||
+          pb_ng_strncaseeq(url_buf, "wss://", 6)) {
+        pb_rt = PB_RES_WEBSOCKET;
+      } else {
+        switch (rtype) {
+        case RT_SUB_FRAME: pb_rt = PB_RES_SUB_FRAME; break;
+        case RT_SCRIPT:
+        case RT_WORKER:
+        case RT_SHARED_WORKER:
+        case RT_SERVICE_WORKER: pb_rt = PB_RES_SCRIPT; break;
+        case RT_XHR: pb_rt = PB_RES_XHR; break;
+        case RT_FONT_RESOURCE: pb_rt = PB_RES_FONT; break;
+        case RT_MEDIA: pb_rt = PB_RES_MEDIA; break;
+        case RT_IMAGE: pb_rt = PB_RES_IMAGE; break;
+        case RT_STYLESHEET: pb_rt = PB_RES_STYLESHEET; break;
+        default: pb_rt = PB_RES_OTHER; break;
+        }
+      }
+      if (pb_net_matrix_should_block(init_url_buf, url_buf, pb_rt, &pol)) {
+        pthread_mutex_lock(&tab->mu);
+        tab->state.blocked_trackers++;
+        pthread_mutex_unlock(&tab->mu);
+        rv = RV_CANCEL;
+      } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
+        pthread_mutex_lock(&tab->mu);
+        tab->state.blocked_images++;
+        pthread_mutex_unlock(&tab->mu);
+        rv = RV_CANCEL;
+      }
     } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_images++;
@@ -2409,6 +2461,21 @@ void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height) {
     cef_browser_host_t *host = b->get_host(b);
     if (host) {
       host->was_resized(host);
+      host->base.release(&host->base);
+    }
+    b->base.release(&b->base);
+  }
+}
+
+void pb_engine_tab_set_background(pb_engine_tab *tab, int hidden, int freeze) {
+  (void)freeze;
+  if (!tab)
+    return;
+  cef_browser_t *b = acquire_browser(tab);
+  if (b) {
+    cef_browser_host_t *host = b->get_host(b);
+    if (host) {
+      host->was_hidden(host, hidden ? 1 : 0);
       host->base.release(&host->base);
     }
     b->base.release(&b->base);

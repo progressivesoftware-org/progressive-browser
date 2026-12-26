@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 
+#include "content/public/browser/site_instance.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
@@ -18,6 +19,7 @@
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/loader/url_loader_throttle.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "url/gurl.h"
 
@@ -151,6 +153,35 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content ETP tracker block");
       return;
+    }
+
+    // 1b. Built-in uMatrix-grade 1st/3rd-party x resource-type firewall (#22).
+    if (!is_main_frame && pol_.matrix_firewall_enabled) {
+      pb_resource_type pb_rt = PB_RES_OTHER;
+      if (url.SchemeIsWSOrWSS()) {
+        pb_rt = PB_RES_WEBSOCKET;
+      } else {
+        switch (static_cast<blink::mojom::ResourceType>(request->resource_type)) {
+        case blink::mojom::ResourceType::kMainFrame: pb_rt = PB_RES_MAIN_FRAME; break;
+        case blink::mojom::ResourceType::kSubFrame: pb_rt = PB_RES_SUB_FRAME; break;
+        case blink::mojom::ResourceType::kScript:
+        case blink::mojom::ResourceType::kWorker:
+        case blink::mojom::ResourceType::kSharedWorker:
+        case blink::mojom::ResourceType::kServiceWorker: pb_rt = PB_RES_SCRIPT; break;
+        case blink::mojom::ResourceType::kXhr: pb_rt = PB_RES_XHR; break;
+        case blink::mojom::ResourceType::kFontResource: pb_rt = PB_RES_FONT; break;
+        case blink::mojom::ResourceType::kMedia: pb_rt = PB_RES_MEDIA; break;
+        case blink::mojom::ResourceType::kImage: pb_rt = PB_RES_IMAGE; break;
+        case blink::mojom::ResourceType::kStylesheet: pb_rt = PB_RES_STYLESHEET; break;
+        default: pb_rt = PB_RES_OTHER; break;
+        }
+      }
+      if (pb_net_matrix_should_block(initiator_url.c_str(), url.spec().c_str(),
+                                     pb_rt, &pol_)) {
+        delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                   "PB-Content matrix firewall block");
+        return;
+      }
     }
 
     // 2. Shared 3-layer image filter: Layer 1 (URL/extension) & Layer 2 (Accept).
@@ -342,6 +373,46 @@ PbContentBrowserClient::CreateURLLoaderThrottles(
 }
 
 bool PbContentBrowserClient::ShouldEnableStrictSiteIsolation() { return true; }
+
+bool PbContentBrowserClient::IsJitDisabledForSite(
+    content::BrowserContext *browser_context, const GURL &site_url) {
+  (void)browser_context;
+#if PB_CONTENT_JITLESS
+  (void)site_url;
+  return true;
+#else
+  const pb_engine_policy pol = SnapshotPolicy();
+  return pb_net_is_jit_disabled_for_url(
+             site_url.is_valid() ? site_url.spec().c_str() : "", &pol) != 0;
+#endif
+}
+
+bool PbContentBrowserClient::AreV8OptimizationsEnabledForSite(
+    content::BrowserContext *browser_context,
+    const std::optional<base::SafeRef<content::ProcessSelectionUserData>>
+        &process_selection_user_data,
+    const GURL &site_url) {
+  (void)process_selection_user_data;
+  return !IsJitDisabledForSite(browser_context, site_url);
+}
+
+void PbContentBrowserClient::OverrideWebPreferences(
+    content::WebContents *web_contents,
+    content::SiteInstance &main_frame_site,
+    blink::web_pref::WebPreferences *prefs) {
+  content::ContentBrowserClient::OverrideWebPreferences(
+      web_contents, main_frame_site, prefs);
+  if (!prefs)
+    return;
+  const pb_engine_policy pol = SnapshotPolicy();
+  prefs->javascript_enabled = (pol.javascript_enabled != 0);
+  const GURL &site_url = main_frame_site.GetSiteURL();
+  if (pb_net_is_webgl_disabled_for_url(
+          site_url.is_valid() ? site_url.spec().c_str() : "", &pol)) {
+    prefs->webgl1_enabled = false;
+    prefs->webgl2_enabled = false;
+  }
+}
 
 void PbContentBrowserClient::ConfigureNetworkContextParams(
     content::BrowserContext *context,

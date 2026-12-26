@@ -370,6 +370,14 @@ struct program {
             state.ephemeral_mode || state.prefs.ephemeral_engine_cache,
         .sqlite_secure_delete = state.prefs.sqlite_secure_delete,
         .block_service_workers = state.prefs.block_service_workers,
+        .jit_default_disabled = state.prefs.jit_default_disabled,
+        .webgl_default_disabled = state.prefs.webgl_default_disabled,
+        .jit_allowlist = state.prefs.jit_allowlist,
+        .webgl_allowlist = state.prefs.webgl_allowlist,
+        .matrix_firewall_enabled = state.prefs.matrix_firewall_enabled,
+        .matrix_block_mask = state.prefs.matrix_block_mask,
+        .matrix_allowlist = state.prefs.matrix_allowlist,
+        .freeze_background_tabs = state.prefs.freeze_background_tabs,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -2189,6 +2197,66 @@ struct program {
                         ? "Service Workers & background persistence blocked (restart for Blink flag)."
                         : "Service Workers allowed (restart for Blink flag).";
                 break;
+              case 8:
+                state.prefs.jit_default_disabled =
+                    !state.prefs.jit_default_disabled;
+                state.privacy_feedback =
+                    state.prefs.jit_default_disabled
+                        ? "Default-jitless V8 mode enabled (only allowlisted sites get JIT/WASM)."
+                        : "Default V8 JIT mode restored.";
+                break;
+              case 9:
+                state.prefs.webgl_default_disabled =
+                    !state.prefs.webgl_default_disabled;
+                state.privacy_feedback =
+                    state.prefs.webgl_default_disabled
+                        ? "Default-deny WebGL1/2 enabled (only allowlisted sites get WebGL)."
+                        : "Default WebGL mode restored.";
+                break;
+              case 10:
+                state.prefs.matrix_firewall_enabled =
+                    !state.prefs.matrix_firewall_enabled;
+                state.privacy_feedback =
+                    state.prefs.matrix_firewall_enabled
+                        ? "Built-in 1st/3rd-party matrix firewall enabled."
+                        : "Built-in matrix firewall disabled.";
+                break;
+              case 11:
+                state.prefs.matrix_block_mask ^= (1u << 0);
+                state.privacy_feedback =
+                    (state.prefs.matrix_block_mask & (1u << 0))
+                        ? "Matrix firewall: 3rd-party scripts BLOCKED."
+                        : "Matrix firewall: 3rd-party scripts ALLOWED.";
+                break;
+              case 12:
+                state.prefs.matrix_block_mask ^= (1u << 1);
+                state.privacy_feedback =
+                    (state.prefs.matrix_block_mask & (1u << 1))
+                        ? "Matrix firewall: 3rd-party subframes BLOCKED."
+                        : "Matrix firewall: 3rd-party subframes ALLOWED.";
+                break;
+              case 13:
+                state.prefs.matrix_block_mask ^= (1u << 2);
+                state.privacy_feedback =
+                    (state.prefs.matrix_block_mask & (1u << 2))
+                        ? "Matrix firewall: 3rd-party XHR/fetch BLOCKED."
+                        : "Matrix firewall: 3rd-party XHR/fetch ALLOWED.";
+                break;
+              case 14:
+                state.prefs.matrix_block_mask ^= (1u << 4);
+                state.privacy_feedback =
+                    (state.prefs.matrix_block_mask & (1u << 4))
+                        ? "Matrix firewall: 3rd-party webfonts BLOCKED."
+                        : "Matrix firewall: 3rd-party webfonts ALLOWED.";
+                break;
+              case 15:
+                state.prefs.freeze_background_tabs =
+                    !state.prefs.freeze_background_tabs;
+                state.privacy_feedback =
+                    state.prefs.freeze_background_tabs
+                        ? "Aggressive background tab freezing enabled (30s idle)."
+                        : "Background tab freezing disabled.";
+                break;
               default:
                 break;
               }
@@ -2288,11 +2356,35 @@ struct program {
   void sync_engine_metadata() {
     if (!engine.is_live())
       return;
+    const auto now = std::chrono::steady_clock::now();
     std::vector<std::pair<std::string, tab_container>> pending_popups;
     state.active_cursor_type = 0;
     for (tab &one : state.tabs) {
       if (is_internal_page(one.url))
         continue;
+      // Block 5 (#22): aggressive background tab visibility & page freezing.
+      if (one.id == state.active_tab) {
+        one.last_active_tp = now;
+        if (one.bg_hidden || one.bg_frozen) {
+          engine.set_background(one.id, false, false);
+          one.bg_hidden = false;
+          one.bg_frozen = false;
+        }
+      } else if (state.prefs.freeze_background_tabs) {
+        const bool should_freeze =
+            (now - one.last_active_tp) >= std::chrono::seconds(30);
+        if (!one.bg_hidden || one.bg_frozen != should_freeze) {
+          engine.set_background(one.id, true, should_freeze);
+          one.bg_hidden = true;
+          one.bg_frozen = should_freeze;
+        }
+        if (one.bg_frozen)
+          continue; // skip readback polling on frozen background tabs
+      } else if (one.bg_hidden || one.bg_frozen) {
+        engine.set_background(one.id, false, false);
+        one.bg_hidden = false;
+        one.bg_frozen = false;
+      }
       const auto snap = engine.poll(one.id);
       if (!snap)
         continue;

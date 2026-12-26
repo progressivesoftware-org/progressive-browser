@@ -777,4 +777,232 @@ static inline int pb_net_clean_url(const char *url, char *out_url,
   return changes;
 }
 
+// ============================================================================
+// Block 5 Hardening (#19 Per-Site JIT/WebGL & #22 uMatrix-grade Firewall)
+// ============================================================================
+
+// Matches `host` (case-insensitive) against a comma/space/semicolon-separated
+// domain allowlist. An entry "example.org" (or ".example.org" / "*.example.org")
+// matches both "example.org" and any subdomain "app.example.org" while never
+// matching unrelated suffixes like "evil-example.org".
+static inline int pb_net_host_in_list(const char *host, const char *csv_list) {
+  if (!host || host[0] == '\0' || !csv_list || csv_list[0] == '\0')
+    return 0;
+  size_t hlen = strlen(host);
+  const char *p = csv_list;
+  while (*p != '\0') {
+    while (*p == ' ' || *p == '\t' || *p == ',' || *p == ';' || *p == '\r' ||
+           *p == '\n')
+      ++p;
+    if (*p == '\0')
+      break;
+    const char *end = p;
+    while (*end && *end != ' ' && *end != '\t' && *end != ',' && *end != ';' &&
+           *end != '\r' && *end != '\n')
+      ++end;
+    const char *tok = p;
+    size_t tlen = (size_t)(end - p);
+    if (tlen >= 2 && tok[0] == '*' && tok[1] == '.') {
+      tok += 2;
+      tlen -= 2;
+    } else if (tlen >= 1 && tok[0] == '.') {
+      tok += 1;
+      tlen -= 1;
+    }
+    while (tlen > 0 && tok[tlen - 1] == '.')
+      --tlen;
+    if (tlen > 0) {
+      if (tlen == 1 && tok[0] == '*')
+        return 1;
+      if (hlen == tlen && pb_ng_strncaseeq(host, tok, tlen))
+        return 1;
+      if (hlen > tlen && host[hlen - tlen - 1] == '.' &&
+          pb_ng_strncaseeq(host + (hlen - tlen), tok, tlen))
+        return 1;
+    }
+    p = end;
+  }
+  return 0;
+}
+
+// #19: Per-site V8 JIT/WASM policy (Vanadium / Edge SDSM default-jitless model).
+static inline int pb_net_is_jit_disabled_for_url(const char *url,
+                                                 const pb_engine_policy *pol) {
+  if (!pol || !pol->jit_default_disabled)
+    return 0;
+  if (!url || url[0] == '\0')
+    return 1;
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return 1;
+  return pb_net_host_in_list(host, pol->jit_allowlist) ? 0 : 1;
+}
+
+// #19: Per-site WebGL1/WebGL2 policy (default-deny with per-domain opt-in).
+static inline int pb_net_is_webgl_disabled_for_url(
+    const char *url, const pb_engine_policy *pol) {
+  if (!pol || !pol->webgl_default_disabled)
+    return 0;
+  if (!url || url[0] == '\0')
+    return 1;
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return 1;
+  return pb_net_host_in_list(host, pol->webgl_allowlist) ? 0 : 1;
+}
+
+// #22: Built-in uMatrix-grade 1st/3rd-party x resource-type firewall.
+typedef enum pb_resource_type {
+  PB_RES_MAIN_FRAME = 0,
+  PB_RES_SUB_FRAME = 1,
+  PB_RES_SCRIPT = 2,
+  PB_RES_XHR = 3,
+  PB_RES_WEBSOCKET = 4,
+  PB_RES_FONT = 5,
+  PB_RES_MEDIA = 6,
+  PB_RES_IMAGE = 7,
+  PB_RES_WASM = 8,
+  PB_RES_STYLESHEET = 9,
+  PB_RES_OTHER = 10,
+} pb_resource_type;
+
+#define PB_MATRIX_3P_SCRIPT    (1u << 0)
+#define PB_MATRIX_3P_FRAME     (1u << 1)
+#define PB_MATRIX_3P_XHR       (1u << 2)
+#define PB_MATRIX_3P_WEBSOCKET (1u << 3)
+#define PB_MATRIX_3P_FONT      (1u << 4)
+#define PB_MATRIX_3P_MEDIA     (1u << 5)
+#define PB_MATRIX_3P_IMAGE     (1u << 6)
+#define PB_MATRIX_3P_WASM      (1u << 7)
+#define PB_MATRIX_1P_WASM      (1u << 8)
+#define PB_MATRIX_DEFAULT_MASK \
+  (PB_MATRIX_3P_SCRIPT | PB_MATRIX_3P_FRAME | PB_MATRIX_3P_WEBSOCKET | \
+   PB_MATRIX_3P_FONT | PB_MATRIX_3P_WASM)
+
+static inline int pb_ng_is_two_label_cctld(const char *tail) {
+  static const char *const kTwoLabel[] = {
+      "co.uk", "org.uk", "gov.uk", "ac.uk",  "net.uk",
+      "com.au", "net.au", "org.au", "edu.au",
+      "co.jp", "ne.jp",  "or.jp",  "ac.jp",  "go.jp",
+      "co.nz", "co.kr",  "co.in",  "com.br", "com.cn",
+      "com.tw", "com.hk", "com.sg", "com.mx", "com.ar",
+      "com.tr", "com.ua", "com.pl", "co.za",  "co.il",
+  };
+  for (size_t i = 0; i < sizeof(kTwoLabel) / sizeof(kTwoLabel[0]); ++i) {
+    if (pb_ng_strcaseeq(tail, kTwoLabel[i]))
+      return 1;
+  }
+  return 0;
+}
+
+// Compute approximate registrable site (eTLD+1) for first-party vs third-party
+// classification; IP literals and single-label hosts return themselves.
+static inline const char *pb_ng_registrable_site(const char *host) {
+  if (!host || host[0] == '\0')
+    return "";
+  uint32_t ip4 = 0;
+  if (pb_ng_parse_ipv4(host, &ip4) || strchr(host, ':') != NULL)
+    return host;
+  const char *last_dot = strrchr(host, '.');
+  if (!last_dot || last_dot == host)
+    return host;
+  const char *prev_dot = NULL;
+  for (const char *q = last_dot - 1; q >= host; --q) {
+    if (*q == '.') {
+      prev_dot = q;
+      break;
+    }
+  }
+  if (!prev_dot)
+    return host;
+  // Check two-label ccTLDs like site.co.uk -> include one extra label.
+  if (pb_ng_is_two_label_cctld(prev_dot + 1)) {
+    const char *third_dot = NULL;
+    for (const char *q = prev_dot - 1; q >= host; --q) {
+      if (*q == '.') {
+        third_dot = q;
+        break;
+      }
+    }
+    return third_dot ? (third_dot + 1) : host;
+  }
+  return prev_dot + 1;
+}
+
+static inline int pb_net_is_same_site(const char *origin_url,
+                                      const char *target_url) {
+  char oh[512], th[512];
+  if (!pb_net_extract_host(origin_url, oh, sizeof(oh)))
+    return 1; // unknown/internal origin -> treat as first-party
+  if (!pb_net_extract_host(target_url, th, sizeof(th)))
+    return 1;
+  return pb_ng_strcaseeq(pb_ng_registrable_site(oh),
+                         pb_ng_registrable_site(th));
+}
+
+static inline int pb_ng_url_is_wasm(const char *url) {
+  if (!url)
+    return 0;
+  const char *end = url;
+  while (*end && *end != '?' && *end != '#')
+    ++end;
+  size_t len = (size_t)(end - url);
+  return len >= 5 && pb_ng_strncaseeq(end - 5, ".wasm", 5);
+}
+
+static inline int pb_net_matrix_should_block(const char *origin_url,
+                                             const char *target_url,
+                                             pb_resource_type rtype,
+                                             const pb_engine_policy *pol) {
+  if (!pol || !pol->matrix_firewall_enabled || rtype == PB_RES_MAIN_FRAME)
+    return 0;
+  if (!target_url || target_url[0] == '\0')
+    return 0;
+  char thost[512], ohost[512];
+  if (!pb_net_extract_host(target_url, thost, sizeof(thost)))
+    return 0;
+  ohost[0] = '\0';
+  if (origin_url && origin_url[0] != '\0')
+    pb_net_extract_host(origin_url, ohost, sizeof(ohost));
+
+  // Allowlist overrides matrix blocks for trusted origin or target domains.
+  if (pb_net_host_in_list(thost, pol->matrix_allowlist) ||
+      (ohost[0] != '\0' && pb_net_host_in_list(ohost, pol->matrix_allowlist)))
+    return 0;
+
+  const uint32_t mask = pol->matrix_block_mask;
+  const int same_site = pb_net_is_same_site(origin_url, target_url);
+  const int is_wasm = (rtype == PB_RES_WASM) || pb_ng_url_is_wasm(target_url);
+
+  if (is_wasm) {
+    if (same_site && (mask & PB_MATRIX_1P_WASM))
+      return 1;
+    if (!same_site && (mask & PB_MATRIX_3P_WASM))
+      return 1;
+  }
+  if (same_site)
+    return 0;
+
+  switch (rtype) {
+  case PB_RES_SCRIPT:
+    return (mask & PB_MATRIX_3P_SCRIPT) != 0;
+  case PB_RES_SUB_FRAME:
+    return (mask & PB_MATRIX_3P_FRAME) != 0;
+  case PB_RES_XHR:
+    return (mask & PB_MATRIX_3P_XHR) != 0;
+  case PB_RES_WEBSOCKET:
+    return (mask & PB_MATRIX_3P_WEBSOCKET) != 0;
+  case PB_RES_FONT:
+    return (mask & PB_MATRIX_3P_FONT) != 0;
+  case PB_RES_MEDIA:
+    return (mask & PB_MATRIX_3P_MEDIA) != 0;
+  case PB_RES_IMAGE:
+    return (mask & PB_MATRIX_3P_IMAGE) != 0;
+  case PB_RES_WASM:
+    return (mask & PB_MATRIX_3P_WASM) != 0;
+  default:
+    return 0;
+  }
+}
+
 #endif // PB_NET_GUARD_H

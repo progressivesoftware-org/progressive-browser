@@ -61,6 +61,11 @@ void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height) {
   (void)width;
   (void)height;
 }
+void pb_engine_tab_set_background(pb_engine_tab *tab, int hidden, int freeze) {
+  (void)tab;
+  (void)hidden;
+  (void)freeze;
+}
 void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {
   (void)tab;
   (void)url;

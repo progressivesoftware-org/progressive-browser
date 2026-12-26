@@ -164,6 +164,15 @@ typedef struct pb_engine_policy {
   int ephemeral_engine_cache;     // #16: zero disk HTTP/GPU/storage caches
   int sqlite_secure_delete;       // #17: enforce PRAGMA secure_delete=ON + WAL truncate
   int block_service_workers;      // #18: default-deny ServiceWorker registration
+  // Block 5 Engine Security, Sandboxing & Resource Control (#19 - #22)
+  int jit_default_disabled;       // #19: default-jitless unless host in jit_allowlist
+  int webgl_default_disabled;     // #19: default-deny WebGL1/2 unless host in webgl_allowlist
+  char jit_allowlist[512];        // #19: comma-separated trusted domains allowed V8 JIT/WASM
+  char webgl_allowlist[512];      // #19: comma-separated trusted domains allowed WebGL
+  int matrix_firewall_enabled;    // #22: built-in 1st/3rd-party x resource-type matrix blocker
+  uint32_t matrix_block_mask;     // #22: PB_MATRIX_* bitmask
+  char matrix_allowlist[512];     // #22: comma-separated trusted target/origin domains
+  int freeze_background_tabs;     // #22: hide & freeze idle background tabs to cut RAM/CPU
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 
@@ -230,6 +239,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
                                     const char *container_key);
 void pb_engine_tab_destroy(pb_engine_tab *tab);
 void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height);
+void pb_engine_tab_set_background(pb_engine_tab *tab, int hidden, int freeze);
 void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url);
 void pb_engine_tab_go_back(pb_engine_tab *tab);
 void pb_engine_tab_go_forward(pb_engine_tab *tab);

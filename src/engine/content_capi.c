@@ -34,6 +34,7 @@ typedef struct pb_content_api {
   pb_engine_tab *(*tab_create)(const char *, int, int, const char *);
   void (*tab_destroy)(pb_engine_tab *);
   void (*tab_resize)(pb_engine_tab *, int, int);
+  void (*tab_set_background)(pb_engine_tab *, int, int);
   void (*tab_load_url)(pb_engine_tab *, const char *);
   void (*tab_go_back)(pb_engine_tab *);
   void (*tab_go_forward)(pb_engine_tab *);
@@ -127,6 +128,7 @@ static void pb_content_ensure_loaded(void) {
   PB_LOAD(tab_create, "pb_engine_tab_create");
   PB_LOAD(tab_destroy, "pb_engine_tab_destroy");
   PB_LOAD(tab_resize, "pb_engine_tab_resize");
+  PB_LOAD(tab_set_background, "pb_engine_tab_set_background");
   PB_LOAD(tab_load_url, "pb_engine_tab_load_url");
   PB_LOAD(tab_go_back, "pb_engine_tab_go_back");
   PB_LOAD(tab_go_forward, "pb_engine_tab_go_forward");
@@ -229,6 +231,9 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int w, int h, const char *c
 }
 void pb_engine_tab_destroy(pb_engine_tab *t) { if (g_api.tab_destroy) g_api.tab_destroy(t); }
 void pb_engine_tab_resize(pb_engine_tab *t, int w, int h) { if (g_api.tab_resize) g_api.tab_resize(t, w, h); }
+void pb_engine_tab_set_background(pb_engine_tab *t, int hidden, int freeze) {
+  if (g_api.tab_set_background) g_api.tab_set_background(t, hidden, freeze);
+}
 void pb_engine_tab_load_url(pb_engine_tab *t, const char *u) { if (g_api.tab_load_url) g_api.tab_load_url(t, u); }
 void pb_engine_tab_go_back(pb_engine_tab *t) { if (g_api.tab_go_back) g_api.tab_go_back(t); }
 void pb_engine_tab_go_forward(pb_engine_tab *t) { if (g_api.tab_go_forward) g_api.tab_go_forward(t); }

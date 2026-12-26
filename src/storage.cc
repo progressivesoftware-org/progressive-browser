@@ -639,6 +639,23 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.sqlite_secure_delete = *v->as_bool();
     if (const auto *v = root->get("block_service_workers"); v && v->as_bool())
       state.prefs.block_service_workers = *v->as_bool();
+    if (const auto *v = root->get("jit_default_disabled"); v && v->as_bool())
+      state.prefs.jit_default_disabled = *v->as_bool();
+    if (const auto *v = root->get("webgl_default_disabled"); v && v->as_bool())
+      state.prefs.webgl_default_disabled = *v->as_bool();
+    if (const auto *v = root->get("jit_allowlist"); v && v->as_string())
+      state.prefs.jit_allowlist = *v->as_string();
+    if (const auto *v = root->get("webgl_allowlist"); v && v->as_string())
+      state.prefs.webgl_allowlist = *v->as_string();
+    if (const auto *v = root->get("matrix_firewall_enabled"); v && v->as_bool())
+      state.prefs.matrix_firewall_enabled = *v->as_bool();
+    if (const auto *v = root->get("matrix_block_mask"); v && v->as_int())
+      state.prefs.matrix_block_mask =
+          static_cast<std::uint32_t>(std::max<std::int64_t>(0, *v->as_int()));
+    if (const auto *v = root->get("matrix_allowlist"); v && v->as_string())
+      state.prefs.matrix_allowlist = *v->as_string();
+    if (const auto *v = root->get("freeze_background_tabs"); v && v->as_bool())
+      state.prefs.freeze_background_tabs = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -902,7 +919,15 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"container_proxy_banking\": " + detail::escape_json(state.prefs.container_proxy_banking) + ",\n";
   prefs_json += "  \"container_proxy_shopping\": " + detail::escape_json(state.prefs.container_proxy_shopping) + ",\n";
   prefs_json += "  \"sqlite_secure_delete\": " + bstr(state.prefs.sqlite_secure_delete) + ",\n";
-  prefs_json += "  \"block_service_workers\": " + bstr(state.prefs.block_service_workers) + "\n";
+  prefs_json += "  \"block_service_workers\": " + bstr(state.prefs.block_service_workers) + ",\n";
+  prefs_json += "  \"jit_default_disabled\": " + bstr(state.prefs.jit_default_disabled) + ",\n";
+  prefs_json += "  \"webgl_default_disabled\": " + bstr(state.prefs.webgl_default_disabled) + ",\n";
+  prefs_json += "  \"jit_allowlist\": " + detail::escape_json(state.prefs.jit_allowlist) + ",\n";
+  prefs_json += "  \"webgl_allowlist\": " + detail::escape_json(state.prefs.webgl_allowlist) + ",\n";
+  prefs_json += "  \"matrix_firewall_enabled\": " + bstr(state.prefs.matrix_firewall_enabled) + ",\n";
+  prefs_json += "  \"matrix_block_mask\": " + std::to_string(state.prefs.matrix_block_mask) + ",\n";
+  prefs_json += "  \"matrix_allowlist\": " + detail::escape_json(state.prefs.matrix_allowlist) + ",\n";
+  prefs_json += "  \"freeze_background_tabs\": " + bstr(state.prefs.freeze_background_tabs) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

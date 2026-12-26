@@ -159,11 +159,60 @@ static void test_critique_5_link_decoration_and_bounce(void) {
   assert(strstr(out, "l.facebook.com") != NULL);
 }
 
+static void test_critique_19_per_site_jit_and_webgl(void) {
+  pb_engine_policy pol = make_default_policy();
+  assert(pb_net_is_jit_disabled_for_url("https://untrusted.example/", &pol) == 0);
+  assert(pb_net_is_webgl_disabled_for_url("https://untrusted.example/", &pol) == 0);
+
+  pol.jit_default_disabled = 1;
+  snprintf(pol.jit_allowlist, sizeof(pol.jit_allowlist),
+           "trusted.org, *.wasm-app.example");
+  assert(pb_net_is_jit_disabled_for_url("https://untrusted.example/", &pol) == 1);
+  assert(pb_net_is_jit_disabled_for_url("https://evil-trusted.org/", &pol) == 1);
+  assert(pb_net_is_jit_disabled_for_url("https://trusted.org/app", &pol) == 0);
+  assert(pb_net_is_jit_disabled_for_url("https://sub.trusted.org/", &pol) == 0);
+  assert(pb_net_is_jit_disabled_for_url("https://play.wasm-app.example/", &pol) == 0);
+  assert(pb_net_is_jit_disabled_for_url("", &pol) == 1);
+
+  pol.webgl_default_disabled = 1;
+  snprintf(pol.webgl_allowlist, sizeof(pol.webgl_allowlist), "maps.example.org");
+  assert(pb_net_is_webgl_disabled_for_url("https://untrusted.example/", &pol) == 1);
+  assert(pb_net_is_webgl_disabled_for_url("https://maps.example.org/", &pol) == 0);
+}
+
+static void test_critique_22_matrix_firewall(void) {
+  pb_engine_policy pol = make_default_policy();
+  pol.matrix_firewall_enabled = 1;
+  pol.matrix_block_mask = PB_MATRIX_DEFAULT_MASK;
+
+  // Same-site vs third-party detection (including two-label ccTLDs)
+  assert(pb_net_is_same_site("https://news.example.org/", "https://cdn.example.org/app.js") == 1);
+  assert(pb_net_is_same_site("https://shop.bbc.co.uk/", "https://static.bbc.co.uk/a.js") == 1);
+  assert(pb_net_is_same_site("https://shop.bbc.co.uk/", "https://evil.co.uk/a.js") == 0);
+  assert(pb_net_is_same_site("https://example.org/", "https://cdn.other.net/app.js") == 0);
+
+  // 1st-party scripts & frames allowed, 3rd-party scripts/frames/fonts/ws/wasm blocked
+  assert(pb_net_matrix_should_block("https://example.org/", "https://static.example.org/main.js", PB_RES_SCRIPT, &pol) == 0);
+  assert(pb_net_matrix_should_block("https://example.org/", "https://cdn.other.net/track.js", PB_RES_SCRIPT, &pol) == 1);
+  assert(pb_net_matrix_should_block("https://example.org/", "https://ads.other.net/frame.html", PB_RES_SUB_FRAME, &pol) == 1);
+  assert(pb_net_matrix_should_block("https://example.org/", "https://fonts.other.net/f.woff2", PB_RES_FONT, &pol) == 1);
+  assert(pb_net_matrix_should_block("https://example.org/", "wss://ws.other.net/sock", PB_RES_WEBSOCKET, &pol) == 1);
+  assert(pb_net_matrix_should_block("https://example.org/", "https://cdn.other.net/miner.wasm?v=1", PB_RES_XHR, &pol) == 1);
+  assert(pb_net_matrix_should_block("https://example.org/", "https://cdn.other.net/photo.jpg", PB_RES_IMAGE, &pol) == 0);
+  assert(pb_net_matrix_should_block("https://example.org/", "https://other.net/", PB_RES_MAIN_FRAME, &pol) == 0);
+
+  // Matrix allowlist permits trusted target or origin
+  snprintf(pol.matrix_allowlist, sizeof(pol.matrix_allowlist), "cdn.other.net");
+  assert(pb_net_matrix_should_block("https://example.org/", "https://cdn.other.net/track.js", PB_RES_SCRIPT, &pol) == 0);
+}
+
 int main(void) {
   test_critique_1_local_network_guard();
   test_critique_2_and_3_speculation_nel_altsvc();
   test_critique_4_container_proxy();
   test_critique_5_link_decoration_and_bounce();
-  printf("ALL pb_net_guard Block 1 tests (#1-#5) PASSED!\n");
+  test_critique_19_per_site_jit_and_webgl();
+  test_critique_22_matrix_firewall();
+  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22) PASSED!\n");
   return 0;
 }

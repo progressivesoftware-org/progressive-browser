@@ -44,8 +44,11 @@ option(PB_CEF "Enable live Chromium off-screen rendering via CEF pure C API (sho
 set(PB_CEF_ROOT "" CACHE PATH "Path to unpacked CEF binary distribution")
 set(PB_CONTENT_ROOT "" CACHE PATH "Path to unpacked Progressive Browser //content/ engine distribution (libpb_content.so)")
 set(PB_CHROMIUM_PROFILE "trimmed" CACHE STRING
-  "Chromium supply profile for PB_ENGINE=content: full | trimmed | hardened-no-jit")
-set_property(CACHE PB_CHROMIUM_PROFILE PROPERTY STRINGS full trimmed hardened-no-jit)
+  "Chromium supply profile for PB_ENGINE=content: full | trimmed | hardened-no-jit | hardened-cfi")
+set_property(CACHE PB_CHROMIUM_PROFILE PROPERTY STRINGS full trimmed hardened-no-jit hardened-cfi)
+option(PB_HARDENED_MALLOC "Link desktop host shell with GrapheneOS hardened_malloc (Critique #20)" OFF)
+set(PB_HARDENED_MALLOC_PATH "" CACHE FILEPATH "Optional explicit path to libhardened_malloc.so")
+option(PB_ENABLE_CFI "Enable Clang Control Flow Integrity (-fsanitize=cfi) on desktop host shell (Critique #20)" OFF)
 
 set(pb_default_engine "nojs")
 if(PB_CEF AND NOT ANDROID)
@@ -291,6 +294,11 @@ target_compile_options(pb_ui PUBLIC ${pb_std_flags})
 target_link_libraries(pb_ui PUBLIC pb_core SDL3::SDL3 skiff::skiff skiff::widgets skiff::window)
 
 if(ANDROID)
+  if(PB_ENGINE STREQUAL "content" AND NOT DEFINED PB_ANDROID_MANIFEST)
+    # Use multi-process isolatedProcess=true sandbox manifest for //content/ APKs (Critique #21).
+    set(PB_ANDROID_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/android/AndroidManifest-content.xml"
+        CACHE FILEPATH "Application manifest")
+  endif()
   add_library(progressive_browser SHARED
     src/main.cc src/main_android.cc src/window_host.cc)
   # NativeActivity runs on a modest pthread stack; guard against large locals.
@@ -313,6 +321,26 @@ else()
   target_sources(progressive-browser PRIVATE FILE_SET CXX_MODULES BASE_DIRS src
     FILES src/app/program.cc)
   target_compile_features(progressive-browser PRIVATE cxx_std_26)
+  # Critique #20: baseline ELF exploit mitigations (stack protector, Full RELRO, NX stack)
+  # + opt-in GrapheneOS hardened_malloc and Clang forward-edge CFI.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(progressive-browser PRIVATE -fstack-protector-strong)
+    target_link_options(progressive-browser PRIVATE
+      "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
+  endif()
+  if(PB_ENABLE_CFI AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(progressive-browser PRIVATE -fsanitize=cfi -fvisibility=hidden -flto=thin)
+    target_link_options(progressive-browser PRIVATE -fsanitize=cfi -flto=thin)
+  endif()
+  if(PB_HARDENED_MALLOC)
+    if(PB_HARDENED_MALLOC_PATH AND EXISTS "${PB_HARDENED_MALLOC_PATH}")
+      set(pb_hm_lib "${PB_HARDENED_MALLOC_PATH}")
+    else()
+      find_library(pb_hm_lib NAMES hardened_malloc hardened_malloc-light REQUIRED)
+    endif()
+    message(STATUS "Progressive Browser allocator hardening: linking ${pb_hm_lib}")
+    target_link_libraries(progressive-browser PRIVATE "${pb_hm_lib}")
+  endif()
   target_link_libraries(progressive-browser PRIVATE pb_ui pb_core pb_platform_c)
 endif()
 

@@ -20,7 +20,7 @@ on:
       chromium_profile:
         description: Chromium supply profile when engine=content
         type: choice
-        options: [trimmed, hardened-no-jit, full]
+        options: [trimmed, hardened-no-jit, hardened-cfi, full]
         default: trimmed
       content_tarball_url:
         description: Optional HTTPS URL to prebuilt pb-engine-android-content-*.tar.xz (bundles libpb_content.so inside APK)
@@ -131,6 +131,14 @@ jobs:
             | grep -q 'android:debuggable.*=true'
           ! aapt2 dump xmltree --file AndroidManifest.xml build-android/apk/stripped/progressive-browser-test-signed.apk \
             | grep -q 'android:debuggable'
+          # Verify multi-process isolatedProcess=true content manifest compiles cleanly with aapt2 (Critique #21).
+          aapt2 link -o /tmp/pb-content-manifest-check.apk \
+            --manifest android/AndroidManifest-content.xml \
+            -I "$HOME/.cache/pb-android-$ABI/tools/framework-res.apk" \
+            --min-sdk-version 28 --target-sdk-version 35 --version-code 1 --version-name 0.1
+          aapt2 dump xmltree --file AndroidManifest.xml /tmp/pb-content-manifest-check.apk \
+            | grep -q 'isolatedProcess.*=true'
+          rm -f /tmp/pb-content-manifest-check.apk
           for variant in stripped debug; do
             apk="build-android/apk/$variant/progressive-browser-test-signed.apk"
             zipalign -c 4 "$apk"

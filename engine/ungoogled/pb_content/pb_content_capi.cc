@@ -49,6 +49,11 @@
 #include "ui/platform_window/platform_window_init_properties.h"
 #endif
 
+#if defined(__ANDROID__)
+#include <jni.h>
+#include "base/posix/global_descriptors.h"
+#endif
+
 #ifndef PB_CONTENT_PROFILE_NAME
 #define PB_CONTENT_PROFILE_NAME "full"
 #endif
@@ -91,6 +96,11 @@ pb_engine_policy g_policy = {
     .ephemeral_engine_cache = 0,
     .sqlite_secure_delete = 1,
     .block_service_workers = 1,
+    .jit_default_disabled = 0,
+    .webgl_default_disabled = 0,
+    .matrix_firewall_enabled = 0,
+    .matrix_block_mask = PB_MATRIX_DEFAULT_MASK,
+    .freeze_background_tabs = 1,
 };
 
 std::string g_pending_partition_container;
@@ -231,6 +241,34 @@ void PbContentTab::Resize(int width, int height) {
     }
   }
   RequestFrameReadback();
+}
+
+void PbContentTab::SetBackground(bool hidden, bool freeze) {
+  if (!web_contents_)
+    return;
+  if (hidden) {
+    if (!bg_hidden_) {
+      web_contents_->WasHidden();
+      bg_hidden_ = true;
+    }
+    if (freeze && !bg_frozen_) {
+      web_contents_->SetPageFrozen(true);
+      bg_frozen_ = true;
+    } else if (!freeze && bg_frozen_) {
+      web_contents_->SetPageFrozen(false);
+      bg_frozen_ = false;
+    }
+  } else {
+    if (bg_frozen_) {
+      web_contents_->SetPageFrozen(false);
+      bg_frozen_ = false;
+    }
+    if (bg_hidden_) {
+      web_contents_->WasShown();
+      bg_hidden_ = false;
+      RequestFrameReadback();
+    }
+  }
 }
 
 void PbContentTab::LoadUrl(const std::string &url) {
@@ -398,7 +436,7 @@ void PbContentTab::Char(uint32_t codepoint) {
 }
 
 void PbContentTab::RequestFrameReadback() {
-  if (!web_contents_ || capture_in_flight_.exchange(true))
+  if (!web_contents_ || bg_hidden_ || capture_in_flight_.exchange(true))
     return;
   auto *rwhv = web_contents_->GetRenderWidgetHostView();
   if (!rwhv || !rwhv->IsSurfaceAvailableForCopy()) {
@@ -696,6 +734,11 @@ PB_CONTENT_EXPORT void pb_engine_tab_resize(pb_engine_tab *tab, int w, int h) {
   if (tab && tab->impl) tab->impl->Resize(w, h);
 }
 
+PB_CONTENT_EXPORT void pb_engine_tab_set_background(pb_engine_tab *tab,
+                                                    int hidden, int freeze) {
+  if (tab && tab->impl) tab->impl->SetBackground(hidden != 0, freeze != 0);
+}
+
 PB_CONTENT_EXPORT void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {
   if (tab && tab->impl && url) tab->impl->LoadUrl(url);
 }
@@ -827,5 +870,63 @@ PB_CONTENT_EXPORT void pb_engine_ext_popup_mouse_wheel(int x, int y, int dx, int
 }
 PB_CONTENT_EXPORT void pb_engine_ext_popup_key(int vk, uint32_t m, int d) { (void)vk; (void)m; (void)d; }
 PB_CONTENT_EXPORT void pb_engine_ext_popup_char(uint32_t cp) { (void)cp; }
+
+#if defined(__ANDROID__)
+// Pure-FOSS Android isolatedProcess=true ChildProcessService native entrypoint
+// (Critique #21): installs inherited IPC FDs and launches Chromium's child
+// process main loop inside the isolated Android sandbox service PID.
+PB_CONTENT_EXPORT jint
+Java_org_progressivesoftware_browser_PbChildProcessService_nativeRunChildProcess(
+    JNIEnv *env, jclass /*clazz*/, jobjectArray jargv, jintArray jkeys,
+    jintArray jfds) {
+  std::vector<std::string> arg_storage;
+  std::vector<const char *> argv_ptrs;
+  if (jargv) {
+    const jsize n = env->GetArrayLength(jargv);
+    arg_storage.reserve(static_cast<size_t>(n) + 1u);
+    for (jsize i = 0; i < n; ++i) {
+      auto *js = static_cast<jstring>(env->GetObjectArrayElement(jargv, i));
+      if (!js) continue;
+      const char *utf = env->GetStringUTFChars(js, nullptr);
+      arg_storage.emplace_back(utf ? utf : "");
+      if (utf) env->ReleaseStringUTFChars(js, utf);
+      env->DeleteLocalRef(js);
+    }
+  }
+  if (arg_storage.empty()) {
+    arg_storage.emplace_back("pb-child");
+  }
+  argv_ptrs.reserve(arg_storage.size());
+  for (const auto &s : arg_storage)
+    argv_ptrs.push_back(s.c_str());
+
+  if (!base::CommandLine::InitializedForCurrentProcess()) {
+    base::CommandLine::Init(static_cast<int>(argv_ptrs.size()),
+                            argv_ptrs.data());
+  }
+
+  if (jkeys && jfds) {
+    const jsize nk = env->GetArrayLength(jkeys);
+    const jsize nf = env->GetArrayLength(jfds);
+    const jsize n = std::min(nk, nf);
+    if (n > 0) {
+      jint *keys = env->GetIntArrayElements(jkeys, nullptr);
+      jint *fds = env->GetIntArrayElements(jfds, nullptr);
+      auto *gd = base::GlobalDescriptors::GetInstance();
+      for (jsize i = 0; i < n; ++i) {
+        if (fds[i] >= 0) {
+          gd->Set(static_cast<base::GlobalDescriptors::Key>(keys[i]), fds[i]);
+        }
+      }
+      env->ReleaseIntArrayElements(jkeys, keys, JNI_ABORT);
+      env->ReleaseIntArrayElements(jfds, fds, JNI_ABORT);
+    }
+  }
+
+  pb_content::PbContentMainDelegate delegate;
+  content::ContentMainParams params(&delegate);
+  return static_cast<jint>(content::ContentMain(std::move(params)));
+}
+#endif
 
 } // extern "C"

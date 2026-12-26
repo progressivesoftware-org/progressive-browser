@@ -110,6 +110,20 @@ class PbContentBrowserClient final : public content::ContentBrowserClient {
 
   bool ShouldEnableStrictSiteIsolation() override;
 
+  // Critique #19: Per-site V8 JIT/WASM & WebGL overrides (Vanadium SDSM model).
+  bool IsJitDisabledForSite(content::BrowserContext *browser_context,
+                            const GURL &site_url) override;
+
+  bool AreV8OptimizationsEnabledForSite(
+      content::BrowserContext *browser_context,
+      const std::optional<base::SafeRef<content::ProcessSelectionUserData>>
+          &process_selection_user_data,
+      const GURL &site_url) override;
+
+  void OverrideWebPreferences(content::WebContents *web_contents,
+                              content::SiteInstance &main_frame_site,
+                              blink::web_pref::WebPreferences *prefs) override;
+
   void ConfigureNetworkContextParams(
       content::BrowserContext *context,
       bool in_memory,
@@ -153,6 +167,7 @@ class PbContentTab final : public content::WebContentsObserver {
   ~PbContentTab() override;
 
   void Resize(int width, int height);
+  void SetBackground(bool hidden, bool freeze);
   void LoadUrl(const std::string &url);
   void GoBack();
   void GoForward();
@@ -195,6 +210,8 @@ class PbContentTab final : public content::WebContentsObserver {
   int width_ = 800;
   int height_ = 600;
   int mouse_mods_ = 0;
+  bool bg_hidden_ = false;
+  bool bg_frozen_ = false;
 
   std::mutex mu_;
   pb_engine_tab_state state_{};

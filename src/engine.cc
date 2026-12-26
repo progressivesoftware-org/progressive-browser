@@ -131,6 +131,14 @@ struct engine_policy {
   bool ephemeral_engine_cache = false;
   bool sqlite_secure_delete = true;
   bool block_service_workers = true;
+  bool jit_default_disabled = false;
+  bool webgl_default_disabled = false;
+  std::string jit_allowlist;
+  std::string webgl_allowlist;
+  bool matrix_firewall_enabled = false;
+  std::uint32_t matrix_block_mask = 0x9Bu; // PB_MATRIX_DEFAULT_MASK
+  std::string matrix_allowlist;
+  bool freeze_background_tabs = true;
   std::string profile_key_file;
 };
 
@@ -287,6 +295,16 @@ public:
     raw.ephemeral_engine_cache = pol.ephemeral_engine_cache ? 1 : 0;
     raw.sqlite_secure_delete = pol.sqlite_secure_delete ? 1 : 0;
     raw.block_service_workers = pol.block_service_workers ? 1 : 0;
+    raw.jit_default_disabled = pol.jit_default_disabled ? 1 : 0;
+    raw.webgl_default_disabled = pol.webgl_default_disabled ? 1 : 0;
+    copy_str(raw.jit_allowlist, sizeof(raw.jit_allowlist), pol.jit_allowlist);
+    copy_str(raw.webgl_allowlist, sizeof(raw.webgl_allowlist),
+             pol.webgl_allowlist);
+    raw.matrix_firewall_enabled = pol.matrix_firewall_enabled ? 1 : 0;
+    raw.matrix_block_mask = pol.matrix_block_mask;
+    copy_str(raw.matrix_allowlist, sizeof(raw.matrix_allowlist),
+             pol.matrix_allowlist);
+    raw.freeze_background_tabs = pol.freeze_background_tabs ? 1 : 0;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);
@@ -348,6 +366,11 @@ public:
   void resize(tab_id id, int width, int height) {
     if (pb_engine_tab *h = find(id))
       pb_engine_tab_resize(h, width, height);
+  }
+
+  void set_background(tab_id id, bool hidden, bool freeze) {
+    if (pb_engine_tab *h = find(id))
+      pb_engine_tab_set_background(h, hidden ? 1 : 0, freeze ? 1 : 0);
   }
 
   void navigate(tab_id id, std::string_view url, int width = 1280,

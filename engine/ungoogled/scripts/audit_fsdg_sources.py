@@ -132,10 +132,10 @@ def check_repo_policy(repo_root: Path) -> list[str]:
     if len(denied) < 10:
         errors.append(f"fsdg_denied_paths.txt: expected >= 10 denied FSDG paths, got {len(denied)}")
 
-    # 5. Validate all 9 modular (target x profile) Chromium GN configurations
+    # 5. Validate all 12 modular (target x profile) Chromium GN configurations
     for target in ("linux-cef", "linux-content", "android-content"):
         cpu = "arm64" if target.startswith("android-") else "x64"
-        for profile in ("full", "trimmed", "hardened-no-jit"):
+        for profile in ("full", "trimmed", "hardened-no-jit", "hardened-cfi"):
             try:
                 compose_gn_args(engine_dir, profile, target, target_cpu=cpu)
             except Exception as exc:
@@ -273,7 +273,7 @@ def main(argv: list[str]) -> int:
         "## FSDG & GNU Guix Parity Audit",
         "",
         f"- **Required GN FSDG invariants verified:** {len(REQUIRED_GN_FLAGS)} (`use_sysroot=false`, `enable_widevine=false`, `enable_library_cdms=false`, `safe_browsing_use_unrar=false`, zero Google APIs/toolchains)",
-        "- **Modular Chromium configurations verified:** 9 (`linux-cef`, `linux-content`, `android-content` × `full`, `trimmed`, `hardened-no-jit`)",
+        "- **Modular Chromium configurations verified:** 12 (`linux-cef`, `linux-content`, `android-content` × `full`, `trimmed`, `hardened-no-jit`, `hardened-cfi`)",
         f"- **Unbundled system libraries (`system_libs.txt`):** {len(sys_libs)} (`{', '.join(sys_libs)}`)",
         f"- **Denied FSDG paths (`fsdg_denied_paths.txt`):** {len(denied)} (includes GNU Guix `%denied-files`, prebuilt toolchains, Widevine CDM, non-free unrar)",
         f"- **Repository policy check:** {'**PASS**' if not policy_errors else f'**FAIL ({len(policy_errors)})**'}",

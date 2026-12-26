@@ -97,6 +97,10 @@ struct tab {
   tab_container container = tab_container::none;
   std::uint64_t last_context_menu_rev = 0;
   std::uint64_t last_popup_rev = 0;
+  bool bg_hidden = false;
+  bool bg_frozen = false;
+  std::chrono::steady_clock::time_point last_active_tp =
+      std::chrono::steady_clock::now();
 
   [[nodiscard]] bool can_go_back() const noexcept {
     return engine_can_go_back || history_index > 0;
@@ -321,6 +325,16 @@ struct browser_prefs {
   // Block 4 Local Privacy, Forensics & Service Workers (#16 - #18)
   bool sqlite_secure_delete = true;
   bool block_service_workers = true;
+
+  // Block 5 Engine Security, Sandboxing & Resource Control (#19 - #22)
+  bool jit_default_disabled = false;
+  bool webgl_default_disabled = false;
+  std::string jit_allowlist;
+  std::string webgl_allowlist;
+  bool matrix_firewall_enabled = false;
+  std::uint32_t matrix_block_mask = 0x9Bu; // 3P script/frame/ws/font/wasm
+  std::string matrix_allowlist;
+  bool freeze_background_tabs = true;
 };
 
 struct browser_state {

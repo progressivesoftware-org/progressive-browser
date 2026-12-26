@@ -94,6 +94,11 @@ static pb_engine_policy g_nojs_policy = {
     .ephemeral_engine_cache = 0,
     .sqlite_secure_delete = 1,
     .block_service_workers = 1,
+    .jit_default_disabled = 0,
+    .webgl_default_disabled = 0,
+    .matrix_firewall_enabled = 0,
+    .matrix_block_mask = PB_MATRIX_DEFAULT_MASK,
+    .freeze_background_tabs = 1,
 };
 
 static int g_nojs_init = 0;
@@ -730,6 +735,12 @@ void pb_engine_tab_resize(pb_engine_tab *tab, int width, int height) {
     nojs_render_locked(tab);
   }
   pthread_mutex_unlock(&tab->mu);
+}
+
+void pb_engine_tab_set_background(pb_engine_tab *tab, int hidden, int freeze) {
+  (void)tab;
+  (void)hidden;
+  (void)freeze;
 }
 
 void pb_engine_tab_load_url(pb_engine_tab *tab, const char *url) {

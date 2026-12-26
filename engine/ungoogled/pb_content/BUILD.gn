@@ -101,16 +101,24 @@ shared_library("pb_content") {
     "PB_ENABLE_TLS=1",
   ]
 
-  if (pb_chromium_profile == "trimmed" || pb_chromium_profile == "hardened-no-jit") {
+  if (pb_chromium_profile == "trimmed" || pb_chromium_profile == "hardened-no-jit" ||
+      pb_chromium_profile == "hardened-cfi") {
     defines += [ "PB_CONTENT_TRIMMED=1" ]
   } else {
     defines += [ "PB_CONTENT_TRIMMED=0" ]
   }
 
-  if (pb_chromium_profile == "hardened-no-jit") {
+  if (pb_chromium_profile == "hardened-no-jit" ||
+      pb_chromium_profile == "hardened-cfi") {
     defines += [ "PB_CONTENT_JITLESS=1" ]
   } else {
     defines += [ "PB_CONTENT_JITLESS=0" ]
+  }
+
+  if (pb_chromium_profile == "hardened-cfi") {
+    defines += [ "PB_CONTENT_CFI=1" ]
+  } else {
+    defines += [ "PB_CONTENT_CFI=0" ]
   }
 
   deps = _pb_content_deps + [ ":pb_content_pak" ]
