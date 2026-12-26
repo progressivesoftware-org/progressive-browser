@@ -173,6 +173,9 @@ cme_options(skiff-framework
   "SKIFF_FRAMEWORK_WINDOW ON"
   "SKIFF_FRAMEWORK_PAGE OFF")
 
+if(NOT ANDROID AND UNIX AND NOT APPLE)
+  cme_options(sdl3 "SDL_X11 ON" "SDL_WAYLAND ON")
+endif()
 cme_find_package(skiff 0.1.0 COMPONENTS ${pb_skiff_components} REQUIRED)
 cme_find_package(SDL3 REQUIRED)
 cme_find_package(skiff-widgets 0.1.0 REQUIRED)
