@@ -36,8 +36,17 @@
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/geometry/point_f.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
+
+#if defined(USE_AURA)
+#include "ui/aura/screen_ozone.h"
+#include "ui/aura/window.h"
+#include "ui/aura/window_tree_host.h"
+#include "ui/display/screen.h"
+#include "ui/platform_window/platform_window_init_properties.h"
+#endif
 
 #ifndef PB_CONTENT_PROFILE_NAME
 #define PB_CONTENT_PROFILE_NAME "full"
@@ -72,6 +81,9 @@ pb_engine_policy g_policy = {
 PbContentMainDelegate *g_delegate = nullptr;
 content::ContentMainRunner *g_runner = nullptr;
 PbBrowserContext *g_context = nullptr;
+#if defined(USE_AURA)
+aura::ScreenOzone *g_screen = nullptr;
+#endif
 bool g_initialized = false;
 bool g_persistent = false;
 
@@ -122,6 +134,21 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
             ctx, GURL(url), sp_cfg);
   }
   web_contents_ = content::WebContents::Create(params);
+#if defined(USE_AURA)
+  if (web_contents_) {
+    ui::PlatformWindowInitProperties props;
+    props.bounds = gfx::Rect(width_, height_);
+    host_ = aura::WindowTreeHost::Create(std::move(props));
+    host_->InitHost();
+    host_->window()->Show();
+    host_->Show();
+    if (aura::Window *content_win = web_contents_->GetNativeView()) {
+      host_->window()->AddChild(content_win);
+      content_win->SetBounds(gfx::Rect(width_, height_));
+      content_win->Show();
+    }
+  }
+#endif
   if (web_contents_) {
     if (auto *rwhv = web_contents_->GetRenderWidgetHostView()) {
       rwhv->SetSize(gfx::Size(width_, height_));
@@ -136,6 +163,9 @@ PbContentTab::PbContentTab(content::BrowserContext *ctx, const std::string &url,
 PbContentTab::~PbContentTab() {
   Observe(nullptr);
   web_contents_.reset();
+#if defined(USE_AURA)
+  host_.reset();
+#endif
 }
 
 content::RenderWidgetHost *PbContentTab::GetRenderWidgetHost() const {
@@ -152,6 +182,16 @@ void PbContentTab::Resize(int width, int height) {
     return;
   width_ = width;
   height_ = height;
+#if defined(USE_AURA)
+  if (host_) {
+    host_->SetBoundsInPixels(gfx::Rect(width_, height_));
+  }
+  if (web_contents_) {
+    if (aura::Window *content_win = web_contents_->GetNativeView()) {
+      content_win->SetBounds(gfx::Rect(width_, height_));
+    }
+  }
+#endif
   if (web_contents_) {
     if (auto *rwhv = web_contents_->GetRenderWidgetHostView()) {
       rwhv->SetSize(gfx::Size(width_, height_));
@@ -485,6 +525,11 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
     pb_content::g_delegate = nullptr;
     return 0;
   }
+#if defined(USE_AURA)
+  if (!display::Screen::HasScreen()) {
+    pb_content::g_screen = new aura::ScreenOzone();
+  }
+#endif
   base::FilePath ppath;
   if (profile_dir && profile_dir[0] != '\0') {
     ppath = base::FilePath(profile_dir).AppendASCII("content");
@@ -506,6 +551,10 @@ PB_CONTENT_EXPORT void pb_engine_shutdown(void) {
     return;
   delete pb_content::g_context;
   pb_content::g_context = nullptr;
+#if defined(USE_AURA)
+  delete pb_content::g_screen;
+  pb_content::g_screen = nullptr;
+#endif
   if (pb_content::g_delegate) {
     pb_content::g_delegate->ShutdownBrowserRunner();
   }

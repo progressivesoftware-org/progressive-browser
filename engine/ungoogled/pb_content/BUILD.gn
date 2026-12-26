@@ -4,6 +4,7 @@
 # directly over Chromium //content/public with ZERO //chrome and ZERO //cef overhead.
 
 import("//build/config/features.gni")
+import("//build/config/ui.gni")
 import("//tools/grit/repack.gni")
 if (is_android) {
   import("//third_party/jni_zero/jni_zero.gni")
@@ -113,6 +114,18 @@ shared_library("pb_content") {
   }
 
   deps = _pb_content_deps + [ ":pb_content_pak" ]
+
+  if (use_aura) {
+    deps += [
+      "//ui/aura",
+      "//ui/display",
+      "//ui/platform_window",
+    ]
+  }
+
+  if (!is_android) {
+    deps += [ "//tools/v8_context_snapshot" ]
+  }
 
   if (is_android) {
     deps += [ ":pb_content_jni_registration_source_set" ]

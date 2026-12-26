@@ -22,6 +22,12 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_client.h"
 
+#if defined(USE_AURA)
+namespace aura {
+class WindowTreeHost;
+}
+#endif
+
 #include "pb_engine_capi.h"
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -171,6 +177,9 @@ class PbContentTab final : public content::WebContentsObserver {
   void OnFrameCaptureFailed();
 
   std::unique_ptr<content::WebContents> web_contents_;
+#if defined(USE_AURA)
+  std::unique_ptr<aura::WindowTreeHost> host_;
+#endif
   std::string container_key_;
   uint64_t app_tab_id_ = 0;
   int width_ = 800;

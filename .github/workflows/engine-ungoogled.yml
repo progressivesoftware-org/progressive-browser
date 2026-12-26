@@ -716,6 +716,9 @@ jobs:
               "${stage}"
           else
             cp -a "${out_dir}/libpb_content.so" "${stage}/Release/"
+            if [ "${target}" = "linux-content" ]; then
+              strip --strip-unneeded "${stage}/Release/libpb_content.so" || true
+            fi
             for extra in v8_context_snapshot.bin snapshot_blob.bin icudtl.dat; do
               [ -f "${out_dir}/${extra}" ] && cp -a "${out_dir}/${extra}" "${stage}/Release/"
             done
