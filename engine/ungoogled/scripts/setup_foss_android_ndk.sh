@@ -86,10 +86,54 @@ for inc_item in "${MANDK_ROOT}/sysroot/usr/include/"*; do
           ;;
       esac
     done
+  elif [ "${base}" = "linux" ]; then
+    if [ -L "${SYSROOT_DST}/usr/include/linux" ]; then
+      rm -f "${SYSROOT_DST}/usr/include/linux"
+    fi
+    mkdir -p "${SYSROOT_DST}/usr/include/linux"
+    for litem in "${inc_item}/"*; do
+      [ -e "${litem}" ] || continue
+      lbase="$(basename "${litem}")"
+      if [ "${lbase}" != "userfaultfd.h" ]; then
+        ensure_symlink "${litem}" "${SYSROOT_DST}/usr/include/linux/${lbase}"
+      fi
+    done
   else
     ensure_symlink "${inc_item}" "${SYSROOT_DST}/usr/include/${base}"
   fi
 done
+# Backport Linux 6.8 UFFDIO_MOVE UAPI definitions (used by Chromium 158
+# sandbox/linux/seccomp-bpf-helpers/baseline_policy_android.cc) into copied
+# linux/userfaultfd.h (mtime-preserving).
+python3 - "${MANDK_ROOT}/sysroot/usr/include/linux/userfaultfd.h" "${SYSROOT_DST}/usr/include/linux/userfaultfd.h" <<'PY'
+import os, sys
+src, dst = sys.argv[1:3]
+if os.path.isfile(src):
+    if not (os.path.isfile(dst) and not os.path.islink(dst) and "UFFDIO_MOVE" in open(dst, encoding="utf-8", errors="ignore").read()):
+        if os.path.islink(dst):
+            os.unlink(dst)
+        txt = open(src, encoding="utf-8").read()
+        if "UFFDIO_MOVE" not in txt:
+            replacements = [
+                ("#define _UFFDIO_ZEROPAGE (0x04)", "#define _UFFDIO_ZEROPAGE (0x04)\n#define _UFFDIO_MOVE (0x05)"),
+                ("#define UFFDIO_ZEROPAGE _IOWR(UFFDIO, _UFFDIO_ZEROPAGE, struct uffdio_zeropage)",
+                 "#define UFFDIO_ZEROPAGE _IOWR(UFFDIO, _UFFDIO_ZEROPAGE, struct uffdio_zeropage)\n#define UFFDIO_MOVE _IOWR(UFFDIO, _UFFDIO_MOVE, struct uffdio_move)"),
+                ("#define UFFD_FEATURE_WP_ASYNC (1 << 15)", "#define UFFD_FEATURE_WP_ASYNC (1 << 15)\n#define UFFD_FEATURE_MOVE (1 << 16)"),
+                ("#define UFFD_USER_MODE_ONLY 1",
+                 "struct uffdio_move {\n  __u64 dst;\n  __u64 src;\n  __u64 len;\n"
+                 "#define UFFDIO_MOVE_MODE_DONTWAKE ((__u64) 1 << 0)\n"
+                 "#define UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES ((__u64) 1 << 1)\n"
+                 "  __u64 mode;\n  __s64 move;\n};\n#define UFFD_USER_MODE_ONLY 1"),
+            ]
+            for old, new in replacements:
+                assert old in txt, f"Expected anchor not found in {src}: {old!r}"
+                txt = txt.replace(old, new, 1)
+        with open(dst, "w", encoding="utf-8") as f:
+            f.write(txt)
+        st = os.stat(src)
+        os.utime(dst, (st.st_atime, st.st_mtime))
+        print("  Backported Linux 6.8 UFFDIO_MOVE UAPI into linux/userfaultfd.h")
+PY
 # Backport pure-FOSS AOSP API 35/36 enum constants into copied android/*.h headers
 # (preserves mtime across chunk restores once patched).
 python3 - "${MANDK_ROOT}/sysroot/usr/include/android" "${SYSROOT_DST}/usr/include/android" <<'PY'

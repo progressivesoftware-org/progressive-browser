@@ -215,6 +215,7 @@ jobs:
               obj/skia/skia/SkFontMgr_android_ndk.o \
               obj/media/gpu/gpu/ndk_video_encode_accelerator.o \
               obj/media/audio/audio/aaudio_stream_wrapper.o \
+              obj/sandbox/linux/seccomp_bpf/baseline_policy_android.o \
               base:base_jni \
               obj/base/base/android_info.o \
               obj/base/base/scoped_hardware_buffer_handle.o
