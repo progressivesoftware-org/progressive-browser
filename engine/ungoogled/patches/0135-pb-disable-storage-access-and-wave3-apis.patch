@@ -1,0 +1,363 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Block Storage Access API and demote FencedFrames, WebXR, SpeechRecognition, OPFS, LoAF, CpuPerformance (#43, #46, #47, #48, #51, #55)
+
+Reject document.requestStorageAccess() by default (--pb-allow-storage-access-api
+opt-in) and demote remaining high-entropy or cross-site tracking Blink features
+off stable by default.
+
+--- a/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
++++ b/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/storage_access/document_storage_access.h"
+ 
++#include "base/command_line.h"
++
+ #include "net/storage_access_api/status.h"
+ #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
+ #include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink.h"
+@@ -212,6 +214,16 @@
+   // can be changed when it is resolved or rejected.
+   auto promise = resolver->Promise();
+ 
++  // Progressive Browser (#43): block Storage Access API unpartitioned cookie
++  // prison-breaks by default unless explicitly opted in.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-storage-access-api")) {
++    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
++        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
++        "Storage Access API disabled by Progressive Browser policy"));
++    return promise;
++  }
++
+   if (!GetSupplementable()->dom_window_->IsSecureContext()) {
+     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -775,12 +775,12 @@
+     },
+     {
+       name: "AudioContextSetSinkId",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "AudioOutputDevices",
+       // Android support for switching audio output devices is not stable
+-      status: {"Android": "", "default": "stable"},
++      status: {"Android": "", "default": "experimental"},
+       public: true,
+       base_feature: "none"
+     },
+@@ -1173,7 +1173,7 @@
+     },
+     {
+       name: "CapturedSurfaceControl",
+-      status: {"Android": "", "default": "stable"}
++      status: {"Android": "", "default": "experimental"}
+     },
+     {
+       name: "CapturedSurfaceResolution",
+@@ -1310,7 +1310,7 @@
+       // the kStandard buffer via the image fallback in GetFragmentFromClipboard.
+       // crbug.com/497251066
+       name: "ClipboardPasteImageRespectBuffer",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // TODO(crbug.com/440374239): Disabled due to https://crbug.com/440374239.
+@@ -1530,13 +1530,13 @@
+       // https://chromestatus.com/feature/5189864286978048
+       // https://github.com/WICG/cpu-performance/
+       name: "CpuPerformance",
+-      status: "stable",
++      status: "experimental",
+       origin_trial_feature_name: "CpuPerformance",
+       origin_trial_allows_third_party: true,
+     },
+     {
+       name: "CrashReportingStorageAPI",
+-      status: "stable",
++      status: "experimental",
+       base_feature_status: "enabled",
+       copied_from_base_feature_if: "overridden",
+       origin_trial_feature_name: "CrashReportingStorageAPI",
+@@ -2870,7 +2870,7 @@
+       // Kill-switch for https://chromestatus.com/feature/5153386492198912
+       // Added in M144, can be removed in M146.
+       name: "EventTimingInteractionCount",
+-      status: "stable",
++      status: "experimental",
+     },
+     // Interoperable dispatch timing for transitionrun and media query events.
+     // https://chromestatus.com/feature/6312504658624512
+@@ -3011,7 +3011,7 @@
+     {
+       name: "FedCmMultipleIdentityProviders",
+       depends_on: ["FedCm"],
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+       public: true,
+       origin_trial_feature_name: "FedCmMultipleIdentityProviders",
+@@ -3039,7 +3039,7 @@
+       // the support of the browser process to fully enable the feature.
+       // Enabling this runtime enabled feature alone has no effect.
+       public: true,
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "FencedFramesAPIChanges",
+@@ -3047,7 +3047,7 @@
+       // `config`, `sandbox`, and `allow`).
+       base_feature_status: "enabled",
+       copied_from_base_feature_if: "enabled_or_overridden",
+-      status: "stable",
++      status: "experimental",
+ 
+     },
+     {
+@@ -3099,7 +3099,7 @@
+       // on the command line (or via chrome://flags).
+       name: "FileHandling",
+       depends_on: ["FileSystemAccessLocal"],
+-      status: {"Android": "test", "default": "stable"},
++      status: {"Android": "test", "default": "experimental"},
+       base_feature: "FileHandlingAPI",
+     },
+     {
+@@ -3145,7 +3145,7 @@
+     {
+       // OPFS File System Access API.
+       name: "FileSystemAccessOriginPrivate",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // When enabled, calling remove() on a FileSystemAccessHandle will also
+@@ -3324,7 +3324,7 @@
+       // https://github.com/WICG/turtledove/blob/main/PA_real_time_monitoring.md
+       name: "FledgeRealTimeReporting",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Enables the ability to set seller nonces on the header response and
+@@ -3596,7 +3596,7 @@
+     // https://www.w3.org/TR/screen-capture/#dom-displaymediastreamoptions-windowaudio
+     {
+       name: "GetDisplayMediaWindowAudioCapture",
+-      status: "stable",
++      status: "experimental",
+       browser_process_read_write_access: true,
+     },
+     {
+@@ -4006,7 +4006,7 @@
+     },
+     {
+       name: "InstallOnDeviceSpeechRecognition",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "IntegrityPolicyScript",
+@@ -4203,7 +4203,7 @@
+       // Enable sourceCharPosition for the invoke-type resolve-promise
+       // https://issues.chromium.org/issues/381529126
+       name: "LongAnimationFrameSourceCharPosition",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Enable retrieving sourceLine and sourceColumn in LoAF implementation.
+@@ -4223,7 +4223,7 @@
+       // PerformanceLongAnimationFrameTiming and forcedStyleDuration and
+       // forcedLayoutDuration to PerformanceScriptTiming
+       name: "LongAnimationFrameStyleDuration",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Extends the Long Animation Frame (LoAF) API to Web Workers. Reports a
+@@ -4253,7 +4253,7 @@
+     {
+       // Use LongAnimationFrameMonitor to emit longtask entries
+       name: "LongTaskFromLongAnimationFrame",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "MacCharacterFallbackCache",
+@@ -4549,7 +4549,7 @@
+       // https://github.com/whatwg/fetch/pull/1931
+       // https://github.com/whatwg/html/pull/12513
+       name: "NavigationTimingRedirectTimingViaTAO",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Support <navigation-type-test> and <navigation-phase-test>.
+@@ -4746,7 +4746,7 @@
+     },
+     {
+       name: "OnDeviceWebSpeechAvailable",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "OnDeviceWebSpeechQuality",
+@@ -5134,7 +5134,7 @@
+     },
+     {
+       name: "PotentialPermissionsPolicyReporting",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "PreciseMemoryInfo",
+@@ -5225,7 +5225,7 @@
+     {
+       name: "Presentation",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -5373,7 +5373,7 @@
+       // clipboard read operation, implementing lazy loading for clipboard data.
+       // Chrome status entry - https://chromestatus.com/feature/5203433409871872
+       name: "ReadClipboardDataOnClipboardItemGetType",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Enables correct reading-flow ordering when slots are involved.
+@@ -5436,7 +5436,7 @@
+     {
+       name: "RemotePlayback",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -5757,7 +5757,7 @@
+     {
+       name: "ScriptedSpeechRecognition",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -6463,7 +6463,7 @@
+       // Preserves the sticky user activation state after a page navigates to
+       // another same-origin page. https://crbug.com/433729626
+       name: "StickyUserActivationAcrossSameOriginNavigation",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "StorageBuckets",
+@@ -6499,7 +6499,7 @@
+     },
+     {
+       name: "SubApps",
+-      status: "stable",
++      status: "experimental",
+     },
+     // Killswitch to guard capturing the subframe owner element instead of the
+     // inner element on mouse press.
+@@ -7060,7 +7060,7 @@
+     // This is a kill switch for the unprefixed Web Speech API.
+     {
+       name: "UnprefixedSpeechRecognition",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "UnrestrictedMeasureUserAgentSpecificMemory",
+@@ -7312,7 +7312,7 @@
+       // This needs to be kept as a runtime flag
+       // in order to disable the API in WebView.
+       name: "WebAppLaunchQueue",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "WebAppScopeExtensions",
+@@ -7665,7 +7665,7 @@
+     },
+     {
+       name: "WebPrinting",
+-      status: {"Android": "", "ChromeOS": "stable", "default": "test"},
++      status: {"Android": "", "ChromeOS": "experimental", "default": "test"},
+     },
+     {
+       // Experimental implementation of
+@@ -7697,7 +7697,7 @@
+     },
+     {
+       name: "WebSocketStream",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "WebSocketStreamStandardBinaryChunkType",
+@@ -7853,13 +7853,13 @@
+     {
+       name: "WebXR",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+       name: "WebXREnabledFeatures",
+       depends_on: ["WebXR"],
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "WebXRFrameRate",
+@@ -7899,7 +7899,7 @@
+       name: "WebXRLayers",
+       depends_on: ["WebXR"],
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -7926,7 +7926,7 @@
+       depends_on: ["WebXR"],
+       origin_trial_feature_name: "WebXRPlaneDetection",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -7945,7 +7945,7 @@
+     {
+       name: "WebXRVisibilityMask",
+       depends_on: ["WebXR"],
+-      status: "stable",
++      status: "experimental",
+     },
+     // Normalize DOM wheel pixel deltas for inherited pinch zoom in child
+     // widgets without changing the native event used for scrolling.
+@@ -7979,7 +7979,7 @@
+       // kAttributionReportingWindowOpen usage is sufficiently low.
+       // https://crbug.com/553155942
+       name: "WindowOpenAttributionSrc",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Supports the "split", "splitposition", and "splitsize" features in

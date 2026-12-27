@@ -2,6 +2,10 @@
 // pb.storage: browser profile persistence (prefs.json, bookmarks.json,
 // history.json, session.json) with XDG profile directories, 0700/0600
 // permissions, and atomic tmp+rename writes in pure C++26.
+module;
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 export module pb.storage;
 
 import std;
@@ -674,6 +678,22 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.container_auto_purge = *v->as_bool();
     if (const auto *v = root->get("force_nosniff"); v && v->as_bool())
       state.prefs.force_nosniff = *v->as_bool();
+    if (const auto *v = root->get("webrtc_hard_disable"); v && v->as_bool())
+      state.prefs.webrtc_hard_disable = *v->as_bool();
+    if (const auto *v = root->get("disable_ipv6"); v && v->as_bool())
+      state.prefs.disable_ipv6 = *v->as_bool();
+    if (const auto *v = root->get("block_dns_rebinding"); v && v->as_bool())
+      state.prefs.block_dns_rebinding = *v->as_bool();
+    if (const auto *v = root->get("block_storage_access_api"); v && v->as_bool())
+      state.prefs.block_storage_access_api = *v->as_bool();
+    if (const auto *v = root->get("block_clipboard_read"); v && v->as_bool())
+      state.prefs.block_clipboard_read = *v->as_bool();
+    if (const auto *v = root->get("strip_3p_etag"); v && v->as_bool())
+      state.prefs.strip_3p_etag = *v->as_bool();
+    if (const auto *v = root->get("enforce_coop_same_origin"); v && v->as_bool())
+      state.prefs.enforce_coop_same_origin = *v->as_bool();
+    if (const auto *v = root->get("block_url_credentials"); v && v->as_bool())
+      state.prefs.block_url_credentials = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -954,7 +974,15 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"block_mixed_content\": " + bstr(state.prefs.block_mixed_content) + ",\n";
   prefs_json += "  \"offline_mode\": " + bstr(state.prefs.offline_mode) + ",\n";
   prefs_json += "  \"container_auto_purge\": " + bstr(state.prefs.container_auto_purge) + ",\n";
-  prefs_json += "  \"force_nosniff\": " + bstr(state.prefs.force_nosniff) + "\n";
+  prefs_json += "  \"force_nosniff\": " + bstr(state.prefs.force_nosniff) + ",\n";
+  prefs_json += "  \"webrtc_hard_disable\": " + bstr(state.prefs.webrtc_hard_disable) + ",\n";
+  prefs_json += "  \"disable_ipv6\": " + bstr(state.prefs.disable_ipv6) + ",\n";
+  prefs_json += "  \"block_dns_rebinding\": " + bstr(state.prefs.block_dns_rebinding) + ",\n";
+  prefs_json += "  \"block_storage_access_api\": " + bstr(state.prefs.block_storage_access_api) + ",\n";
+  prefs_json += "  \"block_clipboard_read\": " + bstr(state.prefs.block_clipboard_read) + ",\n";
+  prefs_json += "  \"strip_3p_etag\": " + bstr(state.prefs.strip_3p_etag) + ",\n";
+  prefs_json += "  \"enforce_coop_same_origin\": " + bstr(state.prefs.enforce_coop_same_origin) + ",\n";
+  prefs_json += "  \"block_url_credentials\": " + bstr(state.prefs.block_url_credentials) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;
@@ -1663,6 +1691,10 @@ struct vault_payload {
     return false;
 
   auto key = pbkdf2_hmac_sha256(primary_password, salt, iterations);
+#if defined(__linux__)
+  // Critique #54: pin derived vault key in RAM to prevent swap leakage.
+  const bool key_locked = (::mlock(key.data(), key.size()) == 0);
+#endif
   std::string plain =
       "{\"profile_key_hex\":" + detail::escape_json(payload.profile_key_hex) +
       "}";
@@ -1673,6 +1705,10 @@ struct vault_payload {
       reinterpret_cast<const std::uint8_t *>(plain.data()), plain.size());
   const auto [ct, tag] = aead_encrypt(key, nonce, aad, pt);
   secure_zero(key.data(), key.size());
+#if defined(__linux__)
+  if (key_locked)
+    (void)::munlock(key.data(), key.size());
+#endif
   secure_zero_str(plain);
 
   std::string doc = "{\n";
@@ -1720,11 +1756,18 @@ unlock(const std::string &profile_dir, std::string_view primary_password) {
 
   auto key = pbkdf2_hmac_sha256(primary_password, *salt,
                                 static_cast<std::uint32_t>(*iter_v->as_int()));
+#if defined(__linux__)
+  const bool key_locked = (::mlock(key.data(), key.size()) == 0);
+#endif
   const std::span<const std::uint8_t> aad(
       reinterpret_cast<const std::uint8_t *>(kVaultAad.data()),
       kVaultAad.size());
   auto pt = aead_decrypt(key, nonce, aad, *ct, tag);
   secure_zero(key.data(), key.size());
+#if defined(__linux__)
+  if (key_locked)
+    (void)::munlock(key.data(), key.size());
+#endif
   if (!pt)
     return std::nullopt;
 

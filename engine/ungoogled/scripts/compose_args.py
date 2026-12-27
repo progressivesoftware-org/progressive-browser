@@ -48,6 +48,8 @@ UNIVERSAL_FSDG_INVARIANTS: dict[str, str] = {
     "webnn_use_tflite": "false",
     "webnn_use_litert": "false",
     "build_tflite_with_xnnpack": "false",
+    "pdf_enable_v8": "false",
+    "pdf_enable_xfa": "false",
 }
 
 LINUX_ONLY_KEYS = {

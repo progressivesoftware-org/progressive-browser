@@ -1,0 +1,118 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Enforce Origin-Keyed Processes and disable FedCM, WebRTC HW encoding, and SW preload (#41, #43, #46, #50, #56)
+
+Enable Origin-Keyed Processes by default (Vanadium 0251), suppress cross-origin
+subframe JS phishing dialogs, validate commit origins, drop eager spare renderers,
+and disable FedCM, WebRTC HW encoding, ServiceWorkerAutoPreload, and background
+error/keepalive telemetry reporting by default.
+
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -385,7 +385,7 @@
+ // Enables HW encode acceleration for WebRTC.
+ BASE_FEATURE(kWebRtcHWEncoding,
+              "webrtc-hw-encoding",
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enables a discard operation on WebContents to free associated resources.
+ // Eliminates the need to destroy the WebContents object to free its resources.
+@@ -422,7 +422,7 @@
+ // by the flag in RuntimeEnabledFeatures on the blink side. See also
+ // the use of kSetOnlyIfOverridden in content/child/runtime_features.cc.
+ // We enable it here by default to support use in origin trials.
+-BASE_FEATURE(kFedCm, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kFedCm, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enables RPs to enhance autofill with federated accounts fetched by the FedCM
+ // API.
+@@ -444,7 +444,7 @@
+ // flag in RuntimeEnabledFeatures on the blink side. See also the use of
+ // kSetOnlyIfOverridden in content/child/runtime_features.cc. We enable it here
+ // by default to support use in origin trials.
+-BASE_FEATURE(kEmailVerificationProtocol, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kEmailVerificationProtocol, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enforce same-origin check for dedicated worker script URLs.
+ // See https://crbug.com/496253755.
+@@ -481,7 +481,7 @@
+ BASE_FEATURE(kFedCmMetricsEndpoint, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enables FedCM to support login request initiated by the embedder.
+-BASE_FEATURE(kFedCmEmbedderInitiatedLogin, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kFedCmEmbedderInitiatedLogin, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enables Nonce usage in Params
+ BASE_FEATURE(kFedCmNonceInParams, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -703,7 +703,7 @@
+ #endif
+ 
+ // Kill-switch for the tracking of keep-alive requests blocked by client.
+-BASE_FEATURE(kKeepAliveReportBlockedByClient, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kKeepAliveReportBlockedByClient, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // When enabled, creation of the BrowserInterfaceBroker on RenderFrameHostImpls
+ // becomes lazy. i.e. the BrowserInterfaceBroker is constructed only when it is
+@@ -934,7 +934,7 @@
+ // Origin-Agent-Cluster: ?0. This feature only takes effect if the Blink feature
+ // OriginAgentClusterDefaultEnable is enabled, since origin-keyed processes
+ // require origin-agent-clusters.
+-BASE_FEATURE(kOriginKeyedProcessesByDefault, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kOriginKeyedProcessesByDefault, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // When enabled, ads will not be eligible for origin-keyed processes by default.
+ // Ads can still opt into origin-keyed processes by using the
+@@ -1109,7 +1109,7 @@
+ // it doesn't require a developer opt-in.
+ //
+ // crbug.com/1472634 for more details.
+-BASE_FEATURE(kServiceWorkerAutoPreload, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kServiceWorkerAutoPreload, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Improve ServiceWorkerAutoPreload coverage by using more accurate web request
+ // proxy detection.
+@@ -1174,7 +1174,7 @@
+ // from the thread pool without waiting for running the receiving task. Please
+ // see crbug.com/421530699 for more details.
+ BASE_FEATURE(kServiceWorkerBackgroundUpdateForRegisteredStorageKeys,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // http://tc39.github.io/ecmascript_sharedmem/shmem.html
+ // This feature is also enabled independently of this flag for cross-origin
+@@ -1254,7 +1254,7 @@
+ // Controls whether SpareRenderProcessHostManager tries to always have a warm
+ // spare renderer process around for the most recently requested BrowserContext.
+ // This feature is only consulted in site-per-process mode.
+-BASE_FEATURE(kSpareRendererForSitePerProcess, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kSpareRendererForSitePerProcess, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Controls whether site isolation should use origins instead of scheme and
+ // eTLD+1.
+@@ -1263,7 +1263,7 @@
+ // Disallows window.{alert, prompt, confirm} if triggered inside a subframe that
+ // is not same origin with the main frame.
+ BASE_FEATURE(kSuppressDifferentOriginSubframeJSDialogs,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Dispatch touch events to "SyntheticGestureController" for events from
+ // Devtool Protocol Input.dispatchTouchEvent to simulate touch events close to
+@@ -1332,7 +1332,7 @@
+ // to security issues (see crbug.com/41492620).
+ //
+ // This feature is disabled by default while we diagnose on Canary only.
+-BASE_FEATURE(kValidateCommitOriginAtCommit, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kValidateCommitOriginAtCommit, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables future V8 VM features
+ BASE_FEATURE(kV8VmFuture, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -1431,7 +1431,7 @@
+ // Previously, this was only supported on ChromeOS and Linux.
+ // Intentionally enabled by default and will be used as a kill switch in case
+ // of regressions.
+-BASE_FEATURE(kWebUIJSErrorReportingExtended, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kWebUIJSErrorReportingExtended, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif
+ 
+ // If enabled, opted-in WebUIs will optimize resources loading by piping a

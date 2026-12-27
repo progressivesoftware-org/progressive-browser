@@ -183,6 +183,15 @@ typedef struct pb_engine_policy {
   int offline_mode;               // #39: strict browser-wide network kill-switch
   int container_auto_purge;       // #39: auto-clear container cookies when its last tab closes
   int force_nosniff;              // #40: enforce X-Content-Type-Options: nosniff on responses
+  // Wave 3 Hardening (#41 - #56): Isolation, DNS rebinding, IPv6, WebRTC, ETag & Anti-Phishing
+  int webrtc_hard_disable;        // #50: hard kill-switch for RTCPeerConnection
+  int disable_ipv6;               // #45: strict IPv4-only mode to stop IPv6 leaks over IPv4 VPNs
+  int block_dns_rebinding;        // #45: socket-level check blocking public hosts resolving to LAN/loopback
+  int block_storage_access_api;   // #43: default-deny document.requestStorageAccess()
+  int block_clipboard_read;       // #55: default-deny Async Clipboard read()/readText()
+  int strip_3p_etag;              // #56: strip ETag/If-None-Match/If-Modified-Since on 3P subresources
+  int enforce_coop_same_origin;   // #56: inject Cross-Origin-Opener-Policy: same-origin on main frames
+  int block_url_credentials;      // #52: block user:pass@host phishing URLs & strip BiDi/RLO filenames
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

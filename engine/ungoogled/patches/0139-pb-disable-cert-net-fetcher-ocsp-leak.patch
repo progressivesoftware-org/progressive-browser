@@ -1,0 +1,29 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Block background plaintext OCSP/CRL/AIA CertNetFetcher leaks (#45)
+
+Fail closed on background CertNetFetcherURLRequest network fetches (OCSP, CRL,
+AIA CA issuers) by default so certificate verification does not leak visited
+hostnames over plain HTTP to third-party CAs (--pb-allow-cert-net-fetcher opt-in).
+
+--- a/net/cert_net/cert_net_fetcher_url_request.cc
++++ b/net/cert_net/cert_net_fetcher_url_request.cc
+@@ -64,6 +64,7 @@
+ #include <utility>
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/containers/extend.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -862,7 +863,10 @@
+     scoped_refptr<RequestCore> request) {
+   DCHECK(task_runner_->RunsTasksInCurrentSequence());
+ 
+-  if (!context_) {
++  // Progressive Browser (#45): block unencrypted background OCSP/CRL/AIA
++  // certificate fetches that leak visited domains to CAs and ISPs.
++  if (!context_ || !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                       "pb-allow-cert-net-fetcher")) {
+     // The fetcher might have been shutdown between when this task was posted
+     // and when it is running. In this case, signal the request and do not
+     // start a network request.

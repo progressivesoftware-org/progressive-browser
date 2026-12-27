@@ -137,8 +137,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   endif()
 endif()
 if(NOT ANDROID AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-  # Protect pure-C11 engine/platform buffers without altering C++26 BMI hashes.
-  add_compile_options($<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>)
+  # Protect pure-C11 engine/platform buffers without altering C++26 BMI hashes
+  # (Critiques #20, #54: stack protector, stack-clash protection, signed wrap).
+  add_compile_options(
+    $<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>
+    $<$<COMPILE_LANGUAGE:C>:-fstack-clash-protection>
+    $<$<COMPILE_LANGUAGE:C>:-fwrapv>)
 endif()
 
 set(PB_CONSTEXPR_STEPS 300000000 CACHE STRING

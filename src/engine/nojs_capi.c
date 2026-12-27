@@ -108,6 +108,14 @@ static pb_engine_policy g_nojs_policy = {
     .offline_mode = 0,
     .container_auto_purge = 0,
     .force_nosniff = 1,
+    .webrtc_hard_disable = 0,
+    .disable_ipv6 = 0,
+    .block_dns_rebinding = 1,
+    .block_storage_access_api = 1,
+    .block_clipboard_read = 1,
+    .strip_3p_etag = 1,
+    .enforce_coop_same_origin = 0,
+    .block_url_credentials = 1,
 };
 
 static int g_nojs_init = 0;

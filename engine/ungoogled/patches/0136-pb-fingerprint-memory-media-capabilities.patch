@@ -1,0 +1,100 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Mask performance.memory and MediaCapabilities hardware flags (#47, #48)
+
+Return uniform baseline values from performance.memory (opt-in via
+--pb-allow-performance-memory) and mask MediaCapabilities powerEfficient/smooth
+hardware GPU decode/encode fingerprinting flags by default.
+
+--- a/third_party/blink/renderer/core/timing/memory_info.cc
++++ b/third_party/blink/renderer/core/timing/memory_info.cc
+@@ -30,6 +30,8 @@
+ 
+ #include "third_party/blink/renderer/core/timing/memory_info.h"
+ 
++#include "base/command_line.h"
++
+ #include <limits>
+ 
+ #include "base/memory/raw_ptr_exclusion.h"
+@@ -170,7 +172,14 @@
+   // bucketize or cache values, regardless of the value of |precision|. When the
+   // flag is off then our cache is used and |precision| determines the
+   // granularity of the values and the timer of the cache we use.
+-  if (RuntimeEnabledFeatures::PreciseMemoryInfoEnabled()) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-performance-memory")) {
++    // Progressive Browser (#47): return uniform baseline heap metrics to
++    // prevent RAM-size fingerprinting and cross-origin heap XS-Leaks.
++    info_.used_js_heap_size = 10000000;
++    info_.total_js_heap_size = 10000000;
++    info_.js_heap_size_limit = 2172649472;
++  } else if (RuntimeEnabledFeatures::PreciseMemoryInfoEnabled()) {
+     GetHeapSize(info_);
+   } else {
+     HeapSizeCache::ForCurrentThread().GetCachedHeapSize(info_, precision);
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/media_capabilities/media_capabilities.h"
+ 
++#include "base/command_line.h"
++
+ #include <memory>
+ #include <optional>
+ #include <sstream>
+@@ -759,8 +761,14 @@
+ 
+   auto* info = MediaCapabilitiesInfo::Create();
+   info->setSupported(result->supported);
+-  info->setSmooth(result->smooth);
+-  info->setPowerEfficient(result->power_efficient);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-media-cap-mask")) {
++    info->setSmooth(result->supported);
++    info->setPowerEfficient(false);
++  } else {
++    info->setSmooth(result->smooth);
++    info->setPowerEfficient(result->power_efficient);
++  }
+ 
+   resolver->Resolve(std::move(info));
+ }
+@@ -1583,6 +1591,11 @@
+   }
+ 
+   info->setSmooth(*pending_cb->db_is_smooth);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-media-cap-mask")) {
++    info->setSmooth(info->supported());
++    info->setPowerEfficient(false);
++  }
+ 
+   const base::TimeDelta process_time =
+       base::TimeTicks::Now() - pending_cb->request_time;
+@@ -1712,18 +1725,21 @@
+     return;
+   }
+ 
++  const bool pb_mask_media =
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-media-cap-mask");
+   if (pending_cb->query_type == QueryType::kWebrtcEncoding) {
+     auto* info = MediaCapabilitiesInfo::Create();
+     info->setSupported(is_supported);
+-    info->setPowerEfficient(is_power_efficient);
+-    info->setSmooth(is_smooth);
++    info->setPowerEfficient(pb_mask_media ? false : is_power_efficient);
++    info->setSmooth(pb_mask_media ? is_supported : is_smooth);
+     pending_cb->resolver->DowncastTo<MediaCapabilitiesInfo>()->Resolve(info);
+   } else {
+     CHECK_EQ(pending_cb->query_type, QueryType::kWebrtcDecoding);
+     auto* info = MediaCapabilitiesDecodingInfo::Create();
+     info->setSupported(is_supported);
+-    info->setPowerEfficient(is_power_efficient);
+-    info->setSmooth(is_smooth);
++    info->setPowerEfficient(pb_mask_media ? false : is_power_efficient);
++    info->setSmooth(pb_mask_media ? is_supported : is_smooth);
+     pending_cb->resolver->DowncastTo<MediaCapabilitiesDecodingInfo>()->Resolve(
+         info);
+   }

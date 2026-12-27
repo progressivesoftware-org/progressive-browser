@@ -148,6 +148,14 @@ struct engine_policy {
   bool offline_mode = false;
   bool container_auto_purge = false;
   bool force_nosniff = true;
+  bool webrtc_hard_disable = false;
+  bool disable_ipv6 = false;
+  bool block_dns_rebinding = true;
+  bool block_storage_access_api = true;
+  bool block_clipboard_read = true;
+  bool strip_3p_etag = true;
+  bool enforce_coop_same_origin = false;
+  bool block_url_credentials = true;
   std::string profile_key_file;
 };
 
@@ -323,6 +331,14 @@ public:
     raw.offline_mode = pol.offline_mode ? 1 : 0;
     raw.container_auto_purge = pol.container_auto_purge ? 1 : 0;
     raw.force_nosniff = pol.force_nosniff ? 1 : 0;
+    raw.webrtc_hard_disable = pol.webrtc_hard_disable ? 1 : 0;
+    raw.disable_ipv6 = pol.disable_ipv6 ? 1 : 0;
+    raw.block_dns_rebinding = pol.block_dns_rebinding ? 1 : 0;
+    raw.block_storage_access_api = pol.block_storage_access_api ? 1 : 0;
+    raw.block_clipboard_read = pol.block_clipboard_read ? 1 : 0;
+    raw.strip_3p_etag = pol.strip_3p_etag ? 1 : 0;
+    raw.enforce_coop_same_origin = pol.enforce_coop_same_origin ? 1 : 0;
+    raw.block_url_credentials = pol.block_url_credentials ? 1 : 0;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);

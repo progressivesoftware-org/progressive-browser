@@ -42,3 +42,11 @@
 0130-pb-disable-sensors-posture-vibration-origintrials.patch
 0131-pb-disable-webgpu-webcodecs-xslt-pip.patch
 0132-pb-vanadium-seccomp-hardening.patch
+0133-pb-origin-keyed-processes-and-site-isolation.patch
+0134-pb-strict-cookies-hsts-ports-ipv6.patch
+0135-pb-disable-storage-access-and-wave3-apis.patch
+0136-pb-fingerprint-memory-media-capabilities.patch
+0137-pb-fingerprint-css-audio-webgl-deep2.patch
+0138-pb-webrtc-kill-switch-and-raf-60hz.patch
+0139-pb-disable-cert-net-fetcher-ocsp-leak.patch
+0140-pb-disable-clipboard-async-read.patch

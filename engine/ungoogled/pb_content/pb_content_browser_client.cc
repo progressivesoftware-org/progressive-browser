@@ -116,6 +116,11 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
                                  "PB-Content blocked external protocol scheme");
       return;
     }
+    if (pb_net_url_has_embedded_credentials(url.spec().c_str(), &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked embedded URL credentials");
+      return;
+    }
 
     // 0a. Block public -> loopback / RFC1918 / 0.0.0.0 probes (Critique #1)
     // and passive mixed content http:// on https:// pages (#38).
@@ -125,6 +130,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     } else if (request->referrer.is_valid()) {
       initiator_url = request->referrer.spec();
     }
+    initiator_url_ = initiator_url;
     if (pb_net_is_mixed_content(initiator_url.c_str(), url.spec().c_str(),
                                 is_main_frame ? 1 : 0, &pol_)) {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
@@ -255,6 +261,16 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         request->headers.RemoveHeader(hdr);
       }
     }
+    // #56: Strip 3P conditional cache validators (ETag/If-None-Match supercookies).
+    if (!is_main_frame && pol_.strip_3p_etag) {
+      for (const char *chdr : {"If-None-Match", "If-Modified-Since"}) {
+        if (pb_net_should_strip_3p_cache_header(initiator_url.c_str(),
+                                                url.spec().c_str(), 0, chdr,
+                                                &pol_)) {
+          request->headers.RemoveHeader(chdr);
+        }
+      }
+    }
     if (pol_.send_dnt) {
       request->headers.SetHeader("DNT", "1");
     }
@@ -288,6 +304,11 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (pb_net_is_blocked_external_scheme(target.c_str(), &pol_)) {
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked external redirect scheme");
+      return;
+    }
+    if (pb_net_url_has_embedded_credentials(target.c_str(), &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked redirect with credentials");
       return;
     }
     if (pb_net_should_block_local_access(last_url_.c_str(), target.c_str(),
@@ -354,6 +375,23 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         !response_head->headers->HasHeader("X-Content-Type-Options")) {
       response_head->headers->SetHeader("X-Content-Type-Options", "nosniff");
     }
+    // #56: Strip 3P ETag / Last-Modified cache supercookies on subresources.
+    if (!is_main_frame_ && pol_.strip_3p_etag) {
+      const std::string resp_url = response_url.spec();
+      for (const char *chdr : {"ETag", "Last-Modified"}) {
+        if (pb_net_should_strip_3p_cache_header(initiator_url_.c_str(),
+                                                resp_url.c_str(), 0, chdr,
+                                                &pol_)) {
+          response_head->headers->RemoveHeader(chdr);
+        }
+      }
+    }
+    // #56: Optional strict Cross-Origin-Opener-Policy: same-origin on main frames.
+    if (is_main_frame_ && pol_.enforce_coop_same_origin &&
+        !response_head->headers->HasHeader("Cross-Origin-Opener-Policy")) {
+      response_head->headers->SetHeader("Cross-Origin-Opener-Policy",
+                                        "same-origin");
+    }
     if (!is_image_)
       return;
     if (!pb_image_filter_is_active(&pol_))
@@ -376,6 +414,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
   bool is_image_ = false;
   bool is_main_frame_ = false;
   std::string last_url_;
+  std::string initiator_url_;
 };
 
 } // namespace

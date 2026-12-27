@@ -387,6 +387,14 @@ struct program {
         .offline_mode = state.prefs.offline_mode,
         .container_auto_purge = state.prefs.container_auto_purge,
         .force_nosniff = state.prefs.force_nosniff,
+        .webrtc_hard_disable = state.prefs.webrtc_hard_disable,
+        .disable_ipv6 = state.prefs.disable_ipv6,
+        .block_dns_rebinding = state.prefs.block_dns_rebinding,
+        .block_storage_access_api = state.prefs.block_storage_access_api,
+        .block_clipboard_read = state.prefs.block_clipboard_read,
+        .strip_3p_etag = state.prefs.strip_3p_etag,
+        .enforce_coop_same_origin = state.prefs.enforce_coop_same_origin,
+        .block_url_credentials = state.prefs.block_url_credentials,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -2354,6 +2362,68 @@ struct program {
                     state.prefs.force_nosniff
                         ? "Forced X-Content-Type-Options: nosniff enabled."
                         : "Forced nosniff disabled.";
+                break;
+              case 25:
+                state.prefs.webrtc_hard_disable =
+                    !state.prefs.webrtc_hard_disable;
+                state.privacy_feedback =
+                    state.prefs.webrtc_hard_disable
+                        ? "WebRTC hard kill-switch ENABLED (restart for Blink flag)."
+                        : "WebRTC enabled (non-proxied UDP guard remains active).";
+                break;
+              case 26:
+                state.prefs.disable_ipv6 = !state.prefs.disable_ipv6;
+                state.privacy_feedback =
+                    state.prefs.disable_ipv6
+                        ? "Strict IPv4-only mode enabled (prevents IPv6 VPN leaks)."
+                        : "Dual-stack IPv4/IPv6 enabled.";
+                break;
+              case 27:
+                state.prefs.block_dns_rebinding =
+                    !state.prefs.block_dns_rebinding;
+                state.privacy_feedback =
+                    state.prefs.block_dns_rebinding
+                        ? "Socket-level DNS Rebinding protection enabled."
+                        : "DNS Rebinding protection disabled.";
+                break;
+              case 28:
+                state.prefs.block_storage_access_api =
+                    !state.prefs.block_storage_access_api;
+                state.privacy_feedback =
+                    state.prefs.block_storage_access_api
+                        ? "Storage Access API (requestStorageAccess) blocked."
+                        : "Storage Access API allowed (restart for Blink flag).";
+                break;
+              case 29:
+                state.prefs.block_clipboard_read =
+                    !state.prefs.block_clipboard_read;
+                state.privacy_feedback =
+                    state.prefs.block_clipboard_read
+                        ? "Async Clipboard read/readText blocked by default."
+                        : "Async Clipboard read allowed (restart for Blink flag).";
+                break;
+              case 30:
+                state.prefs.strip_3p_etag = !state.prefs.strip_3p_etag;
+                state.privacy_feedback =
+                    state.prefs.strip_3p_etag
+                        ? "Third-party ETag / If-None-Match supercookies stripped."
+                        : "Third-party ETag headers allowed.";
+                break;
+              case 31:
+                state.prefs.enforce_coop_same_origin =
+                    !state.prefs.enforce_coop_same_origin;
+                state.privacy_feedback =
+                    state.prefs.enforce_coop_same_origin
+                        ? "Strict Cross-Origin-Opener-Policy: same-origin enabled."
+                        : "Default Cross-Origin-Opener-Policy restored.";
+                break;
+              case 32:
+                state.prefs.block_url_credentials =
+                    !state.prefs.block_url_credentials;
+                state.privacy_feedback =
+                    state.prefs.block_url_credentials
+                        ? "Embedded user:pass@host phishing URLs blocked."
+                        : "Embedded URL credentials allowed.";
                 break;
               default:
                 break;

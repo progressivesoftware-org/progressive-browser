@@ -3,6 +3,8 @@
 # Complete FSDG/ungoogled/Cromite feature set (Blink + full V8 JIT/WASM +
 # WebRTC with non-proxied UDP guard + PDFium + Print Preview + WebGL/WebGPU).
 enable_pdf = true
+pdf_enable_v8 = false
+pdf_enable_xfa = false
 enable_printing = true
 enable_print_preview = true
 enable_extensions = true

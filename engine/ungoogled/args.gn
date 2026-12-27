@@ -110,3 +110,6 @@ rtc_link_pipewire = true
 enable_print_preview = true
 enable_extensions = true
 enable_pdf = true
+# Critique #53: PDFium must never compile V8 JavaScript or XFA inside PDFs.
+pdf_enable_v8 = false
+pdf_enable_xfa = false

@@ -346,6 +346,16 @@ struct browser_prefs {
   bool offline_mode = false;
   bool container_auto_purge = false;
   bool force_nosniff = true;
+
+  // Wave 3 Hardening (#41 - #56)
+  bool webrtc_hard_disable = false;
+  bool disable_ipv6 = false;
+  bool block_dns_rebinding = true;
+  bool block_storage_access_api = true;
+  bool block_clipboard_read = true;
+  bool strip_3p_etag = true;
+  bool enforce_coop_same_origin = false;
+  bool block_url_credentials = true;
 };
 
 struct browser_state {

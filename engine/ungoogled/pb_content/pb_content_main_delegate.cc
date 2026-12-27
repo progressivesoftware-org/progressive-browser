@@ -114,7 +114,10 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
       "DeviceBoundSessions,AIPromptAPI,AISummarizationAPI,TranslationAPI,"
       "LanguageDetectionAPI,CompressionDictionaryTransport,"
       "CompressionDictionaryLimitEarlyMatching,BackForwardCache,"
-      "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying";
+      "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying,"
+      "FedCm,FedCmEmbedderInitiatedLogin,EmailVerificationProtocol,"
+      "ServiceWorkerAutoPreload,ServiceWorkerBackgroundUpdateForRegisteredStorageKeys,"
+      "MaintainConnectionsOnIpv6TempAddrChange";
   if (pol.block_speculation_prefetch) {
     disable_feats +=
         ",PrefetchUseContentRefactor,Prerender2,SpeculationRulesPrefetchProxy,"
@@ -126,6 +129,10 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
   cmd->AppendSwitchASCII("disable-features", disable_feats);
   std::string enable_feats =
       "ReduceAcceptLanguage,ReduceAcceptLanguageHTTP,StrictOriginIsolation,"
+      "OriginKeyedProcessesByDefault,EnableSchemeBoundCookies,"
+      "EnablePortBoundCookies,CookieSameSiteConsidersRedirectChain,"
+      "HstsTopLevelNavigationsOnly,SuppressDifferentOriginSubframeJSDialogs,"
+      "RestrictAbusePorts,EnforceOneRfc6962CtPolicy,"
       "SplitCacheByIncludeCredentials,SplitCacheByNetworkIsolationKey,"
       "PartitionConnectionsByNetworkIsolationKey,"
       "ClearCrossSiteCrossBrowsingContextGroupWindowName";
@@ -155,6 +162,7 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-disable-css-fp-mask");
     cmd->AppendSwitch("pb-disable-storage-quota-mask");
     cmd->AppendSwitch("pb-allow-visited-links");
+    cmd->AppendSwitch("pb-disable-media-cap-mask");
   } else {
     // Also activate ungoogled-chromium's built-in Bromite per-document noise flags.
     cmd->AppendSwitch("fingerprinting-client-rects-noise");
@@ -174,11 +182,21 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-allow-service-workers");
     cmd->AppendSwitch("pb-allow-shared-workers");
   }
-  // Wave 2 opt-outs (#26, #34).
+  // Wave 2 & Wave 3 switches (#26, #34, #41, #43, #45, #50, #52, #55).
+  cmd->AppendSwitch("site-per-process");
+  cmd->AppendSwitch("disable-crash-reporter");
   if (!pol.block_csp_reports)
     cmd->AppendSwitch("pb-allow-csp-reports");
   if (!pol.block_origin_trials)
     cmd->AppendSwitch("pb-allow-origin-trials");
+  if (pol.webrtc_hard_disable)
+    cmd->AppendSwitch("pb-disable-webrtc");
+  if (pol.disable_ipv6)
+    cmd->AppendSwitch("disable-ipv6");
+  if (!pol.block_storage_access_api)
+    cmd->AppendSwitch("pb-allow-storage-access-api");
+  if (!pol.block_clipboard_read)
+    cmd->AppendSwitch("pb-allow-clipboard-read");
   // Block 5 (#19): Global WebGL disable when no per-site allowlist is configured.
   if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
     cmd->AppendSwitch("disable-webgl");

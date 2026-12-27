@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 97> fConfigRows{};
+  std::array<config_pref_row, 105> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 97> defs{{
+      const std::array<row_def, 105> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5444,6 +5444,14 @@ struct about_scroll_body : scene::Node {
           {"network.pb.offline_mode", btxt(state.prefs.offline_mode), "Toggle", toggle_pref_net_guard{22}},
           {"privacy.container_auto_purge_on_close", btxt(state.prefs.container_auto_purge), "Toggle", toggle_pref_net_guard{23}},
           {"network.pb.force_nosniff", btxt(state.prefs.force_nosniff), "Toggle", toggle_pref_net_guard{24}},
+          {"media.peerconnection.enabled", btxt(!state.prefs.webrtc_hard_disable), "Toggle", toggle_pref_net_guard{25}},
+          {"network.dns.disableIPv6", btxt(state.prefs.disable_ipv6), "Toggle", toggle_pref_net_guard{26}},
+          {"network.pb.block_dns_rebinding", btxt(state.prefs.block_dns_rebinding), "Toggle", toggle_pref_net_guard{27}},
+          {"dom.storage_access.block", btxt(state.prefs.block_storage_access_api), "Toggle", toggle_pref_net_guard{28}},
+          {"dom.events.asyncClipboard.block_read", btxt(state.prefs.block_clipboard_read), "Toggle", toggle_pref_net_guard{29}},
+          {"network.pb.strip_3p_etag", btxt(state.prefs.strip_3p_etag), "Toggle", toggle_pref_net_guard{30}},
+          {"network.pb.enforce_coop_same_origin", btxt(state.prefs.enforce_coop_same_origin), "Toggle", toggle_pref_net_guard{31}},
+          {"network.pb.block_url_credentials", btxt(state.prefs.block_url_credentials), "Toggle", toggle_pref_net_guard{32}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();

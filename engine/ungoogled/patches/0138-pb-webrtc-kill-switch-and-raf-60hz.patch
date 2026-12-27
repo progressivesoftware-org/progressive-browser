@@ -1,0 +1,106 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Add WebRTC hard kill-switch, mask RTP codec capabilities & quantize rAF to 60 Hz (#49, #50)
+
+Block RTCPeerConnection creation under --pb-disable-webrtc, suppress WebRTC
+hardware codec enumeration via RTCRtpReceiver/Sender.getCapabilities(), and
+quantize requestAnimationFrame timestamps to a 60 Hz grid under RFP.
+
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -30,6 +30,8 @@
+ 
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
+@@ -685,6 +687,12 @@
+     ExecutionContext* context,
+     const RTCConfiguration* rtc_configuration,
+     ExceptionState& exception_state) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-webrtc")) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kSecurityError,
++        "WebRTC is disabled by Progressive Browser policy.");
++    return nullptr;
++  }
+   if (context->IsContextDestroyed()) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotSupportedError,
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h"
+ 
++#include "base/command_line.h"
++
+ #include <inttypes.h>
+ 
+ #include <cstdint>
+@@ -304,6 +306,11 @@
+   if (!state->ContextIsValid()) {
+     return nullptr;
+   }
++  const auto* cmd = base::CommandLine::ForCurrentProcess();
++  if (cmd->HasSwitch("pb-disable-webrtc") ||
++      !cmd->HasSwitch("pb-disable-media-cap-mask")) {
++    return nullptr;
++  }
+ 
+   if (kind != "audio" && kind != "video")
+     return nullptr;
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h"
+ 
++#include "base/command_line.h"
++
+ #include <inttypes.h>
+ 
+ #include <cstdint>
+@@ -1074,6 +1076,10 @@
+                                                   const String& kind) {
+   if (!state->ContextIsValid())
+     return nullptr;
++  const auto* cmd = base::CommandLine::ForCurrentProcess();
++  if (cmd->HasSwitch("pb-disable-webrtc") ||
++      !cmd->HasSwitch("pb-disable-media-cap-mask"))
++    return nullptr;
+ 
+   if (kind != "audio" && kind != "video")
+     return nullptr;
+--- a/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
++++ b/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
+@@ -26,7 +26,9 @@
+ #include "third_party/blink/renderer/core/dom/scripted_animation_controller.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ 
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
+@@ -209,8 +211,15 @@
+   if (!GetExecutionContext())
+     return;
+ 
+-  callback_collection_.ExecuteFrameCallbacks(current_frame_time_ms_,
+-                                             current_frame_legacy_time_ms_);
++  double pb_frame_ms = current_frame_time_ms_;
++  double pb_legacy_ms = current_frame_legacy_time_ms_;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-timer-clamp")) {
++    constexpr double kPb60HzMs = 1000.0 / 60.0;
++    pb_frame_ms = std::floor(pb_frame_ms / kPb60HzMs) * kPb60HzMs;
++    pb_legacy_ms = std::floor(pb_legacy_ms / kPb60HzMs) * kPb60HzMs;
++  }
++  callback_collection_.ExecuteFrameCallbacks(pb_frame_ms, pb_legacy_ms);
+ }
+ 
+ void ScriptedAnimationController::CallMediaQueryListListeners() {

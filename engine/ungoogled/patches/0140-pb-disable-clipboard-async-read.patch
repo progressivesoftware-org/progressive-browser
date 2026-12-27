@@ -1,0 +1,47 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Block Async Clipboard read() / readText() by default (#55)
+
+Reject silent navigator.clipboard.read() and readText() calls by default to
+prevent clipboard exfiltration (--pb-allow-clipboard-read opt-in).
+
+--- a/third_party/blink/renderer/modules/clipboard/clipboard.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "net/base/mime_util.h"
++#include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+@@ -56,12 +58,28 @@
+     ScriptState* script_state,
+     ClipboardUnsanitizedFormats* formats,
+     ExceptionState& exception_state) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-clipboard-read")) {
++    return ScriptPromise<IDLSequence<ClipboardItem>>::RejectWithDOMException(
++        script_state,
++        MakeGarbageCollected<DOMException>(
++            DOMExceptionCode::kNotAllowedError,
++            "Async Clipboard read disabled by Progressive Browser policy"));
++  }
+   return ClipboardPromise::CreateForRead(GetExecutionContext(), script_state,
+                                          formats, exception_state);
+ }
+ 
+ ScriptPromise<IDLString> Clipboard::readText(ScriptState* script_state,
+                                              ExceptionState& exception_state) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-clipboard-read")) {
++    return ScriptPromise<IDLString>::RejectWithDOMException(
++        script_state,
++        MakeGarbageCollected<DOMException>(
++            DOMExceptionCode::kNotAllowedError,
++            "Async Clipboard read disabled by Progressive Browser policy"));
++  }
+   return ClipboardPromise::CreateForReadText(GetExecutionContext(),
+                                              script_state, exception_state);
+ }

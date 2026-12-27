@@ -65,6 +65,8 @@ REQUIRED_GN_FLAGS: dict[str, str] = {
     "use_gtk": "false",
     "use_bluez": "false",
     "use_kerberos": "false",
+    "pdf_enable_v8": "false",
+    "pdf_enable_xfa": "false",
 }
 
 

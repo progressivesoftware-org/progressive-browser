@@ -1,0 +1,108 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Normalize remaining CSS media queries, AudioContext latencies & WebGL shader precision (#49)
+
+Normalize inverted-colors, forced-colors, pointer/hover media queries in
+MediaValues, mask AudioContext baseLatency/outputLatency hardware DAC metrics,
+and standardize WebGL getShaderPrecisionFormat() results.
+
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -231,6 +231,10 @@
+ bool MediaValues::CalculateInvertedColors(LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-css-fp-mask")) {
++    return false;
++  }
+   return frame->GetSettings()->GetInvertedColors();
+ }
+ 
+@@ -354,6 +358,10 @@
+     LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-css-fp-mask")) {
++    return mojom::blink::PointerType::kPointerFineType;
++  }
+   return frame->GetSettings()->GetPrimaryPointerType();
+ }
+ 
+@@ -367,6 +375,10 @@
+     LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-css-fp-mask")) {
++    return mojom::blink::HoverType::kHoverHoverType;
++  }
+   return frame->GetSettings()->GetPrimaryHoverType();
+ }
+ 
+@@ -519,6 +531,10 @@
+ ForcedColors MediaValues::CalculateForcedColors(LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-css-fp-mask")) {
++    return ForcedColors::kNone;
++  }
+   const MediaFeatureOverrides* overrides =
+       frame->GetPage()->GetMediaFeatureOverrides();
+   std::optional<ForcedColors> override_value =
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/audio_context.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ #include <atomic>
+ 
+@@ -1333,6 +1335,10 @@
+ double AudioContext::baseLatency() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+   DCHECK(destinationNode());
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-audio-noise")) {
++    return 0.01;
++  }
+ 
+   return base_latency_;
+ }
+@@ -1340,6 +1346,10 @@
+ double AudioContext::outputLatency() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+   DCHECK(destinationNode());
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-audio-noise")) {
++    return 0.0;
++  }
+ 
+   DeferredTaskHandler::GraphAutoLocker locker(GetDeferredTaskHandler());
+ 
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -4616,6 +4616,19 @@
+   GLint precision = 0;
+   ContextGL()->GetShaderPrecisionFormat(shader_type, precision_type, range,
+                                         &precision);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-webgl-mask")) {
++    if (precision_type == GL_LOW_FLOAT || precision_type == GL_MEDIUM_FLOAT ||
++        precision_type == GL_HIGH_FLOAT) {
++      range[0] = 127;
++      range[1] = 127;
++      precision = 23;
++    } else {
++      range[0] = 31;
++      range[1] = 30;
++      precision = 0;
++    }
++  }
+   return MakeGarbageCollected<WebGLShaderPrecisionFormat>(range[0], range[1],
+                                                           precision);
+ }

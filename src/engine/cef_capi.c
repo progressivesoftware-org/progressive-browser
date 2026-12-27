@@ -153,6 +153,14 @@ static pb_engine_policy g_policy = {
     .offline_mode = 0,
     .container_auto_purge = 0,
     .force_nosniff = 1,
+    .webrtc_hard_disable = 0,
+    .disable_ipv6 = 0,
+    .block_dns_rebinding = 1,
+    .block_storage_access_api = 1,
+    .block_clipboard_read = 1,
+    .strip_3p_etag = 1,
+    .enforce_coop_same_origin = 0,
+    .block_url_credentials = 1,
     .profile_key_file = "",
 };
 
@@ -364,6 +372,7 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-disable-css-fp-mask");
     append_switch(command_line, "pb-disable-storage-quota-mask");
     append_switch(command_line, "pb-allow-visited-links");
+    append_switch(command_line, "pb-disable-media-cap-mask");
   }
   // Block 1 Chromium Critique hardening switches (#2, #3, #4).
   if (!pol.block_speculation_prefetch)
@@ -389,6 +398,17 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-allow-csp-reports");
   if (!pol.block_origin_trials)
     append_switch(command_line, "pb-allow-origin-trials");
+  // Wave 3 (#41, #43, #45, #50, #52, #55).
+  append_switch(command_line, "site-per-process");
+  append_switch(command_line, "disable-crash-reporter");
+  if (pol.webrtc_hard_disable)
+    append_switch(command_line, "pb-disable-webrtc");
+  if (pol.disable_ipv6)
+    append_switch(command_line, "disable-ipv6");
+  if (!pol.block_storage_access_api)
+    append_switch(command_line, "pb-allow-storage-access-api");
+  if (!pol.block_clipboard_read)
+    append_switch(command_line, "pb-allow-clipboard-read");
   if (pol.fp_resist_fingerprinting) {
     append_switch(command_line, "fingerprinting-client-rects-noise");
     append_switch(command_line, "fingerprinting-canvas-measuretext-noise");
@@ -410,7 +430,7 @@ static void CEF_CALLBACK app_on_before_command_line(
       pol.container_proxy_shopping[0] != '\0';
   if (pol.proxy_fail_closed && any_proxy)
     append_switch(command_line, "disable-quic");
-  char dis_feats[1024] = "";
+  char dis_feats[1536] = "";
   snprintf(dis_feats, sizeof(dis_feats),
            "%sHardwareMediaKeyHandling,MediaSessionService,"
            "GlobalMediaControls,UseSecretPortal,"
@@ -419,7 +439,11 @@ static void CEF_CALLBACK app_on_before_command_line(
            "AIPromptAPI,AISummarizationAPI,TranslationAPI,"
            "LanguageDetectionAPI,CompressionDictionaryTransport,"
            "CompressionDictionaryLimitEarlyMatching,BackForwardCache,"
-           "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying%s",
+           "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying,"
+           "FedCm,FedCmEmbedderInitiatedLogin,EmailVerificationProtocol,"
+           "ServiceWorkerAutoPreload,"
+           "ServiceWorkerBackgroundUpdateForRegisteredStorageKeys,"
+           "MaintainConnectionsOnIpv6TempAddrChange%s",
            getenv("WAYLAND_DISPLAY") != NULL ? "Vulkan," : "",
            pol.block_speculation_prefetch
                ? ",PrefetchUseContentRefactor,Prerender2,"
@@ -430,9 +454,13 @@ static void CEF_CALLBACK app_on_before_command_line(
   if (getenv("WAYLAND_DISPLAY") != NULL)
     append_switch(command_line, "disable-vulkan");
   append_switch_value(command_line, "disable-features", dis_feats);
-  char en_feats[512] = "";
+  char en_feats[768] = "";
   snprintf(en_feats, sizeof(en_feats),
            "ReduceAcceptLanguage,ReduceAcceptLanguageHTTP,StrictOriginIsolation,"
+           "OriginKeyedProcessesByDefault,EnableSchemeBoundCookies,"
+           "EnablePortBoundCookies,CookieSameSiteConsidersRedirectChain,"
+           "HstsTopLevelNavigationsOnly,SuppressDifferentOriginSubframeJSDialogs,"
+           "RestrictAbusePorts,EnforceOneRfc6962CtPolicy,"
            "SplitCacheByIncludeCredentials,SplitCacheByNetworkIsolationKey,"
            "PartitionConnectionsByNetworkIsolationKey,"
            "ClearCrossSiteCrossBrowsingContextGroupWindowName%s",
@@ -1184,11 +1212,10 @@ static int CEF_CALLBACK download_on_before_download(
     if (name_buf[0] == '\0')
       snprintf(name_buf, sizeof(name_buf), "download");
   }
-  // Strip any path separators for safety.
-  for (char *p = name_buf; *p; ++p) {
-    if (*p == '/' || *p == '\\')
-      *p = '_';
-  }
+  // #52: Sanitize filename against path traversal, control chars & BiDi/RLO spoofing.
+  char safe_name[256] = "download";
+  pb_net_sanitize_download_filename(name_buf, safe_name, sizeof(safe_name));
+  snprintf(name_buf, sizeof(name_buf), "%s", safe_name);
   pb_engine_policy pol = snapshot_policy();
   const char *home = getenv("HOME");
   char dl_dir[PATH_MAX + 64] = "/tmp";
@@ -1446,6 +1473,11 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       tab->state.blocked_local_requests++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
+    } else if (pb_net_url_has_embedded_credentials(url_buf, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
     } else if (pb_net_is_mixed_content(init_url_buf, url_buf,
                                        rtype == RT_MAIN_FRAME ? 1 : 0, &pol)) {
       pthread_mutex_lock(&tab->mu);
@@ -1616,7 +1648,10 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
             if (cef_string_multimap_key(hmap, i, &k)) {
               char kbuf[128] = "";
               copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
-              if (pb_net_should_strip_request_header(kbuf, &pol))
+              if (pb_net_should_strip_request_header(kbuf, &pol) ||
+                  pb_net_should_strip_3p_cache_header(
+                      init_url_buf, url_buf, rtype == RT_MAIN_FRAME ? 1 : 0,
+                      kbuf, &pol))
                 stripped_any = 1;
             }
             cef_string_clear(&k);
@@ -1632,7 +1667,10 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
                     cef_string_multimap_value(hmap, i, &v)) {
                   char kbuf[128] = "";
                   copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
-                  if (!pb_net_should_strip_request_header(kbuf, &pol))
+                  if (!pb_net_should_strip_request_header(kbuf, &pol) &&
+                      !pb_net_should_strip_3p_cache_header(
+                          init_url_buf, url_buf,
+                          rtype == RT_MAIN_FRAME ? 1 : 0, kbuf, &pol))
                     cef_string_multimap_append(nmap, &k, &v);
                 }
                 cef_string_clear(&k);

@@ -460,13 +460,15 @@ static int pb_nojs_android_verify_cb(X509_STORE_CTX *xctx, void *arg) {
 #endif
 #endif
 
-static inline int pb_nojs_tcp_connect(const char *host, int port, char *err,
+static inline int pb_nojs_tcp_connect(const char *host, int port,
+                                      const pb_engine_policy *pol, char *err,
                                       size_t err_cap) {
   char port_s[16];
   snprintf(port_s, sizeof(port_s), "%d", port);
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
-  hints.ai_family = AF_UNSPEC;
+  // #45: Optional strict IPv4-only mode to prevent IPv6 VPN leaks.
+  hints.ai_family = (pol && pol->disable_ipv6) ? AF_INET : AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   struct addrinfo *res = NULL;
   int rc = getaddrinfo(host, port_s, &hints, &res);
@@ -476,7 +478,26 @@ static inline int pb_nojs_tcp_connect(const char *host, int port, char *err,
     return -1;
   }
   int fd = -1;
+  int blocked_rebind = 0;
   for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+    // #45: Socket-level DNS Rebinding protection — check resolved IP before
+    // connect() so TTL=0 public domains cannot pivot to loopback/LAN/metadata.
+    if (pol && pol->block_dns_rebinding) {
+      char ip_str[INET6_ADDRSTRLEN] = "";
+      if (ai->ai_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)ai->ai_addr;
+        inet_ntop(AF_INET, &sin->sin_addr, ip_str, sizeof(ip_str));
+      } else if (ai->ai_family == AF_INET6) {
+        const struct sockaddr_in6 *sin6 =
+            (const struct sockaddr_in6 *)ai->ai_addr;
+        inet_ntop(AF_INET6, &sin6->sin6_addr, ip_str, sizeof(ip_str));
+      }
+      if (ip_str[0] != '\0' &&
+          pb_net_is_private_resolved_ip(host, ip_str, pol)) {
+        blocked_rebind = 1;
+        continue;
+      }
+    }
     fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0)
       continue;
@@ -491,8 +512,15 @@ static inline int pb_nojs_tcp_connect(const char *host, int port, char *err,
     fd = -1;
   }
   freeaddrinfo(res);
-  if (fd < 0)
-    snprintf(err, err_cap, "Connection failed to %s:%d", host, port);
+  if (fd < 0) {
+    if (blocked_rebind) {
+      snprintf(err, err_cap,
+               "Blocked DNS rebinding: public host %.120s resolved to private IP",
+               host);
+    } else {
+      snprintf(err, err_cap, "Connection failed to %s:%d", host, port);
+    }
+  }
   return fd;
 }
 
@@ -532,11 +560,16 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
       return 0;
     }
 
-    // #38: Block dangerous external URI schemes & passive mixed content.
+    // #38 & #52: Block external schemes, embedded credentials & mixed content.
     if (pol && pb_net_is_blocked_external_scheme(cur_url, pol)) {
       out->blocked_local = 1;
       snprintf(out->error, sizeof(out->error),
                "Blocked external protocol URI scheme");
+      return 0;
+    }
+    if (pol && pb_net_url_has_embedded_credentials(cur_url, pol)) {
+      snprintf(out->error, sizeof(out->error),
+               "Blocked phishing URL containing embedded user:pass@host");
       return 0;
     }
     if (pol && pb_net_is_mixed_content(prev_url, cur_url,
@@ -607,7 +640,8 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
     }
 #endif
 
-    int fd = pb_nojs_tcp_connect(u.host, u.port, out->error, sizeof(out->error));
+    int fd = pb_nojs_tcp_connect(u.host, u.port, pol, out->error,
+                                 sizeof(out->error));
     if (fd < 0)
       return 0;
 

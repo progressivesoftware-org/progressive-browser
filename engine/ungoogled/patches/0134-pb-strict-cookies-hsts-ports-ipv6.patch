@@ -1,0 +1,97 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Harden cookies (scheme/port/SameSite), HSTS top-level only, CT, abuse ports & IPv6 privacy (#42, #44, #45)
+
+Enable scheme-bound and port-bound cookies, redirect-chain SameSite enforcement,
+forced third-party cookie blocking, RFC 6962 CT policy, top-level-only HSTS
+upgrades (Vanadium 0238), abuse-port restrictions, and stop pinning connections
+to rotated IPv6 privacy temporary addresses (RFC 8981).
+
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -189,7 +189,7 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kMaintainConnectionsOnIpv6TempAddrChange,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kEnableTLS13EarlyData, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+@@ -291,7 +291,7 @@
+ BASE_FEATURE(kShortLaxAllowUnsafeThreshold, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kSameSiteDefaultChecksMethodRigorously,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kTimeoutTcpConnectAttempt, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+@@ -311,11 +311,11 @@
+     base::Seconds(30));
+ 
+ BASE_FEATURE(kCookieSameSiteConsidersRedirectChain,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kStaticKeyPinningEnforcement, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kCookieDomainRejectNonASCII, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kCookieDomainRejectNonASCII, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables partitioning of third party storage (IndexedDB, CacheStorage, etc.)
+ // by the top level site to reduce fingerprinting.
+@@ -437,22 +437,22 @@
+              kMigrateSessionsOnNetworkChangeV2Default);
+ 
+ // Enables binding of cookies to the port that originally set them by default.
+-BASE_FEATURE(kEnablePortBoundCookies, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kEnablePortBoundCookies, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables binding of cookies to the scheme that originally set them.
+ NET_EXPORT BASE_DECLARE_FEATURE(kEnableSchemeBoundCookies);
+-BASE_FEATURE(kEnableSchemeBoundCookies, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kEnableSchemeBoundCookies, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Disallows cookies to have non ascii values in their name or value.
+ NET_EXPORT BASE_DECLARE_FEATURE(kDisallowNonAsciiCookies);
+-BASE_FEATURE(kDisallowNonAsciiCookies, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kDisallowNonAsciiCookies, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kTimeLimitedInsecureCookies, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kTimeLimitedInsecureCookies, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enable third-party cookie blocking from the command line.
+ BASE_FEATURE(kForceThirdPartyCookieBlocking,
+              "ForceThirdPartyCookieBlockingEnabled",
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kEnableEarlyHintsOnHttp11, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+@@ -563,7 +563,7 @@
+ BASE_FEATURE(kNoVarySearchIgnoreUnrecognizedKeys,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kEnforceOneRfc6962CtPolicy, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kEnforceOneRfc6962CtPolicy, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kDiskCacheBackendExperiment, base::FEATURE_DISABLED_BY_DEFAULT);
+ constexpr base::FeatureParam<DiskCacheBackend>::Option
+@@ -710,7 +710,7 @@
+         /*name=*/"SimpleCachePrioritizedCachingPrioritizationPeriod",
+         /*default_value=*/base::Days(1)};
+ 
+-BASE_FEATURE(kHstsTopLevelNavigationsOnly, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kHstsTopLevelNavigationsOnly, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ #if BUILDFLAG(IS_WIN)
+ BASE_FEATURE(kHttpCacheMappedFileFlushWin, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -759,7 +759,7 @@
+ BASE_FEATURE(kVerifyQWACs, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif  // BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+ 
+-BASE_FEATURE(kRestrictAbusePorts, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kRestrictAbusePorts, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kRestrictAbusePortsOnLocalhost, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
