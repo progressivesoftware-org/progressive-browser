@@ -546,7 +546,12 @@ void PbContentBrowserClient::OverrideWebPreferences(
     return;
   const pb_engine_policy pol = SnapshotPolicy();
   prefs->javascript_enabled = (pol.javascript_enabled != 0);
-  const GURL &site_url = main_frame_site.GetSiteURL();
+  GURL site_url;
+  if (web_contents) {
+    site_url = web_contents->GetLastCommittedURL();
+    if (!site_url.is_valid())
+      site_url = web_contents->GetVisibleURL();
+  }
   if (pb_net_is_webgl_disabled_for_url(
           site_url.is_valid() ? site_url.spec().c_str() : "", &pol)) {
     prefs->webgl1_enabled = false;

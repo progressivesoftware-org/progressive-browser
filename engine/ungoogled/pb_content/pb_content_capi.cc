@@ -148,7 +148,7 @@ pb_engine_policy g_policy = {
     .disable_video_pip = 1,
 };
 
-std::string g_pending_partition_container;
+char g_pending_partition_container[64] = {};
 
 PbContentMainDelegate *g_delegate = nullptr;
 content::ContentMainRunner *g_runner = nullptr;
@@ -191,13 +191,14 @@ void StorePolicy(const pb_engine_policy &policy) {
 
 void SetPendingPartitionContainer(const std::string &container_key) {
   std::lock_guard<std::mutex> lock(PolicyMutex());
-  g_pending_partition_container = container_key;
+  CopyStr(g_pending_partition_container, sizeof(g_pending_partition_container),
+          container_key);
 }
 
 std::string ConsumePendingPartitionContainer() {
   std::lock_guard<std::mutex> lock(PolicyMutex());
-  std::string out = std::move(g_pending_partition_container);
-  g_pending_partition_container.clear();
+  std::string out(g_pending_partition_container);
+  g_pending_partition_container[0] = '\0';
   return out;
 }
 
@@ -754,12 +755,15 @@ PB_CONTENT_EXPORT void pb_engine_clear_cookies(const char *container_key) {
   if (!pb_content::g_initialized || !pb_content::g_context)
     return;
   if (auto *remover = pb_content::g_context->GetBrowsingDataRemover()) {
-    // Also purge HTTP/CORS preflight & HttpAuth caches alongside cookies (#24, #61).
+    // Also purge HTTP/CORS/prefetch/prerender caches & Privacy Sandbox state
+    // alongside cookies (Chromium 158 clears HttpAuthCache with DATA_TYPE_COOKIES, #24, #61).
     remover->Remove(
         base::Time(), base::Time::Max(),
         content::BrowsingDataRemover::DATA_TYPE_COOKIES |
             content::BrowsingDataRemover::DATA_TYPE_CACHE |
-            content::BrowsingDataRemover::DATA_TYPE_AUTH_CACHE,
+            content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
+            content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE |
+            content::BrowsingDataRemover::DATA_TYPE_PRIVACY_SANDBOX,
         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
             content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
   }
@@ -972,8 +976,10 @@ Java_org_progressivesoftware_browser_PbChildProcessService_nativeRunChildProcess
   }
 
   pb_content::PbContentMainDelegate delegate;
+  auto runner = content::ContentMainRunner::Create();
   content::ContentMainParams params(&delegate);
-  return static_cast<jint>(content::ContentMain(std::move(params)));
+  return static_cast<jint>(
+      content::RunContentProcess(std::move(params), runner.get()));
 }
 #endif
 

@@ -57,6 +57,7 @@ struct pb_engine_tab {
   int scroll_y;
   int content_h;
   int drag_active;
+  int drag_start_y;
   int drag_last_y;
   int drag_moved;
   char find_query[128];
@@ -905,10 +906,11 @@ void pb_engine_tab_mouse_move(pb_engine_tab *tab, int x, int y, int leave) {
     return;
   }
   if (tab->drag_active) {
+    int total_dy = tab->drag_start_y - y;
+    if (total_dy >= 8 || total_dy <= -8)
+      tab->drag_moved = 1;
     int dy = tab->drag_last_y - y;
     if (dy != 0) {
-      if (dy > 4 || dy < -4)
-        tab->drag_moved = 1;
       tab->drag_last_y = y;
       tab->scroll_y += dy;
       if (tab->scroll_y < 0) tab->scroll_y = 0;
@@ -934,6 +936,7 @@ void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
   if (button == 1) { // primary click / touch tap & drag scroll
     if (!mouse_up) {
       tab->drag_active = 1;
+      tab->drag_start_y = y;
       tab->drag_last_y = y;
       tab->drag_moved = 0;
     } else {
