@@ -712,6 +712,34 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     if (const auto *v = root->get("v8_max_heap_mb"); v && v->as_int())
       state.prefs.v8_max_heap_mb =
           std::clamp(static_cast<int>(*v->as_int()), 0, 8192);
+    if (const auto *v = root->get("disallow_cross_site_referrer_relax");
+        v && v->as_bool())
+      state.prefs.disallow_cross_site_referrer_relax = *v->as_bool();
+    if (const auto *v = root->get("disable_disk_code_cache"); v && v->as_bool())
+      state.prefs.disable_disk_code_cache = *v->as_bool();
+    if (const auto *v = root->get("storage_quota_cap_mb"); v && v->as_int())
+      state.prefs.storage_quota_cap_mb =
+          std::clamp(static_cast<int>(*v->as_int()), 0, 16384);
+    if (const auto *v = root->get("disable_media_capture_stream");
+        v && v->as_bool())
+      state.prefs.disable_media_capture_stream = *v->as_bool();
+    if (const auto *v = root->get("disable_pointer_lock"); v && v->as_bool())
+      state.prefs.disable_pointer_lock = *v->as_bool();
+    if (const auto *v = root->get("block_back_hijack_beforeunload");
+        v && v->as_bool())
+      state.prefs.block_back_hijack_beforeunload = *v->as_bool();
+    if (const auto *v = root->get("force_allow_paste"); v && v->as_bool())
+      state.prefs.force_allow_paste = *v->as_bool();
+    if (const auto *v = root->get("force_context_menu"); v && v->as_bool())
+      state.prefs.force_context_menu = *v->as_bool();
+    if (const auto *v = root->get("remote_fonts_mode"); v && v->as_int())
+      state.prefs.remote_fonts_mode =
+          std::clamp(static_cast<int>(*v->as_int()), 0, 2);
+    if (const auto *v = root->get("inject_upgrade_insecure_requests");
+        v && v->as_bool())
+      state.prefs.inject_upgrade_insecure_requests = *v->as_bool();
+    if (const auto *v = root->get("inject_baseline_csp"); v && v->as_bool())
+      state.prefs.inject_baseline_csp = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -1008,7 +1036,18 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"disable_media_preload\": " + bstr(state.prefs.disable_media_preload) + ",\n";
   prefs_json += "  \"block_mixed_forms\": " + bstr(state.prefs.block_mixed_forms) + ",\n";
   prefs_json += "  \"mask_os_window_title\": " + bstr(state.prefs.mask_os_window_title) + ",\n";
-  prefs_json += "  \"v8_max_heap_mb\": " + std::to_string(state.prefs.v8_max_heap_mb) + "\n";
+  prefs_json += "  \"v8_max_heap_mb\": " + std::to_string(state.prefs.v8_max_heap_mb) + ",\n";
+  prefs_json += "  \"disallow_cross_site_referrer_relax\": " + bstr(state.prefs.disallow_cross_site_referrer_relax) + ",\n";
+  prefs_json += "  \"disable_disk_code_cache\": " + bstr(state.prefs.disable_disk_code_cache) + ",\n";
+  prefs_json += "  \"storage_quota_cap_mb\": " + std::to_string(state.prefs.storage_quota_cap_mb) + ",\n";
+  prefs_json += "  \"disable_media_capture_stream\": " + bstr(state.prefs.disable_media_capture_stream) + ",\n";
+  prefs_json += "  \"disable_pointer_lock\": " + bstr(state.prefs.disable_pointer_lock) + ",\n";
+  prefs_json += "  \"block_back_hijack_beforeunload\": " + bstr(state.prefs.block_back_hijack_beforeunload) + ",\n";
+  prefs_json += "  \"force_allow_paste\": " + bstr(state.prefs.force_allow_paste) + ",\n";
+  prefs_json += "  \"force_context_menu\": " + bstr(state.prefs.force_context_menu) + ",\n";
+  prefs_json += "  \"remote_fonts_mode\": " + std::to_string(state.prefs.remote_fonts_mode) + ",\n";
+  prefs_json += "  \"inject_upgrade_insecure_requests\": " + bstr(state.prefs.inject_upgrade_insecure_requests) + ",\n";
+  prefs_json += "  \"inject_baseline_csp\": " + bstr(state.prefs.inject_baseline_csp) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

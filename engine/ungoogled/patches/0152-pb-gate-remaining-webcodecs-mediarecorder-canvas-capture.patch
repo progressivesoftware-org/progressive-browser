@@ -1,0 +1,180 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Gate AudioDecoder/VideoEncoder/AudioEncoder/ImageDecoder, MediaRecorder & canvas.captureStream (#77)
+
+Closes the remaining WebCodecs constructors behind --pb-allow-webcodecs and
+gates MediaRecorder / HTMLCanvasElement.captureStream() behind
+--pb-allow-media-capture-stream.
+
+--- a/third_party/blink/renderer/modules/webcodecs/audio_decoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/audio_decoder.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/types/to_address.h"
+ #include "media/base/audio_codecs.h"
+@@ -206,6 +207,15 @@
+ AudioDecoder* AudioDecoder::Create(ScriptState* script_state,
+                                    const AudioDecoderInit* init,
+                                    ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): disable WebCodecs by default to
++  // eliminate raw JS codec-parser attack surface (--pb-allow-webcodecs).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-webcodecs")) {
++    exception_state.ThrowSecurityError(
++        "WebCodecs is disabled by Progressive Browser security policy.");
++    return nullptr;
++  }
+   auto* result =
+       MakeGarbageCollected<AudioDecoder>(script_state, init, exception_state);
+   return exception_state.HadException() ? nullptr : result;
+--- a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/format_macros.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -717,6 +718,15 @@
+ VideoEncoder* VideoEncoder::Create(ScriptState* script_state,
+                                    const VideoEncoderInit* init,
+                                    ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): disable WebCodecs by default to
++  // eliminate raw JS codec-parser attack surface (--pb-allow-webcodecs).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-webcodecs")) {
++    exception_state.ThrowSecurityError(
++        "WebCodecs is disabled by Progressive Browser security policy.");
++    return nullptr;
++  }
+   auto* result =
+       MakeGarbageCollected<VideoEncoder>(script_state, init, exception_state);
+   return exception_state.HadException() ? nullptr : result;
+--- a/third_party/blink/renderer/modules/webcodecs/audio_encoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/audio_encoder.cc
+@@ -8,6 +8,7 @@
+ #include <cinttypes>
+ #include <limits>
+ 
++#include "base/command_line.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/to_string.h"
+ #include "base/trace_event/common/trace_event_common.h"
+@@ -440,6 +441,15 @@
+ AudioEncoder* AudioEncoder::Create(ScriptState* script_state,
+                                    const AudioEncoderInit* init,
+                                    ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): disable WebCodecs by default to
++  // eliminate raw JS codec-parser attack surface (--pb-allow-webcodecs).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-webcodecs")) {
++    exception_state.ThrowSecurityError(
++        "WebCodecs is disabled by Progressive Browser security policy.");
++    return nullptr;
++  }
+   auto* result =
+       MakeGarbageCollected<AudioEncoder>(script_state, init, exception_state);
+   return exception_state.HadException() ? nullptr : result;
+--- a/third_party/blink/renderer/modules/webcodecs/image_decoder_external.cc
++++ b/third_party/blink/renderer/modules/webcodecs/image_decoder_external.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webcodecs/image_decoder_external.h"
+ 
++#include "base/command_line.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/task/bind_post_task.h"
+@@ -102,6 +103,15 @@
+     ScriptState* script_state,
+     const ImageDecoderInit* init,
+     ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): disable WebCodecs by default to
++  // eliminate raw JS codec-parser attack surface (--pb-allow-webcodecs).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-webcodecs")) {
++    exception_state.ThrowSecurityError(
++        "WebCodecs is disabled by Progressive Browser security policy.");
++    return nullptr;
++  }
+   auto* result = MakeGarbageCollected<ImageDecoderExternal>(script_state, init,
+                                                             exception_state);
+   return exception_state.HadException() ? nullptr : result;
+--- a/third_party/blink/renderer/modules/mediarecorder/media_recorder.cc
++++ b/third_party/blink/renderer/modules/mediarecorder/media_recorder.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/modules/mediarecorder/media_recorder.h"
++
++#include "base/command_line.h"
+ 
+ #include <algorithm>
+ #include <limits>
+@@ -175,6 +177,15 @@
+ MediaRecorder* MediaRecorder::Create(ExecutionContext* context,
+                                      MediaStream* stream,
+                                      ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): gate MediaRecorder & canvas.captureStream
++  // to block silent media exfiltration & KeyFrame timing side-channels.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-media-capture-stream")) {
++    exception_state.ThrowSecurityError(
++        "Media capture stream / MediaRecorder is disabled by Progressive Browser policy.");
++    return nullptr;
++  }
+   return MakeGarbageCollected<MediaRecorder>(
+       context, stream, MediaRecorderOptions::Create(), exception_state);
+ }
+@@ -183,6 +194,15 @@
+                                      MediaStream* stream,
+                                      const MediaRecorderOptions* options,
+                                      ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): gate MediaRecorder & canvas.captureStream
++  // to block silent media exfiltration & KeyFrame timing side-channels.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-media-capture-stream")) {
++    exception_state.ThrowSecurityError(
++        "Media capture stream / MediaRecorder is disabled by Progressive Browser policy.");
++    return nullptr;
++  }
+   return MakeGarbageCollected<MediaRecorder>(context, stream, options,
+                                              exception_state);
+ }
+--- a/third_party/blink/renderer/modules/mediacapturefromelement/html_canvas_element_capture.cc
++++ b/third_party/blink/renderer/modules/mediacapturefromelement/html_canvas_element_capture.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/modules/mediacapturefromelement/html_canvas_element_capture.h"
+ 
+ #include <memory>
++#include "base/command_line.h"
+ #include "media/base/video_frame.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+@@ -52,6 +53,15 @@
+     bool given_frame_rate,
+     double frame_rate,
+     ExceptionState& exception_state) {
++  // Progressive Browser (Critique #77): gate MediaRecorder & canvas.captureStream
++  // to block silent media exfiltration & KeyFrame timing side-channels.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-media-capture-stream")) {
++    exception_state.ThrowSecurityError(
++        "Media capture stream / MediaRecorder is disabled by Progressive Browser policy.");
++    return nullptr;
++  }
+   if (!element.OriginClean()) {
+     exception_state.ThrowSecurityError("Canvas is not origin-clean.");
+     return nullptr;

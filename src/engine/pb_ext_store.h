@@ -19,12 +19,14 @@
 #include <time.h>
 #include <unistd.h>
 
+// Critique #84: generous WebExtension limits for real privacy extensions
+// (uBlock Origin, Decentraleyes, LibRedirect, Privacy Badger) without MV3 caps.
 #define PB_EXT_MAX_LOADED 32
-#define PB_EXT_MAX_WR_HOOKS 16
-#define PB_EXT_MAX_WR_PATTERNS 8
-#define PB_EXT_MAX_UI_ACTIONS 32
-#define PB_EXT_MAX_MENUS 16
-#define PB_EXT_MAX_DYN_CS 16
+#define PB_EXT_MAX_WR_HOOKS 64
+#define PB_EXT_MAX_WR_PATTERNS 32
+#define PB_EXT_MAX_UI_ACTIONS 128
+#define PB_EXT_MAX_MENUS 64
+#define PB_EXT_MAX_DYN_CS 64
 
 typedef struct pb_ext_wr_hook {
   char event_name[32]; // onBeforeRequest, onBeforeSendHeaders, onHeadersReceived, onCompleted, onErrorOccurred
@@ -660,29 +662,39 @@ static inline int pb_ext_reg_install_from_path(const char *source_path,
     return 0;
   }
 
-  pb_ext_manifest parsed;
-  if (!pb_ext_parse_manifest_dir(stage_dir, &parsed, out_err, err_cap)) {
+  pb_ext_manifest *parsed =
+      (pb_ext_manifest *)calloc(1, sizeof(pb_ext_manifest));
+  if (!parsed) {
+    pb_zip_remove_dir_recursive(stage_dir, 0);
+    if (out_err && err_cap > 0)
+      snprintf(out_err, err_cap, "Out of memory parsing extension manifest");
+    return 0;
+  }
+  if (!pb_ext_parse_manifest_dir(stage_dir, parsed, out_err, err_cap)) {
+    free(parsed);
     pb_zip_remove_dir_recursive(stage_dir, 0);
     return 0;
   }
 
   char final_dir[PATH_MAX + 80];
-  snprintf(final_dir, sizeof(final_dir), "%s/%s", root_copy, parsed.uuid);
+  snprintf(final_dir, sizeof(final_dir), "%s/%s", root_copy, parsed->uuid);
   pb_zip_remove_dir_recursive(final_dir, 0);
   if (rename(stage_dir, final_dir) != 0) {
+    free(parsed);
     pb_zip_remove_dir_recursive(stage_dir, 0);
     if (out_err && err_cap > 0)
       snprintf(out_err, err_cap, "Failed to finalize extension install directory");
     return 0;
   }
   // Re-parse pointing at final_dir so manifest.dir is canonical.
-  pb_ext_parse_manifest_dir(final_dir, &parsed, out_err, err_cap);
+  pb_ext_parse_manifest_dir(final_dir, parsed, out_err, err_cap);
 
   pthread_mutex_lock(&g_ext_reg.mu);
-  int idx = pb_ext_reg_find_locked(parsed.uuid);
+  int idx = pb_ext_reg_find_locked(parsed->uuid);
   if (idx < 0) {
     if (g_ext_reg.count >= PB_EXT_MAX_LOADED) {
       pthread_mutex_unlock(&g_ext_reg.mu);
+      free(parsed);
       if (out_err && err_cap > 0)
         snprintf(out_err, err_cap, "Maximum extension limit (%d) reached",
                  PB_EXT_MAX_LOADED);
@@ -698,7 +710,7 @@ static inline int pb_ext_reg_install_from_path(const char *source_path,
   rec->icon_rgba = NULL;
   rec->icon_w = 0;
   rec->icon_h = 0;
-  rec->manifest = parsed;
+  rec->manifest = *parsed;
   rec->bg_host = old_bg;
   if (rec->cs_token[0] == '\0')
     pb_ext_gen_token(rec->cs_token);
@@ -713,7 +725,8 @@ static inline int pb_ext_reg_install_from_path(const char *source_path,
   pthread_mutex_unlock(&g_ext_reg.mu);
 
   if (out_uuid && uuid_cap > 0)
-    snprintf(out_uuid, uuid_cap, "%s", parsed.uuid);
+    snprintf(out_uuid, uuid_cap, "%s", parsed->uuid);
+  free(parsed);
   return 1;
 }
 

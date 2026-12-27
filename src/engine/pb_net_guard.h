@@ -1386,4 +1386,66 @@ static inline int pb_net_is_remote_debug_arg(const char *arg) {
          pb_ng_strncaseeq(arg, "--remote-allow-origins", 22);
 }
 
+// ============================================================================
+// Wave 5 Hardening (#71 - #84): No-Vary-Search, Referrer Clamp, Remote Fonts & CSP
+// ============================================================================
+
+// #73: Strip HTTP No-Vary-Search response headers to prevent persistent cache
+// key collapsing / cache-poisoning / XS-Leaks.
+static inline int pb_net_should_strip_no_vary_search(
+    const char *header_name, const pb_engine_policy *pol) {
+  if (!pol || !header_name)
+    return 0;
+  if (!pol->block_speculation_prefetch && !pol->harden_tls_hsts_altsvc)
+    return 0;
+  return pb_ng_strcaseeq(header_name, "No-Vary-Search");
+}
+
+// #72: Clamp site-controlled Referrer-Policy values on cross-origin requests
+// so unsafe-url / no-referrer-when-downgrade cannot leak full paths/queries.
+static inline int pb_net_should_clamp_referrer_header_value(
+    const char *value, const pb_engine_policy *pol) {
+  if (!pol || !pol->disallow_cross_site_referrer_relax || !value || !value[0])
+    return 0;
+  return pb_ng_strcasecontains(value, "unsafe-url") ||
+         pb_ng_strcasecontains(value, "no-referrer-when-downgrade");
+}
+
+// #81: Granular remote downloadable WebFonts policy (0=allow all,
+// 1=first-party only, 2=block all remote HTTP/HTTPS web fonts).
+static inline int pb_net_should_block_remote_font(
+    const char *origin_url, const char *target_url, pb_resource_type rtype,
+    const pb_engine_policy *pol) {
+  if (!pol || rtype != PB_RES_FONT || pol->remote_fonts_mode <= 0)
+    return 0;
+  if (!target_url ||
+      (!pb_ng_strncaseeq(target_url, "http://", 7) &&
+       !pb_ng_strncaseeq(target_url, "https://", 8)))
+    return 0;
+  if (pol->remote_fonts_mode >= 2)
+    return 1;
+  // Mode 1: first-party only (block third-party remote web fonts).
+  if (!origin_url || origin_url[0] == '\0')
+    return 0;
+  return pb_net_is_same_site(origin_url, target_url) ? 0 : 1;
+}
+
+// #83: Inject Upgrade-Insecure-Requests: 1 on outbound HTTP/HTTPS requests.
+static inline int pb_net_should_inject_upgrade_insecure(
+    const char *url, const pb_engine_policy *pol) {
+  if (!pol || !pol->inject_upgrade_insecure_requests || !url)
+    return 0;
+  return pb_ng_strncaseeq(url, "http://", 7) ||
+         pb_ng_strncaseeq(url, "https://", 8);
+}
+
+// #83: Defensive baseline Content-Security-Policy injected on main-frame HTML
+// responses only when the origin sends no CSP header at all.
+static inline const char *pb_net_baseline_csp_value(
+    int is_main_frame, int server_sent_csp, const pb_engine_policy *pol) {
+  if (!pol || !pol->inject_baseline_csp || !is_main_frame || server_sent_csp)
+    return NULL;
+  return "object-src 'none'; base-uri 'none'";
+}
+
 #endif // PB_NET_GUARD_H

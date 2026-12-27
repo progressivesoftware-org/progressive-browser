@@ -1,0 +1,77 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable TLS ALPS, HTTP No-Vary-Search cache, DNS HTTPS/SVCB & QUIC-by-default (#71, #73)
+
+Removes Chromium-only TLS ALPS extensions (JA3/JA4 monoculture + pre-HTTP
+ACCEPT_CH delivery), disables persistent HTTP No-Vary-Search cache key
+collapsing, disables DNS HTTPS/SVCB bypass hints, and disables aggressive
+UDP/443 QUIC-by-default connection migration.
+
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -86,7 +86,7 @@
+ const base::FeatureParam<bool> kDnsPlatformCancelPreviousAttemptOnRetry{
+     &kDnsPlatformFailFastAndRetry, "cancel_previous_attempt_on_retry", false};
+ 
+-BASE_FEATURE(kUseDnsHttpsSvcb, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kUseDnsHttpsSvcb, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kUseDnsHttpsSvcbAddressHints, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+@@ -323,7 +323,7 @@
+ 
+ BASE_FEATURE(kAlpsParsing, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kAlpsClientHintParsing, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kAlpsClientHintParsing, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kEnableWebsocketsOverHttp3, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+@@ -464,9 +464,9 @@
+ BASE_FEATURE(kSpdyHeadersToHttpResponseUseBuilder,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kUseNewAlpsCodepointHttp2, base::FEATURE_ENABLED_BY_DEFAULT);
+-
+-BASE_FEATURE(kUseNewAlpsCodepointQUIC, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kUseNewAlpsCodepointHttp2, base::FEATURE_DISABLED_BY_DEFAULT);
++
++BASE_FEATURE(kUseNewAlpsCodepointQUIC, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kTruncateBodyToContentLength, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+@@ -716,7 +716,7 @@
+ BASE_FEATURE(kHttpCacheMappedFileFlushWin, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif
+ 
+-BASE_FEATURE(kHttpCacheNoVarySearch, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kHttpCacheNoVarySearch, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE_PARAM(size_t,
+                    kHttpCacheNoVarySearchCacheMaxEntries,
+@@ -738,7 +738,7 @@
+                    kHttpCacheNoVarySearchPersistenceEnabled,
+                    &kHttpCacheNoVarySearch,
+                    "persistence_enabled",
+-                   true);
++                   false);
+ 
+ BASE_FEATURE(kHttpNoVarySearchDataUseNewAreEquivalent,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -881,7 +881,7 @@
+                    base::Seconds(quic::kInitialIdleTimeoutSecs));
+ 
+ BASE_FEATURE(kQuicIgnoreRedundantOnNetworkMadeDefault,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kQuicLongerIdleConnectionTimeout,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -939,7 +939,7 @@
+                    "cache_size",
+                    64);
+ 
+-BASE_FEATURE(kTryQuicByDefault, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kTryQuicByDefault, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kCloseQuicSessionsOnPreFreeze,
+ #if BUILDFLAG(CRONET_BUILD)

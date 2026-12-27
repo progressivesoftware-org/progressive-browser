@@ -215,6 +215,34 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-allow-mixed-forms");
   if (pol.mask_os_window_title)
     cmd->AppendSwitch("pb-disable-dbus-powersave");
+  // Wave 5 (#72, #74, #75, #77, #78, #79, #80, #81).
+  if (!pol.disallow_cross_site_referrer_relax)
+    cmd->AppendSwitch("pb-allow-cross-site-referrer-relax");
+  if (pol.disable_disk_code_cache) {
+    cmd->AppendSwitch("disable-gpu-shader-disk-cache");
+  } else {
+    cmd->AppendSwitch("pb-allow-disk-code-cache");
+  }
+  cmd->AppendSwitchASCII("pb-storage-quota-cap-mb",
+                         std::to_string(pol.storage_quota_cap_mb));
+  if (!pol.disable_media_capture_stream)
+    cmd->AppendSwitch("pb-allow-media-capture-stream");
+  if (!pol.disable_pointer_lock)
+    cmd->AppendSwitch("pb-allow-pointer-lock");
+  if (pol.block_back_hijack_beforeunload) {
+    cmd->AppendSwitch("pb-disable-beforeunload");
+    cmd->AppendSwitch("disable-beforeunload");
+  } else {
+    cmd->AppendSwitch("pb-allow-back-hijack");
+  }
+  if (!pol.force_allow_paste)
+    cmd->AppendSwitch("pb-allow-site-block-paste");
+  if (pol.force_context_menu)
+    cmd->AppendSwitch("pb-force-context-menu");
+  if (pol.remote_fonts_mode >= 2)
+    cmd->AppendSwitchASCII("pb-remote-fonts", "none");
+  else if (pol.remote_fonts_mode == 1)
+    cmd->AppendSwitchASCII("pb-remote-fonts", "first-party");
   // Block 5 (#19): Global WebGL disable when no per-site allowlist is configured.
   if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
     cmd->AppendSwitch("disable-webgl");

@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 113> fConfigRows{};
+  std::array<config_pref_row, 124> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 113> defs{{
+      const std::array<row_def, 124> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5460,6 +5460,17 @@ struct about_scroll_body : scene::Node {
           {"security.mixed_content.block_forms", btxt(state.prefs.block_mixed_forms), "Toggle", toggle_pref_net_guard{38}},
           {"privacy.window.mask_os_title", btxt(state.prefs.mask_os_window_title), "Toggle", toggle_pref_net_guard{39}},
           {"javascript.options.v8_max_heap_mb", state.prefs.v8_max_heap_mb == 0 ? "unbounded" : (std::to_string(state.prefs.v8_max_heap_mb) + " MiB"), "Cycle", toggle_pref_net_guard{40}},
+          {"network.http.referer.disallowCrossSiteRelaxingDefault", btxt(state.prefs.disallow_cross_site_referrer_relax), "Toggle", toggle_pref_net_guard{41}},
+          {"javascript.options.disk_code_cache.disable", btxt(state.prefs.disable_disk_code_cache), "Toggle", toggle_pref_net_guard{42}},
+          {"dom.quotaManager.cap_mb", state.prefs.storage_quota_cap_mb == 0 ? "unbounded" : (std::to_string(state.prefs.storage_quota_cap_mb) + " MiB"), "Cycle", toggle_pref_net_guard{43}},
+          {"media.capture_stream.block", btxt(state.prefs.disable_media_capture_stream), "Toggle", toggle_pref_net_guard{44}},
+          {"full-screen-api.pointer-lock.block", btxt(state.prefs.disable_pointer_lock), "Toggle", toggle_pref_net_guard{45}},
+          {"dom.disable_beforeunload_and_back_hijack", btxt(state.prefs.block_back_hijack_beforeunload), "Toggle", toggle_pref_net_guard{46}},
+          {"dom.event.clipboardevents.force_allow_paste", btxt(state.prefs.force_allow_paste), "Toggle", toggle_pref_net_guard{47}},
+          {"dom.event.contextmenu.force_browser_menu", btxt(state.prefs.force_context_menu), "Toggle", toggle_pref_net_guard{48}},
+          {"gfx.downloadable_fonts.mode", state.prefs.remote_fonts_mode == 0 ? "all" : (state.prefs.remote_fonts_mode == 1 ? "first-party" : "none"), "Cycle", toggle_pref_net_guard{49}},
+          {"security.upgrade_insecure_requests.header", btxt(state.prefs.inject_upgrade_insecure_requests), "Toggle", toggle_pref_net_guard{50}},
+          {"security.csp.inject_baseline", btxt(state.prefs.inject_baseline_csp), "Toggle", toggle_pref_net_guard{51}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();

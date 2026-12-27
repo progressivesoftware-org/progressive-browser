@@ -201,6 +201,18 @@ typedef struct pb_engine_policy {
   int block_mixed_forms;          // #67: hard-block HTTPS->HTTP mixed-content form submissions
   int mask_os_window_title;       // #68: hide active page title from X11/Wayland _NET_WM_NAME & D-Bus
   int v8_max_heap_mb;             // #70: V8 max-old-space-size ceiling in MiB (0=unbounded, default 1024)
+  // Wave 5 Hardening (#71 - #84): Referrer Clamp, CodeCache/Quota, MediaCapture, PointerLock, BackHijack, Paste/Fonts/CSP
+  int disallow_cross_site_referrer_relax; // #72: prevent site unsafe-url / downgrade referrer override
+  int disable_disk_code_cache;            // #74: block plaintext V8 JS/WASM disk Code Cache & GPU shader cache
+  int storage_quota_cap_mb;               // #75: cap IndexedDB/CacheStorage pool in MiB (default 512; 0=unbounded)
+  int disable_media_capture_stream;       // #77: gate MediaRecorder & canvas.captureStream()
+  int disable_pointer_lock;               // #78: default-deny Pointer Lock API
+  int block_back_hijack_beforeunload;     // #79: downgrade unactivated pushState & suppress beforeunload traps
+  int force_allow_paste;                  // #80: stop websites cancelling Ctrl+V / password-manager paste
+  int force_context_menu;                 // #80: opt-in prevent sites blocking right-click context menu
+  int remote_fonts_mode;                  // #81: 0=allow all, 1=first-party only (default), 2=block all remote fonts
+  int inject_upgrade_insecure_requests;   // #83: send Upgrade-Insecure-Requests: 1 on HTTP/HTTPS requests
+  int inject_baseline_csp;                // #83: inject defensive baseline CSP when server omits CSP
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

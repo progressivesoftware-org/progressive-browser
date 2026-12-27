@@ -1,0 +1,52 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Add granular remote WebFonts policy (--pb-remote-fonts=all|first-party|none) (#81)
+
+Provides Firefox-grade gfx.downloadable_fonts control plus a first-party-only
+mode to eliminate third-party font tracking and optional WOFF2/OpenType remote
+binary parser exposure.
+
+--- a/third_party/blink/renderer/core/css/remote_font_face_source.cc
++++ b/third_party/blink/renderer/core/css/remote_font_face_source.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/css/remote_font_face_source.h"
+ 
++#include "base/command_line.h"
+ #include "base/debug/crash_logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -33,6 +34,7 @@
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_load_priority.h"
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+@@ -420,6 +422,26 @@
+ 
+   auto* font = To<FontResource>(GetResource());
+   CHECK(font);
++  // Progressive Browser (Critique #81): granular downloadable web-font policy
++  // (--pb-remote-fonts=all|first-party|none; Firefox gfx.downloadable_fonts parity).
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("pb-remote-fonts")) {
++    const std::string font_mode =
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            "pb-remote-fonts");
++    if (font_mode == "none") {
++      return;
++    }
++    if (font_mode == "first-party" && font->Url().ProtocolIsInHTTPFamily()) {
++      const SecurityOrigin* doc_origin = execution_context->GetSecurityOrigin();
++      scoped_refptr<const SecurityOrigin> font_origin =
++          SecurityOrigin::Create(font->Url());
++      if (doc_origin && font_origin &&
++          !doc_origin->IsSameOriginWith(font_origin.get())) {
++        return;
++      }
++    }
++  }
+   if (font->StillNeedsLoad()) {
+     TRACE_EVENT("devtools.timeline", "BeginRemoteFontLoad", "id",
+                 font->InspectorId(), "url", font->Url(), "display",

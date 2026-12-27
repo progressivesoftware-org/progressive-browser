@@ -164,6 +164,17 @@ struct engine_policy {
   bool block_mixed_forms = true;
   bool mask_os_window_title = true;
   int v8_max_heap_mb = 1024;
+  bool disallow_cross_site_referrer_relax = true;
+  bool disable_disk_code_cache = true;
+  int storage_quota_cap_mb = 512;
+  bool disable_media_capture_stream = true;
+  bool disable_pointer_lock = true;
+  bool block_back_hijack_beforeunload = true;
+  bool force_allow_paste = true;
+  bool force_context_menu = false;
+  int remote_fonts_mode = 1;
+  bool inject_upgrade_insecure_requests = true;
+  bool inject_baseline_csp = true;
   std::string profile_key_file;
 };
 
@@ -355,6 +366,20 @@ public:
     raw.block_mixed_forms = pol.block_mixed_forms ? 1 : 0;
     raw.mask_os_window_title = pol.mask_os_window_title ? 1 : 0;
     raw.v8_max_heap_mb = pol.v8_max_heap_mb;
+    raw.disallow_cross_site_referrer_relax =
+        pol.disallow_cross_site_referrer_relax ? 1 : 0;
+    raw.disable_disk_code_cache = pol.disable_disk_code_cache ? 1 : 0;
+    raw.storage_quota_cap_mb = pol.storage_quota_cap_mb;
+    raw.disable_media_capture_stream = pol.disable_media_capture_stream ? 1 : 0;
+    raw.disable_pointer_lock = pol.disable_pointer_lock ? 1 : 0;
+    raw.block_back_hijack_beforeunload =
+        pol.block_back_hijack_beforeunload ? 1 : 0;
+    raw.force_allow_paste = pol.force_allow_paste ? 1 : 0;
+    raw.force_context_menu = pol.force_context_menu ? 1 : 0;
+    raw.remote_fonts_mode = pol.remote_fonts_mode;
+    raw.inject_upgrade_insecure_requests =
+        pol.inject_upgrade_insecure_requests ? 1 : 0;
+    raw.inject_baseline_csp = pol.inject_baseline_csp ? 1 : 0;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);

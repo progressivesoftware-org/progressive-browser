@@ -162,6 +162,16 @@ struct program {
         !state.profile_dir.empty()) {
       storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
                                 "engine");
+    } else if (!state.ephemeral_mode && state.prefs.disable_disk_code_cache &&
+               !state.profile_dir.empty()) {
+      // Critique #74: securely wipe any leftover plaintext V8 JS/WASM Code Cache
+      // or GPU shader disk cache artifacts even on persistent profiles.
+      const auto eng = std::filesystem::path(state.profile_dir) / "engine";
+      storage::secure_wipe_tree(eng / "Code Cache");
+      storage::secure_wipe_tree(eng / "Default" / "Code Cache");
+      storage::secure_wipe_tree(eng / "GPUCache");
+      storage::secure_wipe_tree(eng / "Default" / "GPUCache");
+      storage::secure_wipe_tree(eng / "GrShaderCache");
     }
     // Pre-apply policy before engine.start() so pb_engine_init() and subprocess
     // command-line switches see isolate_nss_certdb, TZ=UTC, and fp_* flags.
@@ -403,6 +413,21 @@ struct program {
         .block_mixed_forms = state.prefs.block_mixed_forms,
         .mask_os_window_title = state.prefs.mask_os_window_title,
         .v8_max_heap_mb = state.prefs.v8_max_heap_mb,
+        .disallow_cross_site_referrer_relax =
+            state.prefs.disallow_cross_site_referrer_relax,
+        .disable_disk_code_cache = state.prefs.disable_disk_code_cache,
+        .storage_quota_cap_mb = state.prefs.storage_quota_cap_mb,
+        .disable_media_capture_stream =
+            state.prefs.disable_media_capture_stream,
+        .disable_pointer_lock = state.prefs.disable_pointer_lock,
+        .block_back_hijack_beforeunload =
+            state.prefs.block_back_hijack_beforeunload,
+        .force_allow_paste = state.prefs.force_allow_paste,
+        .force_context_menu = state.prefs.force_context_menu,
+        .remote_fonts_mode = state.prefs.remote_fonts_mode,
+        .inject_upgrade_insecure_requests =
+            state.prefs.inject_upgrade_insecure_requests,
+        .inject_baseline_csp = state.prefs.inject_baseline_csp,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -426,6 +451,16 @@ struct program {
         !state.profile_dir.empty()) {
       storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
                                 "engine");
+    } else if (!state.ephemeral_mode && state.prefs.disable_disk_code_cache &&
+               !state.profile_dir.empty()) {
+      // Critique #74: securely wipe any leftover plaintext V8 JS/WASM Code Cache
+      // or GPU shader disk cache artifacts even on persistent profiles.
+      const auto eng = std::filesystem::path(state.profile_dir) / "engine";
+      storage::secure_wipe_tree(eng / "Code Cache");
+      storage::secure_wipe_tree(eng / "Default" / "Code Cache");
+      storage::secure_wipe_tree(eng / "GPUCache");
+      storage::secure_wipe_tree(eng / "Default" / "GPUCache");
+      storage::secure_wipe_tree(eng / "GrShaderCache");
     }
   }
 
@@ -2505,6 +2540,98 @@ struct program {
                         : ("V8 heap ceiling: " +
                            std::to_string(state.prefs.v8_max_heap_mb) +
                            " MiB (restart for engine).");
+                break;
+              case 41:
+                state.prefs.disallow_cross_site_referrer_relax =
+                    !state.prefs.disallow_cross_site_referrer_relax;
+                state.privacy_feedback =
+                    state.prefs.disallow_cross_site_referrer_relax
+                        ? "Cross-site Referrer-Policy relaxation (unsafe-url) clamped."
+                        : "Site Referrer-Policy overrides allowed.";
+                break;
+              case 42:
+                state.prefs.disable_disk_code_cache =
+                    !state.prefs.disable_disk_code_cache;
+                state.privacy_feedback =
+                    state.prefs.disable_disk_code_cache
+                        ? "Disk V8 Code Cache & GPU shader cache disabled."
+                        : "Disk V8 Code Cache enabled (restart for engine).";
+                break;
+              case 43:
+                state.prefs.storage_quota_cap_mb =
+                    (state.prefs.storage_quota_cap_mb == 256)    ? 512
+                    : (state.prefs.storage_quota_cap_mb == 512)  ? 1024
+                    : (state.prefs.storage_quota_cap_mb == 1024) ? 0
+                                                                 : 256;
+                state.privacy_feedback =
+                    state.prefs.storage_quota_cap_mb == 0
+                        ? "Web storage quota cap: unbounded (restart for engine)."
+                        : ("Web storage quota cap: " +
+                           std::to_string(state.prefs.storage_quota_cap_mb) +
+                           " MiB (restart for engine).");
+                break;
+              case 44:
+                state.prefs.disable_media_capture_stream =
+                    !state.prefs.disable_media_capture_stream;
+                state.privacy_feedback =
+                    state.prefs.disable_media_capture_stream
+                        ? "MediaRecorder & canvas.captureStream gated (restart)."
+                        : "MediaRecorder & canvas.captureStream allowed (restart).";
+                break;
+              case 45:
+                state.prefs.disable_pointer_lock =
+                    !state.prefs.disable_pointer_lock;
+                state.privacy_feedback =
+                    state.prefs.disable_pointer_lock
+                        ? "Pointer Lock API blocked by default (restart)."
+                        : "Pointer Lock API allowed (restart).";
+                break;
+              case 46:
+                state.prefs.block_back_hijack_beforeunload =
+                    !state.prefs.block_back_hijack_beforeunload;
+                state.privacy_feedback =
+                    state.prefs.block_back_hijack_beforeunload
+                        ? "Back-button pushState hijack & beforeunload traps blocked."
+                        : "Standard pushState / beforeunload behavior restored.";
+                break;
+              case 47:
+                state.prefs.force_allow_paste = !state.prefs.force_allow_paste;
+                state.privacy_feedback =
+                    state.prefs.force_allow_paste
+                        ? "Sites blocked from cancelling Ctrl+V / password-manager paste."
+                        : "Sites allowed to cancel paste events.";
+                break;
+              case 48:
+                state.prefs.force_context_menu = !state.prefs.force_context_menu;
+                state.privacy_feedback =
+                    state.prefs.force_context_menu
+                        ? "Browser right-click context menu forced over site JS."
+                        : "Site custom context menus allowed.";
+                break;
+              case 49:
+                state.prefs.remote_fonts_mode =
+                    (state.prefs.remote_fonts_mode + 1) % 3;
+                state.privacy_feedback =
+                    state.prefs.remote_fonts_mode == 0
+                        ? "Remote WebFonts: allow all."
+                        : (state.prefs.remote_fonts_mode == 1
+                               ? "Remote WebFonts: first-party only (3P blocked)."
+                               : "Remote WebFonts: block all downloadable fonts.");
+                break;
+              case 50:
+                state.prefs.inject_upgrade_insecure_requests =
+                    !state.prefs.inject_upgrade_insecure_requests;
+                state.privacy_feedback =
+                    state.prefs.inject_upgrade_insecure_requests
+                        ? "Upgrade-Insecure-Requests: 1 header enabled."
+                        : "Upgrade-Insecure-Requests header disabled.";
+                break;
+              case 51:
+                state.prefs.inject_baseline_csp = !state.prefs.inject_baseline_csp;
+                state.privacy_feedback =
+                    state.prefs.inject_baseline_csp
+                        ? "Defensive baseline CSP injected when server omits CSP."
+                        : "Baseline CSP injection disabled.";
                 break;
               default:
                 break;

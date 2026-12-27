@@ -57,3 +57,12 @@
 0145-pb-clamp-history-disable-doc-domain-and-sab.patch
 0146-pb-disable-media-preload-and-mixed-forms.patch
 0147-pb-disable-linux-dbus-powersave-blocker.patch
+0148-pb-disable-alps-novarysearch-svcb-quic.patch
+0149-pb-clamp-cross-site-referrer-override.patch
+0150-pb-disable-disk-code-cache-and-cap-quota.patch
+0151-pb-disable-remaining-ai-capture-and-legacy-apis.patch
+0152-pb-gate-remaining-webcodecs-mediarecorder-canvas-capture.patch
+0153-pb-disable-pointer-lock-and-back-hijack.patch
+0154-pb-force-allow-paste-and-context-menu.patch
+0155-pb-remote-webfonts-policy.patch
+0156-pb-strict-process-isolation-no-site-coalescing.patch

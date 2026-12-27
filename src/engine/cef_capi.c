@@ -169,6 +169,17 @@ static pb_engine_policy g_policy = {
     .block_mixed_forms = 1,
     .mask_os_window_title = 1,
     .v8_max_heap_mb = 1024,
+    .disallow_cross_site_referrer_relax = 1,
+    .disable_disk_code_cache = 1,
+    .storage_quota_cap_mb = 512,
+    .disable_media_capture_stream = 1,
+    .disable_pointer_lock = 1,
+    .block_back_hijack_beforeunload = 1,
+    .force_allow_paste = 1,
+    .force_context_menu = 0,
+    .remote_fonts_mode = 1,
+    .inject_upgrade_insecure_requests = 1,
+    .inject_baseline_csp = 1,
     .profile_key_file = "",
 };
 
@@ -437,6 +448,37 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-allow-mixed-forms");
   if (pol.mask_os_window_title)
     append_switch(command_line, "pb-disable-dbus-powersave");
+  // Wave 5 (#72, #74, #75, #77, #78, #79, #80, #81).
+  if (!pol.disallow_cross_site_referrer_relax)
+    append_switch(command_line, "pb-allow-cross-site-referrer-relax");
+  if (pol.disable_disk_code_cache) {
+    append_switch(command_line, "disable-gpu-shader-disk-cache");
+  } else {
+    append_switch(command_line, "pb-allow-disk-code-cache");
+  }
+  {
+    char cap_buf[16] = "";
+    snprintf(cap_buf, sizeof(cap_buf), "%d", pol.storage_quota_cap_mb);
+    append_switch_value(command_line, "pb-storage-quota-cap-mb", cap_buf);
+  }
+  if (!pol.disable_media_capture_stream)
+    append_switch(command_line, "pb-allow-media-capture-stream");
+  if (!pol.disable_pointer_lock)
+    append_switch(command_line, "pb-allow-pointer-lock");
+  if (pol.block_back_hijack_beforeunload) {
+    append_switch(command_line, "pb-disable-beforeunload");
+    append_switch(command_line, "disable-beforeunload");
+  } else {
+    append_switch(command_line, "pb-allow-back-hijack");
+  }
+  if (!pol.force_allow_paste)
+    append_switch(command_line, "pb-allow-site-block-paste");
+  if (pol.force_context_menu)
+    append_switch(command_line, "pb-force-context-menu");
+  if (pol.remote_fonts_mode >= 2)
+    append_switch_value(command_line, "pb-remote-fonts", "none");
+  else if (pol.remote_fonts_mode == 1)
+    append_switch_value(command_line, "pb-remote-fonts", "first-party");
   if (pol.fp_resist_fingerprinting) {
     append_switch(command_line, "fingerprinting-client-rects-noise");
     append_switch(command_line, "fingerprinting-canvas-measuretext-noise");
@@ -1580,12 +1622,26 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         tab->state.blocked_trackers++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
-      } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
+      } else if (rtype == RT_FONT_RESOURCE &&
+               pb_net_should_block_remote_font(init_url_buf, url_buf,
+                                               PB_RES_FONT, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
         pthread_mutex_lock(&tab->mu);
         tab->state.blocked_images++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
       }
+    } else if (rtype == RT_FONT_RESOURCE &&
+               pb_net_should_block_remote_font(init_url_buf, url_buf,
+                                               PB_RES_FONT, &pol)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.blocked_trackers++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
     } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_images++;
@@ -1651,6 +1707,15 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       if (pol.send_gpc) {
         cef_string_t k = {0}, v = {0};
         set_cef_string(&k, "Sec-GPC");
+        set_cef_string(&v, "1");
+        request->set_header_by_name(request, &k, &v, 1);
+        cef_string_clear(&k);
+        cef_string_clear(&v);
+      }
+      // #83: Inject Upgrade-Insecure-Requests: 1 on HTTP/HTTPS requests.
+      if (pb_net_should_inject_upgrade_insecure(url_buf, &pol)) {
+        cef_string_t k = {0}, v = {0};
+        set_cef_string(&k, "Upgrade-Insecure-Requests");
         set_cef_string(&v, "1");
         request->set_header_by_name(request, &k, &v, 1);
         cef_string_clear(&k);
@@ -1759,6 +1824,42 @@ static int CEF_CALLBACK resreq_on_resource_response(
       response->set_header_by_name(response, &nk, &nv, 0);
       cef_string_clear(&nk);
       cef_string_clear(&nv);
+    }
+    // #72: Clamp unsafe-url / no-referrer-when-downgrade Referrer-Policy response headers.
+    if (pol.disallow_cross_site_referrer_relax) {
+      cef_string_t rk = {0};
+      set_cef_string(&rk, "Referrer-Policy");
+      cef_string_userfree_t rv_hdr = response->get_header_by_name(response, &rk);
+      if (rv_hdr) {
+        char rbuf[256] = "";
+        copy_cef_string_to_buf(rv_hdr, rbuf, sizeof(rbuf));
+        cef_string_userfree_free(rv_hdr);
+        if (pb_net_should_clamp_referrer_header_value(rbuf, &pol)) {
+          cef_string_t cv = {0};
+          set_cef_string(&cv, "strict-origin-when-cross-origin");
+          response->set_header_by_name(response, &rk, &cv, 1);
+          cef_string_clear(&cv);
+        }
+      }
+      cef_string_clear(&rk);
+    }
+    // #83: Inject defensive baseline CSP on main-frame responses omitting CSP.
+    if (request->get_resource_type(request) == RT_MAIN_FRAME &&
+        pol.inject_baseline_csp) {
+      cef_string_t ck = {0};
+      set_cef_string(&ck, "Content-Security-Policy");
+      cef_string_userfree_t cur_csp = response->get_header_by_name(response, &ck);
+      int has_csp = (cur_csp && cur_csp->length > 0) ? 1 : 0;
+      if (cur_csp)
+        cef_string_userfree_free(cur_csp);
+      const char *base_csp = pb_net_baseline_csp_value(1, has_csp, &pol);
+      if (base_csp) {
+        cef_string_t cv = {0};
+        set_cef_string(&cv, base_csp);
+        response->set_header_by_name(response, &ck, &cv, 0);
+        cef_string_clear(&cv);
+      }
+      cef_string_clear(&ck);
     }
     if (pol.block_bounce_tracking && status >= 300 && status < 400) {
       cef_string_userfree_t u = request->get_url(request);

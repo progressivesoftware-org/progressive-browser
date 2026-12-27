@@ -1,0 +1,233 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable remaining AI/DOM-scraper, screen-capture, legacy APIs & FencedFrames C++ flags (#76, #78, #82)
+
+Moves remaining on-device AI/DOM-scraping features (AIPageContent*,
+AIPromptAPIMultimodalInput, AIPromptAPIStructuredOutput), screen capture
+(GetDisplayMedia*, ElementCapture, RegionCapture), and unwanted surface APIs
+(Notifications, StorageBuckets, NavigatorContentUtils, FileSystemObserver,
+ManagedConfiguration) out of stable, and disables C++ FencedFrames feature flags.
+
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -362,13 +362,13 @@
+     // via position:fixed and cannot be reached by scrolling.
+     {
+       name: "AIPageContentAnchoredFixedOffscreenNonActionability",
+-      status: "stable",
++      status: "experimental",
+     },
+     // Strip actionability from content that is positioned offscreen via
+     // absolute/relative/static positioning and cannot be reached by scrolling.
+     {
+       name: "AIPageContentAnchoredNonFixedOffscreenNonActionability",
+-      status: "stable",
++      status: "experimental",
+     },
+     // Whether to automatically build an APC content_extraction tree on load.
+     {
+@@ -384,25 +384,25 @@
+     // providing them to consumers of AIPageContent.
+     {
+       name: "AIPageContentConvertNodeTextToUtf8",
+-      status: "stable"
++      status: "experimental"
+     },
+     // When enabled, redact elements with --webkit-text-security.
+     {
+       name: "AIPageContentElementCSSRedaction",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "AIPageContentIncludeMathML",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "AIPageContentIncludeSVGSubtree",
+-      status: "stable"
++      status: "experimental"
+     },
+     // Add label sources in actionable APC.
+     {
+       name: "AIPageContentLabelExpandFallbackSources",
+-      status: "stable",
++      status: "experimental",
+     },
+     // Remove labels that duplicate extracted text in any node in its subtree
+     // or its image caption. Remove SVG root text when extracted child nodes
+@@ -424,35 +424,35 @@
+     // math consistent with visual bounding boxes.
+     {
+       name: "AIPageContentOuterBoxMapToAncestorSpace",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "AIPageContentPaidContentAnnotation",
+-      status: "stable"
++      status: "experimental"
+     },
+     // Let fixed wrappers with pointer-events: none use normal APC container
+     // skipping instead of preserving them automatically.
+     {
+       name: "AIPageContentSkipUnclickableFixedOverlays",
+-      status: "stable",
++      status: "experimental",
+     },
+     // When enabled, iframe element coordinates will be tracked using the
+     // Element::SetTrackedElementSubRect() method.
+     {
+       name: "AIPageContentTrackedElementsIframe",
+-      status: "stable"
++      status: "experimental"
+     },
+     // When enabled, native or heuristics password element coordinates will be
+     // tracked using the Element::SetTrackedElementSubRect() method.
+     {
+       name: "AIPageContentTrackedElementsPassword",
+-      status: "stable"
++      status: "experimental"
+     },
+     // Clamp AIPageContent visible bounding boxes to the local-root viewport
+     // after visual-viewport mapping to normalize viewport-relative geometry.
+     {
+       name: "AIPageContentVisualViewportClamp",
+-      status: "stable",
++      status: "experimental",
+       implied_by: ["AIPageContentBuildOnLoadForTesting"],
+     },
+     {
+@@ -479,10 +479,10 @@
+     {
+       name: "AIPromptAPIMultimodalInput",
+       status: {
+-        "Win": "stable",
+-        "Mac": "stable",
+-        "Linux": "stable",
+-        "ChromeOS": "stable",
++        "Win": "experimental",
++        "Mac": "experimental",
++        "Linux": "experimental",
++        "ChromeOS": "experimental",
+         "default": "",
+       },
+     },
+@@ -505,7 +505,7 @@
+       // Gates access to the responseConstraint enhancement for "AIPromptAPI".
+       // This feature alone does not expose any "AIPromptAPI" feature access.
+       name: "AIPromptAPIStructuredOutput",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Gates access to the tool use (function calling) enhancement for
+@@ -2788,7 +2788,7 @@
+     {
+       public: true,
+       name: "ElementCapture",
+-      status: {"Android": "experimental", "iOS": "", "default": "stable"},
++      status: {"Android": "experimental", "iOS": "", "default": "experimental"},
+     },
+     {
+       // ElementInternals.behaviors allows web authors to attach
+@@ -3172,7 +3172,7 @@
+       status: {
+         "Android": "",
+         "iOS": "",
+-        "default": "stable",
++        "default": "experimental",
+       },
+     },
+     {
+@@ -3569,7 +3569,7 @@
+       public: true,
+       status: {
+         "Android": "experimental",
+-        "default": "stable",
++        "default": "experimental",
+       },
+       base_feature: "none",
+     },
+@@ -3581,7 +3581,7 @@
+     {
+       name: "GetDisplayMediaAudioSelection",
+       depends_on: ["GetDisplayMedia"],
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "GetDisplayMediaRequiresUserActivation",
+@@ -4277,7 +4277,7 @@
+     },
+     {
+       name: "ManagedConfiguration",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       name: "ManualText",
+@@ -4560,7 +4560,7 @@
+     {
+       name: "NavigatorContentUtils",
+       // Android does not yet support NavigatorContentUtils.
+-      status: {"Android": "", "default": "stable"},
++      status: {"Android": "", "default": "experimental"},
+     },
+     {
+       name: "NetInfoConstantType",
+@@ -4695,7 +4695,7 @@
+     {
+       name: "Notifications",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -5410,7 +5410,7 @@
+     {
+       public: true,
+       name: "RegionCapture",
+-      status: {"Android": "experimental", "iOS": "", "default": "stable"},
++      status: {"Android": "experimental", "iOS": "", "default": "experimental"},
+     },
+     {
+       name: "RelatedWebsitePartitionAPI",
+@@ -6467,7 +6467,7 @@
+     },
+     {
+       name: "StorageBuckets",
+-      status: "stable",
++      status: "experimental",
+     },
+     {
+       // Gates the `durability()` method on a storage bucket and the property in
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -133,7 +133,7 @@
+ 
+ // Enables URN URLs like those produced by Protected Audience auctions to be
+ // displayed by iframes (instead of requiring fenced frames).
+-BASE_FEATURE(kAllowURNsInIframes, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kAllowURNsInIframes, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // A console warning is shown when the opaque url returned from Protected
+ // Audience/selectUrl is used to navigate an iframe. Since fenced frames are not
+@@ -673,14 +673,14 @@
+ // this feature does not automatically expose this element to the web, it only
+ // allows the element to be enabled by the runtime enabled feature, for origin
+ // trials.
+-BASE_FEATURE(kFencedFrames, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kFencedFrames, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enable sending event-level reports through reportEvent() in cross-origin
+ // subframes. This requires opt-in both from the cross-origin subframe that is
+ // sending the beacon as well as the document that contains information about
+ // the reportEvent() endpoints.
+ BASE_FEATURE(kFencedFramesCrossOriginEventReporting,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Temporarily un-disable credentials on fenced frame automatic beacons until
+ // third party cookie deprecation.

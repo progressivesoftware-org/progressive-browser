@@ -126,6 +126,17 @@ pb_engine_policy g_policy = {
     .block_mixed_forms = 1,
     .mask_os_window_title = 1,
     .v8_max_heap_mb = 1024,
+    .disallow_cross_site_referrer_relax = 1,
+    .disable_disk_code_cache = 1,
+    .storage_quota_cap_mb = 512,
+    .disable_media_capture_stream = 1,
+    .disable_pointer_lock = 1,
+    .block_back_hijack_beforeunload = 1,
+    .force_allow_paste = 1,
+    .force_context_menu = 0,
+    .remote_fonts_mode = 1,
+    .inject_upgrade_insecure_requests = 1,
+    .inject_baseline_csp = 1,
 };
 
 std::string g_pending_partition_container;

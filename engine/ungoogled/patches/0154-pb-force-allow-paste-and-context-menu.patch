@@ -1,0 +1,60 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Force-allow user Paste (password managers) & protect right-click Context Menu (#80)
+
+Prevents hostile websites from cancelling user-initiated paste events on
+password fields (NIST/NCSC password-manager hygiene) and adds
+--pb-force-context-menu to stop scripts from blocking right-click menus.
+
+--- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
++++ b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+@@ -32,6 +32,7 @@
+ #include "third_party/blink/renderer/core/editing/commands/clipboard_commands.h"
+ 
+ #include "base/auto_reset.h"
++#include "base/command_line.h"
+ #include "base/memory/raw_ptr.h"
+ #include "third_party/blink/public/platform/web_content_settings_client.h"
+ #include "third_party/blink/renderer/core/clipboard/clipboard_utilities.h"
+@@ -283,6 +284,15 @@
+     Event* const evt = ClipboardEvent::Create(event_type, data_transfer);
+     target->DispatchEvent(*evt);
+     no_default_processing = evt->defaultPrevented();
++    // Progressive Browser (Critique #80): never allow websites to block user
++    // Paste (Ctrl+V / menu) into password fields (breaks password managers).
++    if (no_default_processing && event_type == event_type_names::kPaste &&
++        source == EditorCommandSource::kMenuOrKeyBinding &&
++        (!base::CommandLine::InitializedForCurrentProcess() ||
++         !base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "pb-allow-site-block-paste"))) {
++      no_default_processing = false;
++    }
+   }
+   if (no_default_processing && policy == DataTransferAccessPolicy::kWritable) {
+     frame.GetSystemClipboard()->WriteDataObject(data_transfer->GetDataObject());
+--- a/third_party/blink/renderer/core/dom/events/event.cc
++++ b/third_party/blink/renderer/core/dom/events/event.cc
+@@ -21,6 +21,8 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/events/event.h"
++
++#include "base/command_line.h"
+ 
+ #include "third_party/blink/renderer/core/dom/css_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/events/event_dispatcher.h"
+@@ -253,6 +255,15 @@
+     return;
+   }
+ 
++  // Progressive Browser (Critique #80): optionally prevent sites from
++  // hijacking or suppressing the browser right-click context menu.
++  if (type_ == event_type_names::kContextmenu &&
++      base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-force-context-menu")) {
++    return;
++  }
++
+   if (cancelable_)
+     default_prevented_ = true;
+   else

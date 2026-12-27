@@ -731,6 +731,10 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
       rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen, "DNT: 1\r\n");
     if (pol && pol->send_gpc && rlen > 0 && (size_t)rlen + 20 < sizeof(req))
       rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen, "Sec-GPC: 1\r\n");
+    if (pb_net_should_inject_upgrade_insecure(cur_url, pol) && rlen > 0 &&
+        (size_t)rlen + 32 < sizeof(req))
+      rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen,
+                       "Upgrade-Insecure-Requests: 1\r\n");
     if (referer && referer[0] && (!pol || pol->trim_referer < 2) &&
         rlen > 0 && (size_t)rlen + 256 < sizeof(req)) {
       if (pol && pol->trim_referer == 1) {

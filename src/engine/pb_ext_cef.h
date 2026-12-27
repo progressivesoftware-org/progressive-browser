@@ -484,27 +484,33 @@ static cef_resource_handler_t *CEF_CALLBACK moz_ext_factory_create(
   memcpy(rel, rel_start, rlen);
   rel[rlen] = '\0';
 
-  // Snapshot matching extension record safely.
-  pb_ext_manifest mcopy;
+  // Snapshot matching extension record safely (heap-allocated because
+  // pb_ext_manifest holds up to PB_EXT_MAX_DNR_RULES rules — Critique #84).
+  pb_ext_manifest *mcopy =
+      (pb_ext_manifest *)calloc(1, sizeof(pb_ext_manifest));
+  if (!mcopy)
+    return &res->base;
   char tok_copy[33] = "";
   int found = 0;
   pthread_mutex_lock(&g_ext_reg.mu);
   int idx = pb_ext_reg_find_locked(uuid);
   if (idx >= 0) {
-    mcopy = g_ext_reg.items[idx].manifest;
+    *mcopy = g_ext_reg.items[idx].manifest;
     snprintf(tok_copy, sizeof(tok_copy), "%s", g_ext_reg.items[idx].cs_token);
     found = 1;
   }
   pthread_mutex_unlock(&g_ext_reg.mu);
-  if (!found)
+  if (!found) {
+    free(mcopy);
     return &res->base;
+  }
 
   // Virtual file 1: /__pb_ext_shim.js (Firefox browser.* + chrome.* bridge)
   if (strcmp(rel, "__pb_ext_shim.js") == 0) {
     char mpath[PATH_MAX + 32];
-    snprintf(mpath, sizeof(mpath), "%s/manifest.json", mcopy.dir);
+    snprintf(mpath, sizeof(mpath), "%s/manifest.json", mcopy->dir);
     char *mtxt = pb_ext_read_file_text(mpath, NULL);
-    char *ltxt = pb_ext_load_locales_text(mcopy.dir, mcopy.default_locale);
+    char *ltxt = pb_ext_load_locales_text(mcopy->dir, mcopy->default_locale);
     pb_engine_policy pol = snapshot_policy();
     char lang[32] = "en-US";
     if (pol.accept_languages[0] != '\0') {
@@ -517,10 +523,11 @@ static cef_resource_handler_t *CEF_CALLBACK moz_ext_factory_create(
       }
     }
     size_t slen = 0;
-    char *js = pb_ext_build_priv_shim_js(mcopy.uuid, mcopy.gecko_id, tok_copy,
+    char *js = pb_ext_build_priv_shim_js(mcopy->uuid, mcopy->gecko_id, tok_copy,
                                          mtxt, ltxt, lang, &slen);
     free(mtxt);
     free(ltxt);
+    free(mcopy);
     if (js) {
       res->data = (uint8_t *)js;
       res->len = slen;
@@ -536,17 +543,17 @@ static cef_resource_handler_t *CEF_CALLBACK moz_ext_factory_create(
     pb_sbuf_init(&html, 512);
     pb_sbuf_append(&html, "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
                           "<script src=\"/__pb_ext_shim.js\"></script></head><body>\n");
-    const char *tattr = mcopy.background_is_module ? " type=\"module\"" : "";
-    for (int i = 0; i < mcopy.background_script_count; ++i) {
-      const char *s = mcopy.background_scripts[i];
+    const char *tattr = mcopy->background_is_module ? " type=\"module\"" : "";
+    for (int i = 0; i < mcopy->background_script_count; ++i) {
+      const char *s = mcopy->background_scripts[i];
       pb_sbuf_append(&html, "<script");
       pb_sbuf_append(&html, tattr);
       pb_sbuf_append(&html, " src=\"/");
       pb_sbuf_append(&html, s[0] == '/' ? (s + 1) : s);
       pb_sbuf_append(&html, "\"></script>\n");
     }
-    if (mcopy.background_service_worker[0] != '\0') {
-      const char *s = mcopy.background_service_worker;
+    if (mcopy->background_service_worker[0] != '\0') {
+      const char *s = mcopy->background_service_worker;
       pb_sbuf_append(&html, "<script");
       pb_sbuf_append(&html, tattr);
       pb_sbuf_append(&html, " src=\"/");
@@ -554,6 +561,7 @@ static cef_resource_handler_t *CEF_CALLBACK moz_ext_factory_create(
       pb_sbuf_append(&html, "\"></script>\n");
     }
     pb_sbuf_append(&html, "</body></html>\n");
+    free(mcopy);
     res->data = (uint8_t *)html.data;
     res->len = html.len;
     res->status_code = 200;
@@ -561,11 +569,14 @@ static cef_resource_handler_t *CEF_CALLBACK moz_ext_factory_create(
     return &res->base;
   }
 
-  if (!pb_zip_is_safe_relpath(rel))
+  if (!pb_zip_is_safe_relpath(rel)) {
+    free(mcopy);
     return &res->base;
+  }
 
   char fpath[PATH_MAX + 520];
-  snprintf(fpath, sizeof(fpath), "%s/%s", mcopy.dir, rel);
+  snprintf(fpath, sizeof(fpath), "%s/%s", mcopy->dir, rel);
+  free(mcopy);
   FILE *f = fopen(fpath, "rb");
   if (!f)
     return &res->base;
@@ -994,8 +1005,8 @@ static void pb_ext_append_header_map_json(pb_sbuf *sb,
 }
 
 // ---- Async Blocking webRequest Interception (TID_IO <-> TID_UI) ------------
-
-#define PB_EXT_MAX_PENDING_WR 32
+// Critique #84: raised concurrent webRequest & StreamFilter limits 4x.
+#define PB_EXT_MAX_PENDING_WR 128
 
 typedef struct pb_ext_wr_slot {
   atomic_int state; // 0=free, 1=waiting, 2=done
@@ -1022,7 +1033,7 @@ static pb_ext_task *pb_ext_make_task(int kind, int slot_idx, uint64_t req_id,
                                      const char *uuid, const char *payload);
 
 // ---- Gecko webRequest.filterResponseData (StreamFilter via CEF ResponseFilter)
-#define PB_EXT_MAX_STREAM_FILTERS 16
+#define PB_EXT_MAX_STREAM_FILTERS 64
 #define PB_EXT_SF_MAX_BYTES (4u * 1024u * 1024u)
 
 typedef struct pb_ext_sf_slot {
@@ -1778,8 +1789,12 @@ static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start) {
     return;
   int is_main = frame->is_main(frame);
 
-  // Snapshot matching extensions (static manifest CS + dynamic registered CS).
-  pb_ext_manifest list[PB_EXT_MAX_LOADED];
+  // Snapshot matching extensions (heap-allocated to avoid stack overflow when
+  // PB_EXT_MAX_DNR_RULES is 4096 — Critique #84).
+  pb_ext_manifest *list =
+      (pb_ext_manifest *)calloc(PB_EXT_MAX_LOADED, sizeof(pb_ext_manifest));
+  if (!list)
+    return;
   char tokens[PB_EXT_MAX_LOADED][33];
   int has_dyn[PB_EXT_MAX_LOADED];
   int count = 0;
@@ -1859,25 +1874,28 @@ static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start) {
     // Execute dynamic content scripts (browser.contentScripts.register /
     // browser.scripting.registerContentScripts).
     if (has_dyn[i]) {
-      pb_ext_dyn_cs dyn_copy[PB_EXT_MAX_DYN_CS];
+      pb_ext_dyn_cs *dyn_copy =
+          (pb_ext_dyn_cs *)calloc(PB_EXT_MAX_DYN_CS, sizeof(pb_ext_dyn_cs));
       int dyn_n = 0;
-      pthread_mutex_lock(&g_ext_reg.mu);
-      int ridx = pb_ext_reg_find_locked(m->uuid);
-      if (ridx >= 0) {
-        const pb_ext_record *rec = &g_ext_reg.items[ridx];
-        for (int d = 0; d < rec->dyn_cs_count && dyn_n < PB_EXT_MAX_DYN_CS; ++d) {
-          const pb_ext_dyn_cs *dc = &rec->dyn_cs[d];
-          int want = is_start ? (dc->run_at == 2) : (dc->run_at != 2);
-          if (!want || (!is_main && !dc->all_frames) ||
-              !pb_ext_dyn_cs_matches_url(dc, url))
-            continue;
-          dyn_copy[dyn_n] = *dc;
-          dyn_copy[dyn_n].js_code = dc->js_code ? strdup(dc->js_code) : NULL;
-          dyn_copy[dyn_n].css_code = dc->css_code ? strdup(dc->css_code) : NULL;
-          dyn_n++;
+      if (dyn_copy) {
+        pthread_mutex_lock(&g_ext_reg.mu);
+        int ridx = pb_ext_reg_find_locked(m->uuid);
+        if (ridx >= 0) {
+          const pb_ext_record *rec = &g_ext_reg.items[ridx];
+          for (int d = 0; d < rec->dyn_cs_count && dyn_n < PB_EXT_MAX_DYN_CS; ++d) {
+            const pb_ext_dyn_cs *dc = &rec->dyn_cs[d];
+            int want = is_start ? (dc->run_at == 2) : (dc->run_at != 2);
+            if (!want || (!is_main && !dc->all_frames) ||
+                !pb_ext_dyn_cs_matches_url(dc, url))
+              continue;
+            dyn_copy[dyn_n] = *dc;
+            dyn_copy[dyn_n].js_code = dc->js_code ? strdup(dc->js_code) : NULL;
+            dyn_copy[dyn_n].css_code = dc->css_code ? strdup(dc->css_code) : NULL;
+            dyn_n++;
+          }
         }
+        pthread_mutex_unlock(&g_ext_reg.mu);
       }
-      pthread_mutex_unlock(&g_ext_reg.mu);
 
       for (int d = 0; d < dyn_n; ++d) {
         pb_ext_dyn_cs *dc = &dyn_copy[d];
@@ -1940,10 +1958,12 @@ static void pb_ext_inject_for_frame(cef_frame_t *frame, int is_start) {
         free(dc->js_code);
         free(dc->css_code);
       }
+      free(dyn_copy);
     }
     free(mtxt);
     free(ltxt);
   }
+  free(list);
 }
 
 static void pb_ext_notify_tab_load(pb_engine_tab *tab, const char *url,

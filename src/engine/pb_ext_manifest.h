@@ -13,12 +13,15 @@
 #include <string.h>
 #include <strings.h>
 
-#define PB_EXT_MAX_BG_SCRIPTS 16
-#define PB_EXT_MAX_CONTENT_SCRIPTS 32
-#define PB_EXT_MAX_CS_ITEMS 16
-#define PB_EXT_MAX_PERMS 32
-#define PB_EXT_MAX_DNR_RULES 512
-#define PB_EXT_MAX_WAR 32
+#define PB_EXT_MAX_BG_SCRIPTS 32
+#define PB_EXT_MAX_CONTENT_SCRIPTS 64
+#define PB_EXT_MAX_CS_ITEMS 32
+#define PB_EXT_MAX_PERMS 64
+// Critique #84: raise MV3 declarativeNetRequest static rule cap 8x above legacy
+// embedded ceilings so full privacy rulesets (uBO / AdGuard / LibRedirect) load
+// without artificial Chromium-style rule truncation.
+#define PB_EXT_MAX_DNR_RULES 4096
+#define PB_EXT_MAX_WAR 64
 
 // ---- Compact Pure-C11 JSON DOM ---------------------------------------------
 

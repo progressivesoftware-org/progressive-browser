@@ -222,6 +222,18 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       }
     }
 
+    // 1c. Granular remote WebFonts policy (#81).
+    if (!is_main_frame &&
+        static_cast<blink::mojom::ResourceType>(request->resource_type) ==
+            blink::mojom::ResourceType::kFontResource &&
+        pb_net_should_block_remote_font(initiator_url.c_str(),
+                                        url.spec().c_str(), PB_RES_FONT,
+                                        &pol_)) {
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content remote WebFonts policy");
+      return;
+    }
+
     // 2. Shared 3-layer image filter: Layer 1 (URL/extension) & Layer 2 (Accept).
     if (is_image && pb_image_filter_is_active(&pol_)) {
       if (pb_image_filter_should_block_url(url.spec().c_str(),
@@ -276,6 +288,9 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     }
     if (pol_.send_gpc) {
       request->headers.SetHeader("Sec-GPC", "1");
+    }
+    if (pb_net_should_inject_upgrade_insecure(url.spec().c_str(), &pol_)) {
+      request->headers.SetHeader("Upgrade-Insecure-Requests", "1");
     }
     if (pol_.trim_referer == 2) {
       request->referrer = GURL();
@@ -364,10 +379,29 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         "Use-As-Dictionary",
         "Origin-Trial",
         "X-Client-Data",
+        "No-Vary-Search",
     };
     for (const char *hdr : kStripHeaders) {
-      if (pb_net_should_strip_response_header(hdr, &pol_)) {
+      if (pb_net_should_strip_response_header(hdr, &pol_) ||
+          pb_net_should_strip_no_vary_search(hdr, &pol_)) {
         response_head->headers->RemoveHeader(hdr);
+      }
+    }
+    // #72: Clamp site-controlled Referrer-Policy relaxation headers.
+    if (pol_.disallow_cross_site_referrer_relax) {
+      if (auto rval = response_head->headers->GetNormalizedHeader("Referrer-Policy")) {
+        if (pb_net_should_clamp_referrer_header_value(rval->c_str(), &pol_)) {
+          response_head->headers->SetHeader(
+              "Referrer-Policy", "strict-origin-when-cross-origin");
+        }
+      }
+    }
+    // #83: Inject defensive baseline CSP on main frames omitting CSP.
+    if (is_main_frame_ && pol_.inject_baseline_csp) {
+      const int has_csp =
+          response_head->headers->HasHeader("Content-Security-Policy") ? 1 : 0;
+      if (const char *bcsp = pb_net_baseline_csp_value(1, has_csp, &pol_)) {
+        response_head->headers->SetHeader("Content-Security-Policy", bcsp);
       }
     }
     // #40: Enforce X-Content-Type-Options: nosniff on subresources.

@@ -1,0 +1,29 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disallow cross-origin Referrer-Policy relaxation (unsafe-url) (#72)
+
+Prevents websites from overriding the browser's default cross-origin referrer
+protection with unsafe-url or no-referrer-when-downgrade (equivalent to
+Firefox's network.http.referer.disallowCrossSiteRelaxingDefault).
+
+--- a/third_party/blink/renderer/platform/weborigin/security_policy.cc
++++ b/third_party/blink/renderer/platform/weborigin/security_policy.cc
+@@ -135,6 +135,19 @@
+     final_referrer_url = get_referrer_origin();
+   }
+ 
++  // Progressive Browser (Critique #72): disallow sites from relaxing cross-origin
++  // Referrer-Policy via unsafe-url / no-referrer-when-downgrade (Arkenfox parity).
++  if ((!base::CommandLine::InitializedForCurrentProcess() ||
++       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-allow-cross-site-referrer-relax")) &&
++      !SecurityOrigin::AreSameOrigin(final_referrer_url, url) &&
++      (referrer_policy_no_default == network::mojom::ReferrerPolicy::kAlways ||
++       referrer_policy_no_default ==
++           network::mojom::ReferrerPolicy::kNoReferrerWhenDowngrade)) {
++    referrer_policy_no_default =
++        network::mojom::ReferrerPolicy::kStrictOriginWhenCrossOrigin;
++  }
++
+   switch (referrer_policy_no_default) {
+     case network::mojom::ReferrerPolicy::kNever:
+       return Referrer(Referrer::NoReferrer(), referrer_policy_no_default);

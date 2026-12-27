@@ -42,6 +42,17 @@ static pb_engine_policy make_default_policy(void) {
   pol.block_mixed_forms = 1;
   pol.mask_os_window_title = 1;
   pol.v8_max_heap_mb = 1024;
+  pol.disallow_cross_site_referrer_relax = 1;
+  pol.disable_disk_code_cache = 1;
+  pol.storage_quota_cap_mb = 512;
+  pol.disable_media_capture_stream = 1;
+  pol.disable_pointer_lock = 1;
+  pol.block_back_hijack_beforeunload = 1;
+  pol.force_allow_paste = 1;
+  pol.force_context_menu = 0;
+  pol.remote_fonts_mode = 1;
+  pol.inject_upgrade_insecure_requests = 1;
+  pol.inject_baseline_csp = 1;
   return pol;
 }
 
@@ -351,6 +362,55 @@ static void test_wave4_critiques_57_to_70(void) {
   assert(pb_net_is_remote_debug_arg("--profile=/home/user/pb") == 0);
 }
 
+static void test_wave5_critiques_71_to_84(void) {
+  pb_engine_policy pol = make_default_policy();
+
+  // #72: Cross-origin Referrer-Policy relaxation header clamping
+  assert(pb_net_should_clamp_referrer_header_value("unsafe-url", &pol) == 1);
+  assert(pb_net_should_clamp_referrer_header_value("no-referrer-when-downgrade", &pol) == 1);
+  assert(pb_net_should_clamp_referrer_header_value("strict-origin-when-cross-origin", &pol) == 0);
+  assert(pb_net_should_clamp_referrer_header_value("no-referrer", &pol) == 0);
+  pol.disallow_cross_site_referrer_relax = 0;
+  assert(pb_net_should_clamp_referrer_header_value("unsafe-url", &pol) == 0);
+  pol.disallow_cross_site_referrer_relax = 1;
+
+  // #73: No-Vary-Search cache-poisoning header stripping
+  assert(pb_net_should_strip_no_vary_search("No-Vary-Search", &pol) == 1);
+  assert(pb_net_should_strip_no_vary_search("no-vary-search", &pol) == 1);
+  assert(pb_net_should_strip_no_vary_search("Cache-Control", &pol) == 0);
+
+  // #81: Granular remote downloadable WebFonts policy (0=all, 1=1P-only, 2=none)
+  pol.remote_fonts_mode = 1;
+  assert(pb_net_should_block_remote_font("https://site.example/",
+                                         "https://cdn.fonts-tracker.net/a.woff2",
+                                         PB_RES_FONT, &pol) == 1);
+  assert(pb_net_should_block_remote_font("https://site.example/",
+                                         "https://static.site.example/a.woff2",
+                                         PB_RES_FONT, &pol) == 0);
+  assert(pb_net_should_block_remote_font("https://site.example/",
+                                         "https://cdn.fonts-tracker.net/a.woff2",
+                                         PB_RES_STYLESHEET, &pol) == 0);
+  pol.remote_fonts_mode = 2;
+  assert(pb_net_should_block_remote_font("https://site.example/",
+                                         "https://static.site.example/a.woff2",
+                                         PB_RES_FONT, &pol) == 1);
+  pol.remote_fonts_mode = 0;
+  assert(pb_net_should_block_remote_font("https://site.example/",
+                                         "https://cdn.fonts-tracker.net/a.woff2",
+                                         PB_RES_FONT, &pol) == 0);
+  pol.remote_fonts_mode = 1;
+
+  // #83: Upgrade-Insecure-Requests: 1 & defensive baseline CSP injection
+  assert(pb_net_should_inject_upgrade_insecure("http://legacy.example/", &pol) == 1);
+  assert(pb_net_should_inject_upgrade_insecure("https://modern.example/", &pol) == 1);
+  assert(pb_net_should_inject_upgrade_insecure("about:config", &pol) == 0);
+  const char *bcsp = pb_net_baseline_csp_value(1, 0, &pol);
+  assert(bcsp != NULL && strstr(bcsp, "object-src 'none'") != NULL &&
+         strstr(bcsp, "base-uri 'none'") != NULL);
+  assert(pb_net_baseline_csp_value(1, 1, &pol) == NULL); // do not overwrite site CSP
+  assert(pb_net_baseline_csp_value(0, 0, &pol) == NULL); // main frame only
+}
+
 int main(void) {
   test_critique_1_local_network_guard();
   test_critique_2_and_3_speculation_nel_altsvc();
@@ -361,6 +421,7 @@ int main(void) {
   test_wave2_critiques_23_to_40();
   test_wave3_critiques_41_to_56();
   test_wave4_critiques_57_to_70();
-  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#70) PASSED!\n");
+  test_wave5_critiques_71_to_84();
+  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#84) PASSED!\n");
   return 0;
 }

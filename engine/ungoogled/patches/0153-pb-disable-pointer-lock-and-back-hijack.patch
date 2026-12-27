@@ -1,0 +1,85 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Pointer Lock, stop pushState Back-hijacking & suppress beforeunload traps (#78, #79)
+
+Blocks PointerLockController::RequestPointerLock by default, downgrades
+non-user-activated history.pushState() calls to replaceState() so scam sites
+cannot hijack the Back button, and honors --pb-disable-beforeunload in Blink
+(covering pure //content/ pb_content as well as CEF).
+
+--- a/third_party/blink/renderer/core/page/pointer_lock_controller.cc
++++ b/third_party/blink/renderer/core/page/pointer_lock_controller.cc
+@@ -25,6 +25,7 @@
+ 
+ #include "third_party/blink/renderer/core/page/pointer_lock_controller.h"
+ 
++#include "base/command_line.h"
+ #include "services/network/public/mojom/web_sandbox_flags.mojom-blink.h"
+ #include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "third_party/blink/public/mojom/input/pointer_lock_result.mojom-blink.h"
+@@ -52,6 +53,13 @@
+ 
+ bool PointerLockController::RequestPointerLock(Element* target,
+                                                ResultCallback callback) {
++  // Progressive Browser (Critique #78): disable Pointer Lock by default to
++  // stop cursor spoofing & clickjacking (--pb-allow-pointer-lock opt-in).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-pointer-lock")) {
++    return false;
++  }
+   if (!target || !target->isConnected() ||
+       document_of_removed_element_while_waiting_for_unlock_ || element_) {
+     return false;
+@@ -72,6 +80,16 @@
+     ScriptPromiseResolver<IDLUndefined>* resolver,
+     Element* target,
+     const PointerLockOptions* options) {
++  // Progressive Browser (Critique #78): disable Pointer Lock by default.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-pointer-lock")) {
++    EnqueueEvent(event_type_names::kPointerlockerror, target);
++    resolver->RejectWithDOMException(
++        DOMExceptionCode::kSecurityError,
++        "Pointer Lock is disabled by Progressive Browser security policy.");
++    return;
++  }
+   if (!target || !target->isConnected() ||
+       document_of_removed_element_while_waiting_for_unlock_) {
+     EnqueueEvent(event_type_names::kPointerlockerror, target);
+--- a/third_party/blink/renderer/core/frame/history.cc
++++ b/third_party/blink/renderer/core/frame/history.cc
+@@ -269,6 +269,13 @@
+               "history.replaceState."),
+           /* discard_duplicates */ true);
+       load_type = WebFrameLoadType::kReplaceCurrentItem;
++    } else if ((!base::CommandLine::InitializedForCurrentProcess() ||
++                !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                    "pb-allow-back-hijack")) &&
++               !LocalFrame::HasTransientUserActivation(window->GetFrame())) {
++      // Progressive Browser (Critique #79): downgrade unactivated pushState()
++      // to replaceState() to prevent Back-button history flooding traps.
++      load_type = WebFrameLoadType::kReplaceCurrentItem;
+     }
+   }
+ 
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -4579,6 +4579,17 @@
+   if (!body())
+     return true;
+ 
++  // Progressive Browser (Critique #79): suppress modal beforeunload traps when
++  // --pb-disable-beforeunload or --disable-beforeunload is active.
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      (base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-disable-beforeunload") ||
++       base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "disable-beforeunload"))) {
++    did_allow_navigation = true;
++    return true;
++  }
++
+   // Prevent re-entrant firing of the beforeunload event.
+   // This can occur if a script within the onbeforeunload handler triggers
+   // window.close(). Without this check, such script would recursively invoke

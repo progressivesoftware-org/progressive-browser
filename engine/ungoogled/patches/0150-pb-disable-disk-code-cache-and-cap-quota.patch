@@ -1,0 +1,124 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable on-disk V8 Code Cache & cap IndexedDB/CacheStorage disk/RAM quota (#74, #75)
+
+Prevents persistent plaintext V8 JS/WASM bytecode caching on disk (eliminating
+script-execution forensics) and caps total/per-origin IndexedDB & CacheStorage
+quotas while removing physical_memory_amount scaling in incognito mode.
+
+--- a/content/browser/code_cache/generated_code_cache_context.cc
++++ b/content/browser/code_cache/generated_code_cache_context.cc
+@@ -11,6 +11,7 @@
+ #include <string>
+ 
+ #include "base/barrier_closure.h"
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+@@ -136,6 +137,25 @@
+                                                    int max_bytes) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++  // Progressive Browser (Critique #74): do not persist compiled V8 JS/WASM
++  // bytecode on disk unless explicitly opted in (--pb-allow-disk-code-cache).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-disk-code-cache")) {
++    base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()})
++        ->PostTask(FROM_HERE,
++                   base::BindOnce(
++                       [](const base::FilePath& root) {
++                         base::DeletePathRecursively(root.AppendASCII("js"));
++                         base::DeletePathRecursively(
++                             root.AppendASCII("webui_js"));
++                         base::DeletePathRecursively(root.AppendASCII("wasm"));
++                         base::DeletePathRecursively(root.AppendASCII("pc"));
++                       },
++                       path));
++    return;
++  }
++
+   int max_bytes_js = max_bytes;
+ 
+   base::FilePath generated_js_code_cache_path = path.AppendASCII("js");
+--- a/storage/browser/quota/quota_settings.cc
++++ b/storage/browser/quota/quota_settings.cc
+@@ -17,6 +17,8 @@
+ #include "base/system/sys_info.h"
+ #include "base/task/thread_pool.h"
+ #include "base/threading/scoped_blocking_call.h"
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
+ #include "build/build_config.h"
+ #include "storage/browser/quota/quota_device_info_helper.h"
+ #include "storage/browser/quota/quota_features.h"
+@@ -32,18 +34,34 @@
+ const double kIncognitoQuotaRatioLowerBound = 0.15;
+ const double kIncognitoQuotaRatioUpperBound = 0.2;
+ 
++int64_t PbGetStorageQuotaCapBytes(int64_t default_mb) {
++  int64_t cap_mb = default_mb;
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-storage-quota-cap-mb")) {
++    int64_t parsed = 0;
++    if (base::StringToInt64(
++            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++                "pb-storage-quota-cap-mb"),
++            &parsed) &&
++        parsed >= 0) {
++      cap_mb = parsed;
++    }
++  }
++  return cap_mb > 0 ? cap_mb * kMBytes : 0;
++}
++
+ QuotaSettings CalculateIncognitoDynamicSettings(
+     uint64_t physical_memory_amount) {
+-  // The incognito pool size is a fraction of the amount of system memory.
+-  double incognito_pool_size_ratio =
+-      kIncognitoQuotaRatioLowerBound +
+-      (base::RandDouble() *
+-       (kIncognitoQuotaRatioUpperBound - kIncognitoQuotaRatioLowerBound));
+-
++  // Progressive Browser (Critique #75): use a fixed constant pool size in
++  // incognito rather than scaling with physical_memory_amount (prevents host
++  // RAM fingerprinting via QuotaExceededError and memory exhaustion DoS).
++  (void)physical_memory_amount;
++  const int64_t cap_bytes = PbGetStorageQuotaCapBytes(256);
+   QuotaSettings settings;
+-  settings.pool_size =
+-      static_cast<int64_t>(physical_memory_amount * incognito_pool_size_ratio);
+-  settings.per_storage_key_quota = settings.pool_size / 3;
++  settings.pool_size = cap_bytes > 0 ? std::min<int64_t>(cap_bytes, 256 * kMBytes)
++                                     : 256 * kMBytes;
++  settings.per_storage_key_quota = std::max<int64_t>(settings.pool_size / 4, 32 * kMBytes);
+   settings.session_only_per_storage_key_quota = settings.per_storage_key_quota;
+   settings.refresh_interval = base::TimeDelta::Max();
+   return settings;
+@@ -131,6 +149,13 @@
+           ? std::min(kTemporaryPoolSizeFixed, pool_size_by_ratio)
+           : pool_size_by_ratio;
+ 
++  // Progressive Browser (Critique #75): cap total & per-origin web storage
++  // quota to prevent IndexedDB/CacheStorage disk-flooding DoS and disk-size
++  // side-channel probing (--pb-storage-quota-cap-mb, default 512 MiB).
++  const int64_t pb_cap = PbGetStorageQuotaCapBytes(512);
++  if (pb_cap > 0) {
++    pool_size = std::min(pool_size, pb_cap);
++  }
+   settings.pool_size = pool_size;
+   settings.should_remain_available =
+       std::min(kShouldRemainAvailableFixed,
+@@ -139,6 +164,11 @@
+       std::min(kMustRemainAvailableFixed,
+                static_cast<int64_t>(total * kMustRemainAvailableRatio));
+   settings.per_storage_key_quota = pool_size * kPerStorageKeyTemporaryRatio;
++  if (pb_cap > 0) {
++    settings.per_storage_key_quota = std::min(
++        settings.per_storage_key_quota,
++        std::max<int64_t>(pb_cap / 4, 64 * kMBytes));
++  }
+   settings.session_only_per_storage_key_quota =
+       std::min(base::RandomizeByPercentage(kMaxSessionOnlyStorageKeyQuota,
+                                            kRandomizedPercentage),

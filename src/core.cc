@@ -366,6 +366,19 @@ struct browser_prefs {
   bool block_mixed_forms = true;
   bool mask_os_window_title = true;
   int v8_max_heap_mb = 1024;
+
+  // Wave 5 Hardening (#71 - #84)
+  bool disallow_cross_site_referrer_relax = true;
+  bool disable_disk_code_cache = true;
+  int storage_quota_cap_mb = 512;
+  bool disable_media_capture_stream = true;
+  bool disable_pointer_lock = true;
+  bool block_back_hijack_beforeunload = true;
+  bool force_allow_paste = true;
+  bool force_context_menu = false;
+  int remote_fonts_mode = 1; // 0=all, 1=first-party, 2=none
+  bool inject_upgrade_insecure_requests = true;
+  bool inject_baseline_csp = true;
 };
 
 struct browser_state {
