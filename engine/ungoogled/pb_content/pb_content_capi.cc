@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "base/command_line.h"
@@ -51,7 +52,12 @@
 
 #if defined(__ANDROID__)
 #include <jni.h>
+#include "base/file_descriptor_store.h"
+#include "base/files/file.h"
+#include "base/files/scoped_file.h"
+#include "base/i18n/icu_util.h"
 #include "base/posix/global_descriptors.h"
+#include "content/public/common/content_descriptor_keys.h"
 #endif
 
 #ifndef PB_CONTENT_PROFILE_NAME
@@ -59,6 +65,50 @@
 #endif
 
 namespace pb_content {
+
+#if defined(__ANDROID__)
+// Pure-FOSS Android APKs ship no Chromium Java classes, therefore
+// base::android::OpenApkAsset() (JNI into org.chromium.base.ApkAssets) must be
+// avoided for icudtl.dat and the V8 startup snapshot. The Android runtime
+// extracts those APK assets to app-private storage and exports
+// PB_ANDROID_ASSETS_DIR; here they are handed to ICU and to content's snapshot
+// loader as real file descriptors before ContentMainRunner::Initialize() runs.
+void InstallAndroidEngineAssets() {
+  const char *dir = std::getenv("PB_ANDROID_ASSETS_DIR");
+  if (!dir || dir[0] == '\0')
+    return;
+  const base::FilePath root(dir);
+
+  // 1. ICU data tables: marking them as mapped makes Chromium's later
+  //    base::i18n::InitializeICU() a successful no-op.
+  base::File icu(root.AppendASCII("icudtl.dat"),
+                 base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (icu.IsValid()) {
+    (void)base::i18n::InitializeICUWithFileDescriptor(
+        icu.TakePlatformFile(), base::MemoryMappedFile::Region::kWholeFile);
+  }
+
+  // 2. V8 startup snapshot: content::LoadV8SnapshotFile() consumes the store
+  //    descriptor before falling back to APK assets.
+  const auto register_snapshot = [&root](const char *file, const char *key) {
+    base::File snapshot(root.AppendASCII(file),
+                        base::File::FLAG_OPEN | base::File::FLAG_READ);
+    if (!snapshot.IsValid())
+      return false;
+    base::FileDescriptorStore::GetInstance().Set(
+        key, base::ScopedFD(snapshot.TakePlatformFile()),
+        base::MemoryMappedFile::Region::kWholeFile);
+    return true;
+  };
+#if defined(__LP64__)
+  register_snapshot("snapshot_blob_64.bin",
+                    content::kV8Snapshot64DataDescriptor);
+#else
+  register_snapshot("snapshot_blob_32.bin",
+                    content::kV8Snapshot32DataDescriptor);
+#endif
+}
+#endif // defined(__ANDROID__)
 
 namespace {
 
@@ -619,6 +669,9 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
                                      const char *profile_dir) {
   if (pb_content::g_initialized)
     return 1;
+#if defined(__ANDROID__)
+  pb_content::InstallAndroidEngineAssets();
+#endif
   if (!base::CommandLine::InitializedForCurrentProcess()) {
     base::CommandLine::Init(argc, argv);
   }

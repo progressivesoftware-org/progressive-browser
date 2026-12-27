@@ -8,13 +8,17 @@
 #include "android_runtime.h"
 
 #include <SDL3/SDL.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <jni.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <future>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -31,6 +35,101 @@ struct jni_frame {
       env->PopLocalFrame(nullptr);
   }
 };
+
+// Pure-FOSS APKs ship zero Chromium Java classes, so Chromium's
+// base::android::OpenApkAsset() (JNI into org.chromium.base.ApkAssets) cannot be
+// used for icudtl.dat / pb_content.pak / V8 snapshots. Extract them from the APK
+// through the NDK AAssetManager into app-private storage instead, then point
+// libpb_content.so at the real files via PB_ANDROID_ASSETS_DIR.
+bool is_engine_asset(const char *name) {
+  if (!name)
+    return false;
+  const std::string_view n(name);
+  if (n.size() > 4 && n.substr(n.size() - 4) == ".pak")
+    return true;
+  return n == "icudtl.dat" || n == "snapshot_blob_64.bin" ||
+         n == "snapshot_blob_32.bin" || n == "v8_context_snapshot_64.bin" ||
+         n == "v8_context_snapshot_32.bin";
+}
+
+bool extract_one_asset(AAssetManager *manager, const char *name,
+                       const std::filesystem::path &dst) {
+  AAsset *asset = AAssetManager_open(manager, name, AASSET_MODE_STREAMING);
+  if (!asset)
+    return false;
+  const off64_t expected = AAsset_getLength64(asset);
+  std::error_code ec;
+  const auto existing = std::filesystem::file_size(dst, ec);
+  if (!ec && static_cast<off64_t>(existing) == expected) {
+    AAsset_close(asset);
+    return true;
+  }
+  bool ok = true;
+  std::FILE *out = std::fopen(dst.c_str(), "wb");
+  if (!out) {
+    AAsset_close(asset);
+    return false;
+  }
+  std::vector<char> buffer(1u << 16);
+  off64_t total = 0;
+  for (;;) {
+    const int got = AAsset_read(asset, buffer.data(), buffer.size());
+    if (got < 0) {
+      ok = false;
+      break;
+    }
+    if (got == 0)
+      break;
+    if (std::fwrite(buffer.data(), 1, static_cast<size_t>(got), out) !=
+        static_cast<size_t>(got)) {
+      ok = false;
+      break;
+    }
+    total += got;
+  }
+  if (std::fclose(out) != 0)
+    ok = false;
+  AAsset_close(asset);
+  if (ok && total != expected)
+    ok = false;
+  if (!ok)
+    std::filesystem::remove(dst, ec);
+  return ok;
+}
+
+// Returns the extraction directory (empty on failure).
+std::filesystem::path prepare_engine_assets(
+    JNIEnv *env, jobject activity, const std::filesystem::path &files_root) {
+  const auto dir = files_root / "pb-assets";
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (!activity || !env)
+    return {};
+  jclass activity_class = env->GetObjectClass(activity);
+  if (!activity_class)
+    return {};
+  const jmethodID get_assets = env->GetMethodID(
+      activity_class, "getAssets", "()Landroid/content/res/AssetManager;");
+  jobject java_manager =
+      get_assets ? env->CallObjectMethod(activity, get_assets) : nullptr;
+  if (!java_manager || env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return {};
+  }
+  AAssetManager *manager = AAssetManager_fromJava(env, java_manager);
+  if (!manager)
+    return {};
+  AAssetDir *root = AAssetManager_openDir(manager, "");
+  if (!root)
+    return {};
+  while (const char *name = AAssetDir_getNextFileName(root)) {
+    if (!is_engine_asset(name))
+      continue;
+    (void)extract_one_asset(manager, name, dir / name);
+  }
+  AAssetDir_close(root);
+  return dir;
+}
 
 bool verify_android_chain(const unsigned char *const *certificates,
                           const size_t *sizes, size_t count, const char *host,
@@ -202,6 +301,15 @@ extern "C" int pb_android_initialize(void) {
       dl_dir = ext_dl;
   }
   setenv("PB_ANDROID_DOWNLOADS_DIR", dl_dir.c_str(), 1);
+
+  // Extract engine assets (pb_content.pak, icudtl.dat, V8 snapshots) shipped in
+  // the APK to app-private storage so libpb_content.so can mmap real files.
+  if (jobject assets_activity =
+          static_cast<jobject>(SDL_GetAndroidActivity())) {
+    const auto assets = prepare_engine_assets(jni.env, assets_activity, root);
+    if (!assets.empty())
+      setenv("PB_ANDROID_ASSETS_DIR", assets.c_str(), 1);
+  }
 
   // Extract incoming ACTION_VIEW HTTP/HTTPS Intent URL (when opened as default
   // browser or via external app link). Reject non-HTTP(S) schemes cleanly.

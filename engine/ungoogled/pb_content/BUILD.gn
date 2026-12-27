@@ -45,6 +45,7 @@ repack("pb_content_pak") {
 
 _pb_content_deps = [
   "//base",
+  "//base:i18n",
   "//components/input",
   "//components/viz/common",
   "//content/public/app",

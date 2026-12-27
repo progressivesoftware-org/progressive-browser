@@ -26,7 +26,6 @@
 #include "ui/gfx/image/image.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/android/apk_assets.h"
 #include "base/base_paths_android.h"
 #endif
 
@@ -313,25 +312,28 @@ void PbContentMainDelegate::InitializeResourceBundle() {
     return;
 
 #if BUILDFLAG(IS_ANDROID)
-  base::MemoryMappedFile::Region pak_region =
-      base::MemoryMappedFile::Region::kWholeFile;
-  int pak_fd =
-      base::android::OpenApkAsset("assets/pb_content.pak", &pak_region);
-  if (pak_fd >= 0) {
-    base::File android_pak(pak_fd);
-    ui::ResourceBundle::InitSharedInstanceWithPakFileRegion(
-        android_pak.Duplicate(), pak_region);
-    ui::ResourceBundle::GetSharedInstance().AddDataPackFromFileRegion(
-        std::move(android_pak), pak_region, ui::k100Percent);
-    return;
+  // Pure-FOSS native-only APKs carry no Chromium Java classes, so
+  // base::android::OpenApkAsset() (JNI into org.chromium.base.ApkAssets) must not
+  // be used here: the APK assets are extracted to app-private storage by the
+  // Android runtime and announced via PB_ANDROID_ASSETS_DIR.
+  base::FilePath pak_path;
+  if (const char *assets = std::getenv("PB_ANDROID_ASSETS_DIR");
+      assets && assets[0] != '\0') {
+    base::FilePath cand = base::FilePath(assets).AppendASCII("pb_content.pak");
+    if (base::PathExists(cand))
+      pak_path = cand;
   }
-  base::FilePath app_data;
-  if (base::PathService::Get(base::DIR_ANDROID_APP_DATA, &app_data)) {
-    base::FilePath cand =
-        app_data.AppendASCII("paks").AppendASCII("pb_content.pak");
-    if (base::PathExists(cand)) {
-      ui::ResourceBundle::InitSharedInstanceWithPakPath(cand);
+  if (pak_path.empty()) {
+    base::FilePath app_data;
+    if (base::PathService::Get(base::DIR_ANDROID_APP_DATA, &app_data)) {
+      base::FilePath cand =
+          app_data.AppendASCII("paks").AppendASCII("pb_content.pak");
+      if (base::PathExists(cand))
+        pak_path = cand;
     }
+  }
+  if (!pak_path.empty()) {
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(pak_path);
   }
 #else
   base::FilePath pak_path;
