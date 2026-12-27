@@ -17,15 +17,6 @@ error/keepalive telemetry reporting by default.
  
  // Enables a discard operation on WebContents to free associated resources.
  // Eliminates the need to destroy the WebContents object to free its resources.
-@@ -422,7 +422,7 @@
- // by the flag in RuntimeEnabledFeatures on the blink side. See also
- // the use of kSetOnlyIfOverridden in content/child/runtime_features.cc.
- // We enable it here by default to support use in origin trials.
--BASE_FEATURE(kFedCm, base::FEATURE_ENABLED_BY_DEFAULT);
-+BASE_FEATURE(kFedCm, base::FEATURE_DISABLED_BY_DEFAULT);
- 
- // Enables RPs to enhance autofill with federated accounts fetched by the FedCM
- // API.
 @@ -444,7 +444,7 @@
  // flag in RuntimeEnabledFeatures on the blink side. See also the use of
  // kSetOnlyIfOverridden in content/child/runtime_features.cc. We enable it here
