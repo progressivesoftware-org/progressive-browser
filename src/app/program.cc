@@ -189,10 +189,28 @@ struct program {
     state.tls_backend_name = ec.tls_backend_name;
     if (!state.engine_has_js)
       state.prefs.javascript_enabled = false;
-    if (state.is_android && !loaded_profile) {
-      if (!opts.density)
-        state.density = ui_density::touch;
-      state.show_bookmarks_bar = false;
+    if (state.is_android) {
+      pb_platform_install_mobile_hooks();
+      if (const char *dl = std::getenv("PB_ANDROID_DOWNLOADS_DIR");
+          dl && dl[0] != '\0' && state.prefs.downloads_dir == "~/Downloads") {
+        state.prefs.downloads_dir = dl;
+      }
+      if (!loaded_profile) {
+        if (!opts.density)
+          state.density = ui_density::touch;
+        state.show_bookmarks_bar = false;
+        if (!state.engine_has_js) {
+          state.prefs.default_zoom_percent = 125;
+          for (tab &t : state.tabs)
+            t.zoom_percent = 125;
+        }
+      }
+      if (opts.initial_url.empty()) {
+        if (const char *lurl = std::getenv("PB_ANDROID_LAUNCH_URL");
+            lurl && lurl[0] != '\0') {
+          navigate_active(lurl);
+        }
+      }
     }
     sync_engine_policy();
     if (state.engine_has_extensions) {
@@ -494,6 +512,7 @@ struct program {
     state.app_menu_open = false;
     state.identity_popup_open = false;
     state.downloads_popup_open = false;
+    state.tab_tray_open = false;
     state.ext_menu_open = false;
     if (!state.active_ext_popup_uuid.empty()) {
       engine.close_extension_popup();
@@ -504,6 +523,7 @@ struct program {
     state.context_menu = {};
     state.forced_preview_tab.reset();
     state.active_prefs_dialog = prefs_dialog::none;
+    pb_platform_set_text_input(0);
   }
 
   static std::string json_escape(std::string_view s) {
@@ -1129,14 +1149,57 @@ struct program {
               dismiss_overlays();
               state.downloads_popup_open = next;
             },
+            [&](const toggle_tab_tray &) {
+              const bool next = !state.tab_tray_open;
+              dismiss_overlays();
+              state.tab_tray_open = next;
+            },
+            [&](const toggle_pref_android_bottom_bar &) {
+              state.prefs.android_bottom_toolbar =
+                  !state.prefs.android_bottom_toolbar;
+              state.privacy_feedback =
+                  state.prefs.android_bottom_toolbar
+                      ? "Android bottom mobile toolbar enabled (Fenix layout)."
+                      : "Desktop top toolbar layout enabled on Android.";
+              mark_dirty();
+            },
+            [&](const android_back &) {
+              const bool had_overlay =
+                  state.tab_tray_open || state.app_menu_open ||
+                  state.identity_popup_open || state.downloads_popup_open ||
+                  state.ext_menu_open || !state.active_ext_popup_uuid.empty() ||
+                  state.urlbar_open || state.context_menu.open() ||
+                  state.active_prefs_dialog != prefs_dialog::none ||
+                  state.find.open ||
+                  state.active_sidebar_panel != sidebar_panel::none;
+              if (had_overlay) {
+                dismiss_overlays();
+                state.find.open = false;
+                state.active_sidebar_panel = sidebar_panel::none;
+                scene.clearFocus();
+                return;
+              }
+              if (const tab *active = state.current_tab()) {
+                if (active->can_go_back()) {
+                  apply_request(go_back{});
+                  return;
+                }
+                if (is_internal_page(active->url) && state.tabs.size() > 1) {
+                  apply_request(close_tab{active->id});
+                  return;
+                }
+              }
+            },
             [&](const open_urlbar &) {
               dismiss_overlays();
               state.urlbar_open = true;
               scene.focus(scene.root().url_input());
+              pb_platform_set_text_input(1);
             },
             [&](const close_urlbar &) {
               state.urlbar_open = false;
               scene.clearFocus();
+              pb_platform_set_text_input(0);
             },
             [&](const open_tab_context_menu &r) {
               dismiss_overlays();
@@ -2941,6 +3004,12 @@ struct program {
   }
 
   void before_frame() {
+    if (pb_platform_consume_bg_flush())
+      flush_profile();
+    if (pb_platform_consume_android_back())
+      apply_request(android_back{});
+    if (const int pinch = pb_platform_consume_pinch_steps(); pinch != 0)
+      apply_request(zoom_change{pinch * 10});
     engine.pump();
     for (const request &one : queue.drain())
       apply_request(one);
@@ -2954,6 +3023,8 @@ struct program {
     const auto &bounds = scene.root().fState.fBounds;
     const float w = bounds.width() > 1.0f ? bounds.width() : initial_width;
     const float h = bounds.height() > 1.0f ? bounds.height() : initial_height;
+    pb_platform_get_safe_insets(h, &state.safe_inset_top,
+                                &state.safe_inset_bottom);
     const bool new_frame = scene.root().sync(state, &engine, w, h, &queue);
     if (new_frame)
       scene.repaintAll();

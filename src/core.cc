@@ -390,6 +390,9 @@ struct browser_prefs {
   bool disable_cross_tab_sync = false;
   bool disable_fullscreen_api = false;
   bool disable_video_pip = true;
+
+  // Android / Mobile UX preferences
+  bool android_bottom_toolbar = true;
 };
 
 struct browser_state {
@@ -470,7 +473,10 @@ struct browser_state {
   bool app_menu_open = false;
   bool identity_popup_open = false;
   bool downloads_popup_open = false;
+  bool tab_tray_open = false;
   bool urlbar_open = false;
+  float safe_inset_top = 0.0f;
+  float safe_inset_bottom = 0.0f;
   int active_cursor_type = 0;
   std::string urlbar_query;
   std::optional<tab_id> forced_preview_tab;

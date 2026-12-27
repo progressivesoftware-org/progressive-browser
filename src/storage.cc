@@ -758,6 +758,8 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.disable_fullscreen_api = *v->as_bool();
     if (const auto *v = root->get("disable_video_pip"); v && v->as_bool())
       state.prefs.disable_video_pip = *v->as_bool();
+    if (const auto *v = root->get("android_bottom_toolbar"); v && v->as_bool())
+      state.prefs.android_bottom_toolbar = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -1074,7 +1076,8 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"disable_cookie_store\": " + bstr(state.prefs.disable_cookie_store) + ",\n";
   prefs_json += "  \"disable_cross_tab_sync\": " + bstr(state.prefs.disable_cross_tab_sync) + ",\n";
   prefs_json += "  \"disable_fullscreen_api\": " + bstr(state.prefs.disable_fullscreen_api) + ",\n";
-  prefs_json += "  \"disable_video_pip\": " + bstr(state.prefs.disable_video_pip) + "\n";
+  prefs_json += "  \"disable_video_pip\": " + bstr(state.prefs.disable_video_pip) + ",\n";
+  prefs_json += "  \"android_bottom_toolbar\": " + bstr(state.prefs.android_bottom_toolbar) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

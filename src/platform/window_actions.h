@@ -31,6 +31,16 @@ void pb_window_set_title(const char *utf8);
 void pb_window_set_cursor(int cursor_kind);
 void pb_clipboard_set_text(const char *utf8);
 
+// Cross-platform SDL3 mobile/Android lifecycle, Back gesture, pinch-to-zoom,
+// software keyboard (IME), and notch/edge-to-edge safe-area hooks.
+void pb_platform_install_mobile_hooks(void);
+int pb_platform_consume_bg_flush(void);
+int pb_platform_consume_android_back(void);
+int pb_platform_consume_pinch_steps(void);
+void pb_platform_set_text_input(int active);
+void pb_platform_get_safe_insets(float logical_h, float *out_top,
+                                 float *out_bottom);
+
 #ifdef __cplusplus
 }
 #endif

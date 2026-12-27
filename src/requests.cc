@@ -66,6 +66,9 @@ struct set_sidebar_panel {
 struct toggle_app_menu {};
 struct toggle_identity_popup {};
 struct toggle_downloads_popup {};
+struct toggle_tab_tray {};
+struct android_back {};
+struct toggle_pref_android_bottom_bar {};
 struct open_urlbar {};
 struct close_urlbar {};
 struct open_tab_context_menu {
@@ -485,7 +488,10 @@ using request = spl::variant<
     clear_all_site_data,
     window_minimize,
     window_maximize,
-    window_close>;
+    window_close,
+    toggle_tab_tray,
+    android_back,
+    toggle_pref_android_bottom_bar>;
 
 class requests {
 public:

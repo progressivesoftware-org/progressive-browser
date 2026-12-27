@@ -877,9 +877,18 @@ static const char *nojs_hit_link_locked(const pb_engine_tab *t, int x, int y) {
   if (y < 30)
     return NULL;
   int dy = y + t->scroll_y;
+  // Exact bounding box hit first.
   for (int i = 0; i < t->link_count; ++i) {
     const pb_nojs_hitlink *hl = &t->links[i];
     if (x >= hl->x0 && x <= hl->x1 && dy >= hl->y0 && dy <= hl->y1)
+      return hl->href;
+  }
+  // Touch-friendly +-6px vertical slop fallback so tapping small links on
+  // mobile screens reliably hits the intended anchor.
+  for (int i = 0; i < t->link_count; ++i) {
+    const pb_nojs_hitlink *hl = &t->links[i];
+    if (x >= hl->x0 - 4 && x <= hl->x1 + 4 &&
+        dy >= hl->y0 - 6 && dy <= hl->y1 + 6)
       return hl->href;
   }
   return NULL;

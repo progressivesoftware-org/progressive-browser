@@ -4,6 +4,7 @@
 #include "platform/window_actions.h"
 
 #include <SDL3/SDL.h>
+#include <stdatomic.h>
 
 static SDL_Window *primary_window(void) {
   int count = 0;
@@ -91,4 +92,163 @@ void pb_window_set_cursor(int cursor_kind) {
 void pb_clipboard_set_text(const char *utf8) {
   if (utf8)
     SDL_SetClipboardText(utf8);
+}
+
+static atomic_int g_mobile_hooks_installed = 0;
+static atomic_int g_bg_flush_pending = 0;
+static atomic_int g_android_back_pending = 0;
+static atomic_int g_pinch_zoom_steps = 0;
+
+// Lightweight 2-finger pinch tracker (normalized 0..1 SDL touch coordinates).
+typedef struct pb_touch_pt {
+  int active;
+  SDL_FingerID id;
+  float x;
+  float y;
+} pb_touch_pt;
+
+static pb_touch_pt g_fingers[2] = {{0}, {0}};
+static float g_pinch_anchor_dist2 = 0.0f;
+
+static bool SDLCALL pb_mobile_event_watch(void *userdata, SDL_Event *ev) {
+  (void)userdata;
+  if (!ev)
+    return true;
+  switch (ev->type) {
+  case SDL_EVENT_WILL_ENTER_BACKGROUND:
+  case SDL_EVENT_DID_ENTER_BACKGROUND:
+  case SDL_EVENT_LOW_MEMORY:
+    atomic_store(&g_bg_flush_pending, 1);
+    break;
+  case SDL_EVENT_KEY_DOWN:
+    if (ev->key.scancode == SDL_SCANCODE_AC_BACK) {
+      atomic_store(&g_android_back_pending, 1);
+    }
+    break;
+  case SDL_EVENT_FINGER_DOWN: {
+    for (int i = 0; i < 2; ++i) {
+      if (!g_fingers[i].active) {
+        g_fingers[i].active = 1;
+        g_fingers[i].id = ev->tfinger.fingerID;
+        g_fingers[i].x = ev->tfinger.x;
+        g_fingers[i].y = ev->tfinger.y;
+        break;
+      }
+    }
+    if (g_fingers[0].active && g_fingers[1].active) {
+      float dx = g_fingers[0].x - g_fingers[1].x;
+      float dy = g_fingers[0].y - g_fingers[1].y;
+      g_pinch_anchor_dist2 = dx * dx + dy * dy;
+    }
+    break;
+  }
+  case SDL_EVENT_FINGER_UP:
+#ifdef SDL_EVENT_FINGER_CANCELED
+  case SDL_EVENT_FINGER_CANCELED:
+#endif
+  {
+    for (int i = 0; i < 2; ++i) {
+      if (g_fingers[i].active && g_fingers[i].id == ev->tfinger.fingerID) {
+        g_fingers[i].active = 0;
+      }
+    }
+    g_pinch_anchor_dist2 = 0.0f;
+    break;
+  }
+  case SDL_EVENT_FINGER_MOTION: {
+    for (int i = 0; i < 2; ++i) {
+      if (g_fingers[i].active && g_fingers[i].id == ev->tfinger.fingerID) {
+        g_fingers[i].x = ev->tfinger.x;
+        g_fingers[i].y = ev->tfinger.y;
+      }
+    }
+    if (g_fingers[0].active && g_fingers[1].active && g_pinch_anchor_dist2 > 0.002f) {
+      float dx = g_fingers[0].x - g_fingers[1].x;
+      float dy = g_fingers[0].y - g_fingers[1].y;
+      float dist2 = dx * dx + dy * dy;
+      if (dist2 >= g_pinch_anchor_dist2 * 1.25f) {
+        atomic_fetch_add(&g_pinch_zoom_steps, 1);
+        g_pinch_anchor_dist2 = dist2;
+      } else if (dist2 <= g_pinch_anchor_dist2 * 0.78f && dist2 > 0.002f) {
+        atomic_fetch_sub(&g_pinch_zoom_steps, 1);
+        g_pinch_anchor_dist2 = dist2;
+      }
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  return true;
+}
+
+void pb_platform_install_mobile_hooks(void) {
+  int expected = 0;
+  if (atomic_compare_exchange_strong(&g_mobile_hooks_installed, &expected, 1)) {
+    SDL_AddEventWatch(pb_mobile_event_watch, NULL);
+  }
+}
+
+int pb_platform_consume_bg_flush(void) {
+  return atomic_exchange(&g_bg_flush_pending, 0);
+}
+
+int pb_platform_consume_android_back(void) {
+  return atomic_exchange(&g_android_back_pending, 0);
+}
+
+int pb_platform_consume_pinch_steps(void) {
+  return atomic_exchange(&g_pinch_zoom_steps, 0);
+}
+
+void pb_platform_set_text_input(int active) {
+#if defined(__ANDROID__)
+  SDL_Window *win = primary_window();
+  if (!win)
+    return;
+  if (active) {
+    if (!SDL_TextInputActive(win))
+      SDL_StartTextInput(win);
+  } else {
+    if (SDL_TextInputActive(win))
+      SDL_StopTextInput(win);
+  }
+#else
+  (void)active;
+#endif
+}
+
+void pb_platform_get_safe_insets(float logical_h, float *out_top,
+                                 float *out_bottom) {
+  if (out_top)
+    *out_top = 0.0f;
+  if (out_bottom)
+    *out_bottom = 0.0f;
+#if defined(__ANDROID__)
+  SDL_Window *win = primary_window();
+  if (!win || logical_h <= 1.0f)
+    return;
+  int win_w = 0, win_h = 0;
+  SDL_Rect safe;
+  SDL_zero(safe);
+  if (SDL_GetWindowSize(win, &win_w, &win_h) && win_h > 0 &&
+      SDL_GetWindowSafeArea(win, &safe) && safe.h > 0) {
+    const float scale = logical_h / (float)win_h;
+    float top = (safe.y > 0 ? (float)safe.y : 0.0f) * scale;
+    float bottom = (float)(win_h - (safe.y + safe.h)) * scale;
+    if (bottom < 0.0f)
+      bottom = 0.0f;
+    // Clamp sanity bounds in case a driver reports bogus insets.
+    if (top > logical_h * 0.25f)
+      top = 0.0f;
+    if (bottom > logical_h * 0.25f)
+      bottom = 0.0f;
+    if (out_top)
+      *out_top = top;
+    if (out_bottom)
+      *out_bottom = bottom;
+  }
+#else
+  (void)logical_h;
+#endif
 }

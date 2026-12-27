@@ -181,14 +181,63 @@ extern "C" int pb_android_initialize(void) {
   const std::filesystem::path root(files);
   const auto config = root / "config";
   const auto state = root / "state";
+  const auto internal_dl = root / "Downloads";
   std::filesystem::create_directories(config, ec);
   std::filesystem::create_directories(state, ec);
   std::filesystem::create_directories(cache, ec);
+  std::filesystem::create_directories(internal_dl, ec);
   if (setenv("HOME", files, 1) != 0 ||
       setenv("XDG_CONFIG_HOME", config.c_str(), 1) != 0 ||
       setenv("XDG_STATE_HOME", state.c_str(), 1) != 0 ||
       setenv("XDG_CACHE_HOME", cache, 1) != 0)
     return 0;
+
+  // Prefer app-scoped external storage Downloads directory so downloaded files
+  // are visible to Android file managers without legacy storage permissions.
+  std::filesystem::path dl_dir = internal_dl;
+  if (const char *ext = SDL_GetAndroidExternalStoragePath(); ext && ext[0]) {
+    const auto ext_dl = std::filesystem::path(ext) / "Downloads";
+    std::filesystem::create_directories(ext_dl, ec);
+    if (!ec)
+      dl_dir = ext_dl;
+  }
+  setenv("PB_ANDROID_DOWNLOADS_DIR", dl_dir.c_str(), 1);
+
+  // Extract incoming ACTION_VIEW HTTP/HTTPS Intent URL (when opened as default
+  // browser or via external app link). Reject non-HTTP(S) schemes cleanly.
+  if (jobject activity = static_cast<jobject>(SDL_GetAndroidActivity())) {
+    JNIEnv *env = jni.env;
+    jclass act_cls = env->GetObjectClass(activity);
+    jmethodID get_intent =
+        act_cls ? env->GetMethodID(act_cls, "getIntent",
+                                   "()Landroid/content/Intent;")
+                : nullptr;
+    jobject intent =
+        get_intent ? env->CallObjectMethod(activity, get_intent) : nullptr;
+    if (intent && !env->ExceptionCheck()) {
+      jclass intent_cls = env->GetObjectClass(intent);
+      jmethodID get_data_str =
+          intent_cls ? env->GetMethodID(intent_cls, "getDataString",
+                                        "()Ljava/lang/String;")
+                     : nullptr;
+      auto jurl =
+          get_data_str
+              ? static_cast<jstring>(env->CallObjectMethod(intent, get_data_str))
+              : nullptr;
+      if (jurl && !env->ExceptionCheck()) {
+        const char *utf = env->GetStringUTFChars(jurl, nullptr);
+        if (utf) {
+          if (std::strncmp(utf, "https://", 8) == 0 ||
+              std::strncmp(utf, "http://", 7) == 0) {
+            setenv("PB_ANDROID_LAUNCH_URL", utf, 1);
+          }
+          env->ReleaseStringUTFChars(jurl, utf);
+        }
+      }
+    }
+    if (env->ExceptionCheck())
+      env->ExceptionClear();
+  }
   return 1;
 }
 
