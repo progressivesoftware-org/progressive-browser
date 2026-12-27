@@ -161,6 +161,14 @@ static pb_engine_policy g_policy = {
     .strip_3p_etag = 1,
     .enforce_coop_same_origin = 0,
     .block_url_credentials = 1,
+    .tls_min_1_3 = 0,
+    .cookie_max_days = 7,
+    .disable_shared_array_buffer = 1,
+    .disable_wasm_simd_gc = 0,
+    .disable_media_preload = 1,
+    .block_mixed_forms = 1,
+    .mask_os_window_title = 1,
+    .v8_max_heap_mb = 1024,
     .profile_key_file = "",
 };
 
@@ -373,6 +381,8 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-disable-storage-quota-mask");
     append_switch(command_line, "pb-allow-visited-links");
     append_switch(command_line, "pb-disable-media-cap-mask");
+    append_switch(command_line, "pb-disable-history-clamp");
+    append_switch(command_line, "pb-allow-local-font-src");
   }
   // Block 1 Chromium Critique hardening switches (#2, #3, #4).
   if (!pol.block_speculation_prefetch)
@@ -409,15 +419,45 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch(command_line, "pb-allow-storage-access-api");
   if (!pol.block_clipboard_read)
     append_switch(command_line, "pb-allow-clipboard-read");
+  // Wave 4 (#59, #61, #63, #65, #66, #67, #68, #70).
+  {
+    char days_buf[16] = "";
+    snprintf(days_buf, sizeof(days_buf), "%d", pol.cookie_max_days);
+    append_switch_value(command_line, "pb-cookie-max-days", days_buf);
+  }
+  if (pol.fp_spoof_timezone_utc)
+    append_switch(command_line, "pb-spoof-timezone-utc");
+  if (pol.tls_min_1_3)
+    append_switch_value(command_line, "ssl-version-min", "tls1.3");
+  if (pol.disable_shared_array_buffer)
+    append_switch(command_line, "pb-disable-shared-array-buffer");
+  if (pol.disable_media_preload)
+    append_switch(command_line, "pb-disable-media-preload");
+  if (!pol.block_mixed_forms)
+    append_switch(command_line, "pb-allow-mixed-forms");
+  if (pol.mask_os_window_title)
+    append_switch(command_line, "pb-disable-dbus-powersave");
   if (pol.fp_resist_fingerprinting) {
     append_switch(command_line, "fingerprinting-client-rects-noise");
     append_switch(command_line, "fingerprinting-canvas-measuretext-noise");
     if (pol.fp_canvas_noise)
       append_switch(command_line, "fingerprinting-canvas-image-data-noise");
   }
-  // Block 5 (#19): Global JIT/WebGL disable switches when no allowlist is set.
-  if (pol.jit_default_disabled && pol.jit_allowlist[0] == '\0')
-    append_switch_value(command_line, "js-flags", "--jitless --no-expose-wasm");
+  // Block 5 (#19) & Wave 4 (#65, #70): Compose V8 --js-flags cleanly.
+  {
+    char js_flags[256] = "";
+    if (pol.jit_default_disabled && pol.jit_allowlist[0] == '\0')
+      snprintf(js_flags, sizeof(js_flags), "--jitless --no-expose-wasm");
+    else if (pol.disable_wasm_simd_gc)
+      snprintf(js_flags, sizeof(js_flags), "--no-wasm-simd --no-wasm-gc");
+    if (pol.v8_max_heap_mb > 0) {
+      size_t cur = strlen(js_flags);
+      snprintf(js_flags + cur, sizeof(js_flags) - cur, "%s--max-old-space-size=%d",
+               cur > 0 ? " " : "", pol.v8_max_heap_mb);
+    }
+    if (js_flags[0] != '\0')
+      append_switch_value(command_line, "js-flags", js_flags);
+  }
   if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
     append_switch(command_line, "disable-webgl");
     append_switch(command_line, "disable-webgl2");
@@ -443,7 +483,9 @@ static void CEF_CALLBACK app_on_before_command_line(
            "FedCm,FedCmEmbedderInitiatedLogin,EmailVerificationProtocol,"
            "ServiceWorkerAutoPreload,"
            "ServiceWorkerBackgroundUpdateForRegisteredStorageKeys,"
-           "MaintainConnectionsOnIpv6TempAddrChange%s",
+           "MaintainConnectionsOnIpv6TempAddrChange,"
+           "AddAutomaticWithDohFallbackMode,TLSTrustAnchorIDs,"
+           "NonMtcTrustAnchorIDs%s",
            getenv("WAYLAND_DISPLAY") != NULL ? "Vulkan," : "",
            pol.block_speculation_prefetch
                ? ",PrefetchUseContentRefactor,Prerender2,"

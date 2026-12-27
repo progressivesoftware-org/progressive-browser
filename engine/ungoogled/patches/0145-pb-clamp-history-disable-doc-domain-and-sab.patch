@@ -1,0 +1,72 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Clamp history.length, disable document.domain & gate SharedArrayBuffer under COOP/COEP (#64, #65)
+
+Cap window.history.length to 2 under RFP (Tor/Mullvad parity), disable legacy
+document.domain Same-Origin Policy relaxation, and gate SharedArrayBuffer
+exposure via --pb-disable-shared-array-buffer.
+
+--- a/third_party/blink/renderer/core/frame/history.cc
++++ b/third_party/blink/renderer/core/frame/history.cc
+@@ -25,6 +25,9 @@
+ 
+ #include "third_party/blink/renderer/core/frame/history.h"
+ 
++#include <algorithm>
++#include "base/command_line.h"
++
+ #include <optional>
+ 
+ #include "base/time/time.h"
+@@ -72,7 +75,12 @@
+     return 0;
+   }
+ 
+-  return DomWindow()->GetFrame()->Client()->BackForwardLength();
++  const unsigned len = DomWindow()->GetFrame()->Client()->BackForwardLength();
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-history-clamp")) {
++    return std::min(len, 2u);
++  }
++  return len;
+ }
+ 
+ ScriptValue History::state(ScriptState* script_state,
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -29,6 +29,8 @@
+ 
+ #include "third_party/blink/renderer/core/dom/document.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
+@@ -7007,6 +7009,12 @@
+ void Document::setDomain(const String& raw_domain,
+                          ExceptionState& exception_state) {
+   UseCounter::Count(*this, WebFeature::kDocumentSetDomain);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-document-domain")) {
++    exception_state.ThrowSecurityError(
++        "document.domain relaxation is disabled by Progressive Browser policy.");
++    return;
++  }
+ 
+   if (!dom_window_) {
+     exception_state.ThrowSecurityError(
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -2718,6 +2718,12 @@
+ }
+ 
+ bool LocalDOMWindow::CrossOriginIsolatedCapability() const {
++  // Progressive Browser (#65): block SharedArrayBuffer timer-clamping bypass
++  // even when sites send COOP+COEP headers.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-shared-array-buffer")) {
++    return false;
++  }
+   // When crossOriginIsolation is enabled by DocumentIsolationPolicy, it ignores
+   // the restriction placed on COI capability by the CrossOriginIsolated
+   // permission policy. This is because the permission policy is necessary for

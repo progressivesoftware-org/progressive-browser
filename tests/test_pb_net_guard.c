@@ -34,6 +34,14 @@ static pb_engine_policy make_default_policy(void) {
   pol.strip_3p_etag = 1;
   pol.enforce_coop_same_origin = 0;
   pol.block_url_credentials = 1;
+  pol.tls_min_1_3 = 0;
+  pol.cookie_max_days = 7;
+  pol.disable_shared_array_buffer = 1;
+  pol.disable_wasm_simd_gc = 0;
+  pol.disable_media_preload = 1;
+  pol.block_mixed_forms = 1;
+  pol.mask_os_window_title = 1;
+  pol.v8_max_heap_mb = 1024;
   return pol;
 }
 
@@ -325,6 +333,24 @@ static void test_wave3_critiques_41_to_56(void) {
   assert(pb_net_clipboard_has_pastejack_payload("normal copied text") == 0);
 }
 
+static void test_wave4_critiques_57_to_70(void) {
+  pb_engine_policy pol = make_default_policy();
+
+  // #67: Hard-block HTTPS -> HTTP mixed-content form submissions
+  assert(pb_net_is_mixed_form_action("https://bank.example/login",
+                                     "http://bank.example/submit", &pol) == 1);
+  assert(pb_net_is_mixed_form_action("https://bank.example/login",
+                                     "https://bank.example/submit", &pol) == 0);
+  assert(pb_net_is_mixed_form_action("http://local.example/login",
+                                     "http://local.example/submit", &pol) == 0);
+
+  // #70: Remote debugging CLI switch filter
+  assert(pb_net_is_remote_debug_arg("--remote-debugging-port=9222") == 1);
+  assert(pb_net_is_remote_debug_arg("--remote-debugging-pipe") == 1);
+  assert(pb_net_is_remote_debug_arg("--remote-allow-origins=*") == 1);
+  assert(pb_net_is_remote_debug_arg("--profile=/home/user/pb") == 0);
+}
+
 int main(void) {
   test_critique_1_local_network_guard();
   test_critique_2_and_3_speculation_nel_altsvc();
@@ -334,6 +360,7 @@ int main(void) {
   test_critique_22_matrix_firewall();
   test_wave2_critiques_23_to_40();
   test_wave3_critiques_41_to_56();
-  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#56) PASSED!\n");
+  test_wave4_critiques_57_to_70();
+  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#70) PASSED!\n");
   return 0;
 }

@@ -116,6 +116,14 @@ static pb_engine_policy g_nojs_policy = {
     .strip_3p_etag = 1,
     .enforce_coop_same_origin = 0,
     .block_url_credentials = 1,
+    .tls_min_1_3 = 0,
+    .cookie_max_days = 7,
+    .disable_shared_array_buffer = 1,
+    .disable_wasm_simd_gc = 0,
+    .disable_media_preload = 1,
+    .block_mixed_forms = 1,
+    .mask_os_window_title = 1,
+    .v8_max_heap_mb = 1024,
 };
 
 static int g_nojs_init = 0;

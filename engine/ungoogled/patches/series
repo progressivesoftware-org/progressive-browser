@@ -50,3 +50,10 @@
 0138-pb-webrtc-kill-switch-and-raf-60hz.patch
 0139-pb-disable-cert-net-fetcher-ocsp-leak.patch
 0140-pb-disable-clipboard-async-read.patch
+0141-pb-disable-google-ipv6-probe-doh-fallback-tls-tai.patch
+0142-pb-disable-link-dns-prefetch-preconnect.patch
+0143-pb-cookie-max-ttl-cap.patch
+0144-pb-disable-css-local-fonts-and-timezone-utc.patch
+0145-pb-clamp-history-disable-doc-domain-and-sab.patch
+0146-pb-disable-media-preload-and-mixed-forms.patch
+0147-pb-disable-linux-dbus-powersave-blocker.patch

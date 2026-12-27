@@ -356,6 +356,16 @@ struct browser_prefs {
   bool strip_3p_etag = true;
   bool enforce_coop_same_origin = false;
   bool block_url_credentials = true;
+
+  // Wave 4 Hardening (#57 - #70)
+  bool tls_min_1_3 = false;
+  int cookie_max_days = 7;
+  bool disable_shared_array_buffer = true;
+  bool disable_wasm_simd_gc = false;
+  bool disable_media_preload = true;
+  bool block_mixed_forms = true;
+  bool mask_os_window_title = true;
+  int v8_max_heap_mb = 1024;
 };
 
 struct browser_state {

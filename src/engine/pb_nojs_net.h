@@ -655,7 +655,9 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
         snprintf(out->error, sizeof(out->error), "TLS context init failed");
         return 0;
       }
-      SSL_CTX_set_min_proto_version(sctx, TLS1_2_VERSION);
+      // #59: Enforce strict TLS 1.3-only when requested, else TLS 1.2 minimum.
+      SSL_CTX_set_min_proto_version(
+          sctx, (pol && pol->tls_min_1_3) ? TLS1_3_VERSION : TLS1_2_VERSION);
       // #3: Disable TLS Session Tickets / Resumption tracking by default.
       if (!pol || pol->harden_tls_hsts_altsvc) {
         SSL_CTX_set_session_cache_mode(sctx, SSL_SESS_CACHE_OFF);

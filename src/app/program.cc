@@ -395,6 +395,14 @@ struct program {
         .strip_3p_etag = state.prefs.strip_3p_etag,
         .enforce_coop_same_origin = state.prefs.enforce_coop_same_origin,
         .block_url_credentials = state.prefs.block_url_credentials,
+        .tls_min_1_3 = state.prefs.tls_min_1_3,
+        .cookie_max_days = state.prefs.cookie_max_days,
+        .disable_shared_array_buffer = state.prefs.disable_shared_array_buffer,
+        .disable_wasm_simd_gc = state.prefs.disable_wasm_simd_gc,
+        .disable_media_preload = state.prefs.disable_media_preload,
+        .block_mixed_forms = state.prefs.block_mixed_forms,
+        .mask_os_window_title = state.prefs.mask_os_window_title,
+        .v8_max_heap_mb = state.prefs.v8_max_heap_mb,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -2425,6 +2433,79 @@ struct program {
                         ? "Embedded user:pass@host phishing URLs blocked."
                         : "Embedded URL credentials allowed.";
                 break;
+              case 33:
+                state.prefs.tls_min_1_3 = !state.prefs.tls_min_1_3;
+                state.privacy_feedback =
+                    state.prefs.tls_min_1_3
+                        ? "Strict TLS 1.3-only mode enabled (TLS 1.2 rejected)."
+                        : "TLS 1.2+ compatibility mode restored.";
+                break;
+              case 34:
+                state.prefs.cookie_max_days =
+                    (state.prefs.cookie_max_days == 0)   ? 1
+                    : (state.prefs.cookie_max_days == 1) ? 7
+                    : (state.prefs.cookie_max_days == 7) ? 30
+                    : (state.prefs.cookie_max_days == 30) ? 400
+                                                          : 0;
+                state.privacy_feedback =
+                    state.prefs.cookie_max_days == 0
+                        ? "Cookie TTL cap: session-only (0 days; restart for engine)."
+                        : ("Cookie TTL cap: " +
+                           std::to_string(state.prefs.cookie_max_days) +
+                           " days (restart for engine).");
+                break;
+              case 35:
+                state.prefs.disable_shared_array_buffer =
+                    !state.prefs.disable_shared_array_buffer;
+                state.privacy_feedback =
+                    state.prefs.disable_shared_array_buffer
+                        ? "SharedArrayBuffer blocked even under COOP/COEP."
+                        : "SharedArrayBuffer allowed under COOP/COEP.";
+                break;
+              case 36:
+                state.prefs.disable_wasm_simd_gc =
+                    !state.prefs.disable_wasm_simd_gc;
+                state.privacy_feedback =
+                    state.prefs.disable_wasm_simd_gc
+                        ? "WASM SIMD & GC extensions disabled (--no-wasm-simd --no-wasm-gc)."
+                        : "WASM SIMD & GC extensions enabled.";
+                break;
+              case 37:
+                state.prefs.disable_media_preload =
+                    !state.prefs.disable_media_preload;
+                state.privacy_feedback =
+                    state.prefs.disable_media_preload
+                        ? "Background HTML media preload=auto blocked (preload=none)."
+                        : "HTML media preload allowed.";
+                break;
+              case 38:
+                state.prefs.block_mixed_forms = !state.prefs.block_mixed_forms;
+                state.privacy_feedback =
+                    state.prefs.block_mixed_forms
+                        ? "HTTPS->HTTP mixed-content form submissions hard-blocked."
+                        : "Mixed-content form submissions allowed.";
+                break;
+              case 39:
+                state.prefs.mask_os_window_title =
+                    !state.prefs.mask_os_window_title;
+                state.privacy_feedback =
+                    state.prefs.mask_os_window_title
+                        ? "OS window title masked (hides active tab title from X11/Wayland)."
+                        : "OS window title shows active tab title.";
+                break;
+              case 40:
+                state.prefs.v8_max_heap_mb =
+                    (state.prefs.v8_max_heap_mb == 512)    ? 1024
+                    : (state.prefs.v8_max_heap_mb == 1024) ? 2048
+                    : (state.prefs.v8_max_heap_mb == 2048) ? 0
+                                                           : 512;
+                state.privacy_feedback =
+                    state.prefs.v8_max_heap_mb == 0
+                        ? "V8 heap ceiling: unbounded (restart for engine)."
+                        : ("V8 heap ceiling: " +
+                           std::to_string(state.prefs.v8_max_heap_mb) +
+                           " MiB (restart for engine).");
+                break;
               default:
                 break;
               }
@@ -2643,8 +2724,12 @@ struct program {
 
   void update_window_title() {
     std::string desired = "Progressive Browser";
-    if (const tab *active = state.current_tab(); active && !active->title.empty())
-      desired = active->title + " — Progressive Browser";
+    // Critique #68: hide active page title from X11/Wayland _NET_WM_NAME when
+    // privacy.window.mask_os_title is enabled.
+    if (!state.prefs.mask_os_window_title) {
+      if (const tab *active = state.current_tab(); active && !active->title.empty())
+        desired = active->title + " — Progressive Browser";
+    }
     if (desired != last_window_title) {
       last_window_title = std::move(desired);
       pb_window_set_title(last_window_title.c_str());

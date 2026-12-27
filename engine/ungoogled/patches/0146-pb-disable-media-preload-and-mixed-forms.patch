@@ -1,0 +1,51 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Block background HTML media preload=auto & mixed-content HTTP form submissions (#66, #67)
+
+Force WebMediaPlayer::kPreloadNone under --pb-disable-media-preload so video/audio
+elements do not contact CDNs before playback, and hard-block HTTPS->HTTP mixed
+form submissions by default (--pb-allow-mixed-forms opt-in).
+
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -26,6 +26,8 @@
+ 
+ #include "third_party/blink/renderer/core/html/media/html_media_element.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ #include <limits>
+ #include <utility>
+@@ -3117,6 +3119,10 @@
+ }
+ 
+ WebMediaPlayer::Preload HTMLMediaElement::EffectivePreloadType() const {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-media-preload")) {
++    return WebMediaPlayer::kPreloadNone;
++  }
+   if (Autoplay() && !autoplay_policy_->IsGestureNeededForPlayback())
+     return WebMediaPlayer::kPreloadAuto;
+ 
+--- a/third_party/blink/renderer/core/html/forms/html_form_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_form_element.cc
+@@ -25,6 +25,8 @@
+ 
+ #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ #include <limits>
+ 
+@@ -1055,6 +1057,10 @@
+   if (MixedContentChecker::IsMixedFormAction(GetDocument().GetFrame(),
+                                              form_submission->Action())) {
+     UseCounter::Count(GetDocument(), WebFeature::kMixedContentFormsSubmitted);
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "pb-allow-mixed-forms")) {
++      return;
++    }
+   }
+   if (FastHasAttribute(html_names::kDisabledAttr)) {
+     UseCounter::Count(GetDocument(),

@@ -7,7 +7,10 @@
 #include <SDL3/SDL_nativeactivity.h>
 #include <android/log.h>
 #include <android/native_activity.h>
+#include <android/window.h>
 #include <fcntl.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -59,6 +62,12 @@ void stderr_to_logcat() {
 }
 
 int run_android(int argc, char **argv) {
+  // Critiques #52 & #54: block core dumps and same-UID ptrace inspection.
+  struct rlimit rl{};
+  rl.rlim_cur = 0;
+  rl.rlim_max = 0;
+  (void)setrlimit(RLIMIT_CORE, &rl);
+  (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
   stderr_to_logcat();
   try {
     if (!pb_android_initialize()) {
@@ -78,5 +87,11 @@ int run_android(int argc, char **argv) {
 
 extern "C" __attribute__((visibility("default"))) void
 ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t size) {
+  if (activity) {
+    // Critique #69: Set Android FLAG_SECURE so Recents never saves tab
+    // screenshots to /data/system_ce/0/snapshots/ and background apps cannot
+    // capture the viewport.
+    ANativeActivity_setWindowFlags(activity, AWINDOW_FLAG_SECURE, 0);
+  }
   SDL_AndroidNativeActivity(activity, saved, size, run_android);
 }

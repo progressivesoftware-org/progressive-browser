@@ -1,0 +1,21 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Gate Linux D-Bus PowerSaveBlocker inhibitors behind --pb-disable-dbus-powersave (#68)
+
+Suppress D-Bus calls to org.freedesktop.ScreenSaver / org.gnome.SessionManager
+when --pb-disable-dbus-powersave is passed so web playback does not broadcast
+session activity to host Linux desktop daemons.
+
+--- a/services/device/wake_lock/power_save_blocker/power_save_blocker_linux.cc
++++ b/services/device/wake_lock/power_save_blocker/power_save_blocker_linux.cc
+@@ -361,7 +361,10 @@
+     const std::string& description,
+     scoped_refptr<base::SequencedTaskRunner> ui_task_runner)
+     : delegate_(ui_task_runner, type, description) {
+-  delegate_.AsyncCall(&PowerSaveBlocker::Delegate::Init);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-dbus-powersave")) {
++    delegate_.AsyncCall(&PowerSaveBlocker::Delegate::Init);
++  }
+ }
+ 
+ PowerSaveBlocker::~PowerSaveBlocker() {

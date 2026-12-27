@@ -1,0 +1,77 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Google IPv6 probe (2001:4860:4860::8888), silent DoH fallback, Google DoH auto-upgrade & TLS TrustAnchorIDs (#57, #58, #59)
+
+Stop probing hardcoded Google Public DNS IPv6 address in HostResolverManager,
+disable silent automatic DoH-to-plaintext fallback, disable Google DoH auto-upgrade
+entries, and disable TLS Trust Anchor IDs (0xca34) JA4 fingerprinting extension.
+
+--- a/net/dns/host_resolver_manager.cc
++++ b/net/dns/host_resolver_manager.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "net/dns/host_resolver_manager.h"
+ 
++#include "base/command_line.h"
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+@@ -1608,6 +1610,15 @@
+   // StartGloballyReachableCheck() completes).
+   int rv = OK;
+   bool cached = true;
++  // Progressive Browser (#57): never send unsolicited IPv6 reachability probes
++  // to hardcoded Google Public DNS (2001:4860:4860::8888) unless opted in.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-ipv6-probe")) {
++    probing_ipv6_ = false;
++    last_ipv6_probe_result_ = !base::CommandLine::ForCurrentProcess()->HasSwitch("disable-ipv6");
++    last_ipv6_probe_time_ = tick_clock_->NowTicks();
++    return OK;
++  }
+   if (last_ipv6_probe_time_.is_null() ||
+       (tick_clock_->NowTicks() - last_ipv6_probe_time_).InMilliseconds() >
+           kIPv6ProbePeriodMs) {
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -763,9 +763,9 @@
+ 
+ BASE_FEATURE(kRestrictAbusePortsOnLocalhost, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kTLSTrustAnchorIDs, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kTLSTrustAnchorIDs, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kNonMtcTrustAnchorIDs, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kNonMtcTrustAnchorIDs, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+ BASE_FEATURE(kVerifyMTCs, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -971,7 +971,7 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kAddAutomaticWithDohFallbackMode,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kUseQuicProxiesWithoutWaitingForConnectResponse,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+--- a/net/dns/public/doh_provider_entry.cc
++++ b/net/dns/public/doh_provider_entry.cc
+@@ -226,7 +226,7 @@
+        {
+            "Google",
+            MAKE_STATIC_STORAGE_BASE_FEATURE(kDohProviderGoogle,
+-                                            base::FEATURE_ENABLED_BY_DEFAULT),
++                                            base::FEATURE_DISABLED_BY_DEFAULT),
+            {"8.8.8.8", "8.8.4.4", "2001:4860:4860::8888",
+             "2001:4860:4860::8844"},
+            /*dns_over_tls_hostnames=*/
+@@ -241,7 +241,7 @@
+        {
+            "GoogleDns64",
+            MAKE_STATIC_STORAGE_BASE_FEATURE(kDohProviderGoogleDns64,
+-                                            base::FEATURE_ENABLED_BY_DEFAULT),
++                                            base::FEATURE_DISABLED_BY_DEFAULT),
+            {"2001:4860:4860::64", "2001:4860:4860::6464"},
+            /*dns_over_tls_hostnames=*/{"dns64.dns.google"},
+            "https://dns64.dns.google/dns-query{?dns}",

@@ -117,7 +117,8 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
       "CacheControlNoStoreEnterBackForwardCache,NetworkTimeServiceQuerying,"
       "FedCm,FedCmEmbedderInitiatedLogin,EmailVerificationProtocol,"
       "ServiceWorkerAutoPreload,ServiceWorkerBackgroundUpdateForRegisteredStorageKeys,"
-      "MaintainConnectionsOnIpv6TempAddrChange";
+      "MaintainConnectionsOnIpv6TempAddrChange,AddAutomaticWithDohFallbackMode,"
+      "TLSTrustAnchorIDs,NonMtcTrustAnchorIDs";
   if (pol.block_speculation_prefetch) {
     disable_feats +=
         ",PrefetchUseContentRefactor,Prerender2,SpeculationRulesPrefetchProxy,"
@@ -163,6 +164,8 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-disable-storage-quota-mask");
     cmd->AppendSwitch("pb-allow-visited-links");
     cmd->AppendSwitch("pb-disable-media-cap-mask");
+    cmd->AppendSwitch("pb-disable-history-clamp");
+    cmd->AppendSwitch("pb-allow-local-font-src");
   } else {
     // Also activate ungoogled-chromium's built-in Bromite per-document noise flags.
     cmd->AppendSwitch("fingerprinting-client-rects-noise");
@@ -197,18 +200,44 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitch("pb-allow-storage-access-api");
   if (!pol.block_clipboard_read)
     cmd->AppendSwitch("pb-allow-clipboard-read");
+  // Wave 4 (#59, #61, #63, #65, #66, #67, #68, #70).
+  cmd->AppendSwitchASCII("pb-cookie-max-days",
+                         std::to_string(pol.cookie_max_days));
+  if (pol.fp_spoof_timezone_utc)
+    cmd->AppendSwitch("pb-spoof-timezone-utc");
+  if (pol.tls_min_1_3)
+    cmd->AppendSwitchASCII("ssl-version-min", "tls1.3");
+  if (pol.disable_shared_array_buffer)
+    cmd->AppendSwitch("pb-disable-shared-array-buffer");
+  if (pol.disable_media_preload)
+    cmd->AppendSwitch("pb-disable-media-preload");
+  if (!pol.block_mixed_forms)
+    cmd->AppendSwitch("pb-allow-mixed-forms");
+  if (pol.mask_os_window_title)
+    cmd->AppendSwitch("pb-disable-dbus-powersave");
   // Block 5 (#19): Global WebGL disable when no per-site allowlist is configured.
   if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
     cmd->AppendSwitch("disable-webgl");
     cmd->AppendSwitch("disable-webgl2");
   }
 
+  std::string js_flags;
 #if PB_CONTENT_JITLESS
   // Hardened zero-JIT profile: Ignition interpreter only, zero RWX JIT pages,
   // plus kernel-enforced seccomp W^X (Critique #37 / Vanadium 0234).
-  cmd->AppendSwitchASCII("js-flags", "--jitless --no-expose-wasm");
+  js_flags = "--jitless --no-expose-wasm";
   cmd->AppendSwitch("pb-enforce-wx-seccomp");
+#else
+  if (pol.disable_wasm_simd_gc)
+    js_flags += "--no-wasm-simd --no-wasm-gc";
 #endif
+  if (pol.v8_max_heap_mb > 0) {
+    if (!js_flags.empty())
+      js_flags += " ";
+    js_flags += "--max-old-space-size=" + std::to_string(pol.v8_max_heap_mb);
+  }
+  if (!js_flags.empty())
+    cmd->AppendSwitchASCII("js-flags", js_flags);
 
   if (const char *ns = std::getenv("PB_CONTENT_NO_SANDBOX");
       ns && ns[0] == '1') {

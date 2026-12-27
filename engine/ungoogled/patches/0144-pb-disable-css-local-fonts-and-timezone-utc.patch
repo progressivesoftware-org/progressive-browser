@@ -1,0 +1,66 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Block zero-JS CSS @font-face src: local() enumeration and enforce Blink ICU UTC timezone (#62, #63)
+
+Disable local system font probing via CSS @font-face local() by default
+(--pb-allow-local-font-src opt-in) and enforce UTC directly inside Blink's
+TimeZoneController / ICU when --pb-spoof-timezone-utc is enabled.
+
+--- a/third_party/blink/renderer/core/css/local_font_face_source.cc
++++ b/third_party/blink/renderer/core/css/local_font_face_source.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/core/css/local_font_face_source.h"
+ 
++#include "base/command_line.h"
++
+ #include "base/metrics/histogram_functions.h"
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/core/css/css_custom_font_data.h"
+@@ -42,6 +44,10 @@
+ 
+ bool LocalFontFaceSource::IsLocalFontAvailable(
+     const FontDescription& font_description) const {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-local-font-src")) {
++    return false;
++  }
+   // TODO(crbug.com/1025945): Properly handle Windows prior to 10 and Android.
+   bool font_available = FontCache::Get().IsPlatformFontUniqueNameMatchAvailable(
+       font_description, font_name_);
+@@ -69,7 +75,9 @@
+     return nullptr;
+   }
+ 
+-  bool local_fonts_enabled = true;
++  bool local_fonts_enabled =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-local-font-src");
+   probe::LocalFontsEnabled(font_selector_->GetExecutionContext(),
+                            &local_fonts_enabled);
+ 
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -96,6 +96,12 @@
+ 
+ TimeZoneController::TimeZoneController() {
+   DCHECK(IsMainThread());
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-spoof-timezone-utc")) {
++    host_timezone_id_ = "UTC";
++    SetIcuTimeZoneAndNotifyV8("UTC");
++    return;
++  }
+   if (!base::FeatureList::IsEnabled(kLazyBlinkTimezoneInit)) {
+     host_timezone_id_ = GetCurrentTimezoneId();
+   }
+@@ -250,6 +256,10 @@
+ 
+ void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
+   DCHECK(IsMainThread());
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-spoof-timezone-utc")) {
++    return;
++  }
+ 
+   base::AutoLock locker(instance().lock_);
+ 

@@ -192,6 +192,15 @@ typedef struct pb_engine_policy {
   int strip_3p_etag;              // #56: strip ETag/If-None-Match/If-Modified-Since on 3P subresources
   int enforce_coop_same_origin;   // #56: inject Cross-Origin-Opener-Policy: same-origin on main frames
   int block_url_credentials;      // #52: block user:pass@host phishing URLs & strip BiDi/RLO filenames
+  // Wave 4 Hardening (#57 - #70): TLS 1.3-only, Cookie TTL, SAB/WASM, Preload, Mixed Forms, OS Hygiene
+  int tls_min_1_3;                // #59: enforce strict TLS 1.3-only (reject TLS 1.2)
+  int cookie_max_days;            // #61: max persistent cookie TTL in days (default 7; 0=session-only)
+  int disable_shared_array_buffer;// #65: block SharedArrayBuffer even under COOP/COEP
+  int disable_wasm_simd_gc;       // #65: disable WASM SIMD & GC V8 extensions (--no-wasm-simd --no-wasm-gc)
+  int disable_media_preload;      // #66: force HTMLMediaElement preload=none before user Play
+  int block_mixed_forms;          // #67: hard-block HTTPS->HTTP mixed-content form submissions
+  int mask_os_window_title;       // #68: hide active page title from X11/Wayland _NET_WM_NAME & D-Bus
+  int v8_max_heap_mb;             // #70: V8 max-old-space-size ceiling in MiB (0=unbounded, default 1024)
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

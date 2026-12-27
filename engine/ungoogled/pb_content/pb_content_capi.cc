@@ -118,6 +118,14 @@ pb_engine_policy g_policy = {
     .strip_3p_etag = 1,
     .enforce_coop_same_origin = 0,
     .block_url_credentials = 1,
+    .tls_min_1_3 = 0,
+    .cookie_max_days = 7,
+    .disable_shared_array_buffer = 1,
+    .disable_wasm_simd_gc = 0,
+    .disable_media_preload = 1,
+    .block_mixed_forms = 1,
+    .mask_os_window_title = 1,
+    .v8_max_heap_mb = 1024,
 };
 
 std::string g_pending_partition_container;
@@ -726,11 +734,12 @@ PB_CONTENT_EXPORT void pb_engine_clear_cookies(const char *container_key) {
   if (!pb_content::g_initialized || !pb_content::g_context)
     return;
   if (auto *remover = pb_content::g_context->GetBrowsingDataRemover()) {
-    // Also purge HTTP/CORS preflight caches alongside cookies (Critique #24).
+    // Also purge HTTP/CORS preflight & HttpAuth caches alongside cookies (#24, #61).
     remover->Remove(
         base::Time(), base::Time::Max(),
         content::BrowsingDataRemover::DATA_TYPE_COOKIES |
-            content::BrowsingDataRemover::DATA_TYPE_CACHE,
+            content::BrowsingDataRemover::DATA_TYPE_CACHE |
+            content::BrowsingDataRemover::DATA_TYPE_AUTH_CACHE,
         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
             content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
   }

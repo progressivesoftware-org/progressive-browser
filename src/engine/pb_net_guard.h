@@ -1362,4 +1362,28 @@ static inline int pb_net_clipboard_has_pastejack_payload(const char *text) {
   return 0;
 }
 
+// ============================================================================
+// Wave 4 Hardening (#57 - #70): Mixed Forms & Remote-Debugging CLI Filter
+// ============================================================================
+
+// #67: Hard-block mixed-content form submissions (https:// page -> http:// action).
+static inline int pb_net_is_mixed_form_action(const char *page_url,
+                                              const char *action_url,
+                                              const pb_engine_policy *pol) {
+  if (!pol || !pol->block_mixed_forms || !page_url || !action_url)
+    return 0;
+  if (!pb_ng_strncaseeq(page_url, "https://", 8))
+    return 0;
+  return pb_ng_strncaseeq(action_url, "http://", 7) ? 1 : 0;
+}
+
+// #70: Detect Chromium remote debugging CLI switches that expose localhost RCE.
+static inline int pb_net_is_remote_debug_arg(const char *arg) {
+  if (!arg || arg[0] != '-')
+    return 0;
+  return pb_ng_strncaseeq(arg, "--remote-debugging-port", 23) ||
+         pb_ng_strncaseeq(arg, "--remote-debugging-pipe", 23) ||
+         pb_ng_strncaseeq(arg, "--remote-allow-origins", 22);
+}
+
 #endif // PB_NET_GUARD_H

@@ -156,6 +156,14 @@ struct engine_policy {
   bool strip_3p_etag = true;
   bool enforce_coop_same_origin = false;
   bool block_url_credentials = true;
+  bool tls_min_1_3 = false;
+  int cookie_max_days = 7;
+  bool disable_shared_array_buffer = true;
+  bool disable_wasm_simd_gc = false;
+  bool disable_media_preload = true;
+  bool block_mixed_forms = true;
+  bool mask_os_window_title = true;
+  int v8_max_heap_mb = 1024;
   std::string profile_key_file;
 };
 
@@ -339,6 +347,14 @@ public:
     raw.strip_3p_etag = pol.strip_3p_etag ? 1 : 0;
     raw.enforce_coop_same_origin = pol.enforce_coop_same_origin ? 1 : 0;
     raw.block_url_credentials = pol.block_url_credentials ? 1 : 0;
+    raw.tls_min_1_3 = pol.tls_min_1_3 ? 1 : 0;
+    raw.cookie_max_days = pol.cookie_max_days;
+    raw.disable_shared_array_buffer = pol.disable_shared_array_buffer ? 1 : 0;
+    raw.disable_wasm_simd_gc = pol.disable_wasm_simd_gc ? 1 : 0;
+    raw.disable_media_preload = pol.disable_media_preload ? 1 : 0;
+    raw.block_mixed_forms = pol.block_mixed_forms ? 1 : 0;
+    raw.mask_os_window_title = pol.mask_os_window_title ? 1 : 0;
+    raw.v8_max_heap_mb = pol.v8_max_heap_mb;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);

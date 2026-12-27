@@ -1,0 +1,40 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Enforce configurable cookie maximum TTL cap (--pb-cookie-max-days, default 7d) (#61)
+
+Replace Chromium's 400-day persistent cookie cap with a user-configurable
+TTL ceiling (--pb-cookie-max-days=N; 0 forces session-only cookies).
+
+--- a/net/cookies/canonical_cookie.cc
++++ b/net/cookies/canonical_cookie.cc
+@@ -44,6 +44,8 @@
+ 
+ #include "net/cookies/canonical_cookie.h"
+ 
++#include "base/command_line.h"
++
+ #include <limits>
+ #include <optional>
+ #include <string_view>
+@@ -284,7 +286,21 @@
+   base::Time maximum_expiry_date;
+   if (!cookie_util::IsTimeLimitedInsecureCookiesEnabled() ||
+       scheme == net::CookieSourceScheme::kSecure) {
+-    maximum_expiry_date = fixed_creation_date + base::Days(400);
++    // Progressive Browser (#61): enforce user-configurable cookie TTL cap
++    // (default 7 days; 0 converts persistent cookies to session-only).
++    int max_days = 7;
++    if (const auto* cmd = base::CommandLine::ForCurrentProcess();
++        cmd && cmd->HasSwitch("pb-cookie-max-days")) {
++      int parsed = 7;
++      if (base::StringToInt(cmd->GetSwitchValueASCII("pb-cookie-max-days"),
++                            &parsed) && parsed >= 0 && parsed <= 400) {
++        max_days = parsed;
++      }
++    }
++    if (max_days == 0) {
++      return base::Time();
++    }
++    maximum_expiry_date = fixed_creation_date + base::Days(max_days);
+   } else {
+     maximum_expiry_date = fixed_creation_date + base::Hours(3);
+   }

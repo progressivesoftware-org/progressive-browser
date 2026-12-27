@@ -694,6 +694,24 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.enforce_coop_same_origin = *v->as_bool();
     if (const auto *v = root->get("block_url_credentials"); v && v->as_bool())
       state.prefs.block_url_credentials = *v->as_bool();
+    if (const auto *v = root->get("tls_min_1_3"); v && v->as_bool())
+      state.prefs.tls_min_1_3 = *v->as_bool();
+    if (const auto *v = root->get("cookie_max_days"); v && v->as_int())
+      state.prefs.cookie_max_days =
+          std::clamp(static_cast<int>(*v->as_int()), 0, 400);
+    if (const auto *v = root->get("disable_shared_array_buffer"); v && v->as_bool())
+      state.prefs.disable_shared_array_buffer = *v->as_bool();
+    if (const auto *v = root->get("disable_wasm_simd_gc"); v && v->as_bool())
+      state.prefs.disable_wasm_simd_gc = *v->as_bool();
+    if (const auto *v = root->get("disable_media_preload"); v && v->as_bool())
+      state.prefs.disable_media_preload = *v->as_bool();
+    if (const auto *v = root->get("block_mixed_forms"); v && v->as_bool())
+      state.prefs.block_mixed_forms = *v->as_bool();
+    if (const auto *v = root->get("mask_os_window_title"); v && v->as_bool())
+      state.prefs.mask_os_window_title = *v->as_bool();
+    if (const auto *v = root->get("v8_max_heap_mb"); v && v->as_int())
+      state.prefs.v8_max_heap_mb =
+          std::clamp(static_cast<int>(*v->as_int()), 0, 8192);
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -982,7 +1000,15 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"block_clipboard_read\": " + bstr(state.prefs.block_clipboard_read) + ",\n";
   prefs_json += "  \"strip_3p_etag\": " + bstr(state.prefs.strip_3p_etag) + ",\n";
   prefs_json += "  \"enforce_coop_same_origin\": " + bstr(state.prefs.enforce_coop_same_origin) + ",\n";
-  prefs_json += "  \"block_url_credentials\": " + bstr(state.prefs.block_url_credentials) + "\n";
+  prefs_json += "  \"block_url_credentials\": " + bstr(state.prefs.block_url_credentials) + ",\n";
+  prefs_json += "  \"tls_min_1_3\": " + bstr(state.prefs.tls_min_1_3) + ",\n";
+  prefs_json += "  \"cookie_max_days\": " + std::to_string(state.prefs.cookie_max_days) + ",\n";
+  prefs_json += "  \"disable_shared_array_buffer\": " + bstr(state.prefs.disable_shared_array_buffer) + ",\n";
+  prefs_json += "  \"disable_wasm_simd_gc\": " + bstr(state.prefs.disable_wasm_simd_gc) + ",\n";
+  prefs_json += "  \"disable_media_preload\": " + bstr(state.prefs.disable_media_preload) + ",\n";
+  prefs_json += "  \"block_mixed_forms\": " + bstr(state.prefs.block_mixed_forms) + ",\n";
+  prefs_json += "  \"mask_os_window_title\": " + bstr(state.prefs.mask_os_window_title) + ",\n";
+  prefs_json += "  \"v8_max_heap_mb\": " + std::to_string(state.prefs.v8_max_heap_mb) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;
