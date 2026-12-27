@@ -137,6 +137,15 @@ pb_engine_policy g_policy = {
     .remote_fonts_mode = 1,
     .inject_upgrade_insecure_requests = 1,
     .inject_baseline_csp = 1,
+    .strip_http_link_preload = 1,
+    .disable_ws_deflate = 1,
+    .strip_pac_url_path = 1,
+    .spoof_navigator_online = 1,
+    .disable_eme = 1,
+    .disable_cookie_store = 1,
+    .disable_cross_tab_sync = 0,
+    .disable_fullscreen_api = 0,
+    .disable_video_pip = 1,
 };
 
 std::string g_pending_partition_container;

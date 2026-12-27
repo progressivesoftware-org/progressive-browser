@@ -66,3 +66,12 @@
 0154-pb-force-allow-paste-and-context-menu.patch
 0155-pb-remote-webfonts-policy.patch
 0156-pb-strict-process-isolation-no-site-coalescing.patch
+0157-pb-disable-reporting-variations-lcpp-preloading-digitalid.patch
+0158-pb-disable-http-link-header-preloads.patch
+0159-pb-disable-ws-deflate-and-pac-url-leak.patch
+0160-pb-fingerprint-window-geometry-and-unactivated-print.patch
+0161-pb-standin-system-colors-and-spoof-online.patch
+0162-pb-harden-resource-timing-xsleaks.patch
+0163-pb-disable-eme-and-harden-canplaytype.patch
+0164-pb-gate-cookiestore-locks-broadcast-fullscreen-pip.patch
+0165-pb-disable-mediasession-webotp-contacts-barcode.patch

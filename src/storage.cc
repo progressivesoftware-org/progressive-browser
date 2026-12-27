@@ -740,6 +740,24 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.inject_upgrade_insecure_requests = *v->as_bool();
     if (const auto *v = root->get("inject_baseline_csp"); v && v->as_bool())
       state.prefs.inject_baseline_csp = *v->as_bool();
+    if (const auto *v = root->get("strip_http_link_preload"); v && v->as_bool())
+      state.prefs.strip_http_link_preload = *v->as_bool();
+    if (const auto *v = root->get("disable_ws_deflate"); v && v->as_bool())
+      state.prefs.disable_ws_deflate = *v->as_bool();
+    if (const auto *v = root->get("strip_pac_url_path"); v && v->as_bool())
+      state.prefs.strip_pac_url_path = *v->as_bool();
+    if (const auto *v = root->get("spoof_navigator_online"); v && v->as_bool())
+      state.prefs.spoof_navigator_online = *v->as_bool();
+    if (const auto *v = root->get("disable_eme"); v && v->as_bool())
+      state.prefs.disable_eme = *v->as_bool();
+    if (const auto *v = root->get("disable_cookie_store"); v && v->as_bool())
+      state.prefs.disable_cookie_store = *v->as_bool();
+    if (const auto *v = root->get("disable_cross_tab_sync"); v && v->as_bool())
+      state.prefs.disable_cross_tab_sync = *v->as_bool();
+    if (const auto *v = root->get("disable_fullscreen_api"); v && v->as_bool())
+      state.prefs.disable_fullscreen_api = *v->as_bool();
+    if (const auto *v = root->get("disable_video_pip"); v && v->as_bool())
+      state.prefs.disable_video_pip = *v->as_bool();
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -1047,7 +1065,16 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"force_context_menu\": " + bstr(state.prefs.force_context_menu) + ",\n";
   prefs_json += "  \"remote_fonts_mode\": " + std::to_string(state.prefs.remote_fonts_mode) + ",\n";
   prefs_json += "  \"inject_upgrade_insecure_requests\": " + bstr(state.prefs.inject_upgrade_insecure_requests) + ",\n";
-  prefs_json += "  \"inject_baseline_csp\": " + bstr(state.prefs.inject_baseline_csp) + "\n";
+  prefs_json += "  \"inject_baseline_csp\": " + bstr(state.prefs.inject_baseline_csp) + ",\n";
+  prefs_json += "  \"strip_http_link_preload\": " + bstr(state.prefs.strip_http_link_preload) + ",\n";
+  prefs_json += "  \"disable_ws_deflate\": " + bstr(state.prefs.disable_ws_deflate) + ",\n";
+  prefs_json += "  \"strip_pac_url_path\": " + bstr(state.prefs.strip_pac_url_path) + ",\n";
+  prefs_json += "  \"spoof_navigator_online\": " + bstr(state.prefs.spoof_navigator_online) + ",\n";
+  prefs_json += "  \"disable_eme\": " + bstr(state.prefs.disable_eme) + ",\n";
+  prefs_json += "  \"disable_cookie_store\": " + bstr(state.prefs.disable_cookie_store) + ",\n";
+  prefs_json += "  \"disable_cross_tab_sync\": " + bstr(state.prefs.disable_cross_tab_sync) + ",\n";
+  prefs_json += "  \"disable_fullscreen_api\": " + bstr(state.prefs.disable_fullscreen_api) + ",\n";
+  prefs_json += "  \"disable_video_pip\": " + bstr(state.prefs.disable_video_pip) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;

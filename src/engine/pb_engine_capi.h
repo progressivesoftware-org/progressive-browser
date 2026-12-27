@@ -213,6 +213,16 @@ typedef struct pb_engine_policy {
   int remote_fonts_mode;                  // #81: 0=allow all, 1=first-party only (default), 2=block all remote fonts
   int inject_upgrade_insecure_requests;   // #83: send Upgrade-Insecure-Requests: 1 on HTTP/HTTPS requests
   int inject_baseline_csp;                // #83: inject defensive baseline CSP when server omits CSP
+  // Wave 6 Hardening (#85 - #98): Link/WS-Deflate/PAC, Online, EME, CookieStore, CrossTab, Fullscreen, VideoPiP
+  int strip_http_link_preload;            // #87: strip HTTP Link: speculative preconnect/preload response headers
+  int disable_ws_deflate;                 // #88: disable WebSocket permessage-deflate (CRIME/BREACH)
+  int strip_pac_url_path;                 // #89: strip path/query from HTTP/WS URLs passed to PAC scripts
+  int spoof_navigator_online;             // #93: report constant navigator.onLine=true (Tor/Mullvad parity)
+  int disable_eme;                        // #94: default-deny Encrypted Media Extensions (EME) probing
+  int disable_cookie_store;               // #96: default-deny async CookieStore API
+  int disable_cross_tab_sync;             // #96: opt-in block on BroadcastChannel & Web Locks API
+  int disable_fullscreen_api;             // #97: opt-in hard block on Fullscreen API spoofing
+  int disable_video_pip;                  // #97: default-deny classic <video> Picture-in-Picture
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 

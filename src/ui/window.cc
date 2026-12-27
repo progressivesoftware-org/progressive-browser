@@ -3423,7 +3423,7 @@ struct about_scroll_body : scene::Node {
       widgets::Theme{}, "Search preference name (e.g. privacy, network, permissions)",
       noop_submit{}};
   nodes::Text fConfigCountText{"", 12.0f, 0u, false};
-  std::array<config_pref_row, 124> fConfigRows{};
+  std::array<config_pref_row, 133> fConfigRows{};
 
   // ---- about:addons (Firefox Add-ons Manager & PB-GeckoExt) ----
   bordered_box fAddonInstallCard{};
@@ -5346,7 +5346,7 @@ struct about_scroll_body : scene::Node {
         request act;
       };
       const auto btxt = [](bool b) { return b ? "true" : "false"; };
-      const std::array<row_def, 124> defs{{
+      const std::array<row_def, 133> defs{{
           {"browser.ui.era", std::string(era_key(state.era)), "Cycle", set_era{next_era(state.era)}},
           {"browser.ui.color_scheme", std::string(scheme_key(state.scheme)), "Toggle", toggle_scheme{}},
           {"browser.ui.density", std::string(density_key(state.density)), "Cycle", set_density{next_density(state.density)}},
@@ -5471,6 +5471,15 @@ struct about_scroll_body : scene::Node {
           {"gfx.downloadable_fonts.mode", state.prefs.remote_fonts_mode == 0 ? "all" : (state.prefs.remote_fonts_mode == 1 ? "first-party" : "none"), "Cycle", toggle_pref_net_guard{49}},
           {"security.upgrade_insecure_requests.header", btxt(state.prefs.inject_upgrade_insecure_requests), "Toggle", toggle_pref_net_guard{50}},
           {"security.csp.inject_baseline", btxt(state.prefs.inject_baseline_csp), "Toggle", toggle_pref_net_guard{51}},
+          {"network.preload.strip_link_header", btxt(state.prefs.strip_http_link_preload), "Toggle", toggle_pref_net_guard{52}},
+          {"network.websocket.extensions.permessage_deflate.disable", btxt(state.prefs.disable_ws_deflate), "Toggle", toggle_pref_net_guard{53}},
+          {"network.proxy.pac.strip_url_path", btxt(state.prefs.strip_pac_url_path), "Toggle", toggle_pref_net_guard{54}},
+          {"network.manage-offline-status.spoof_online", btxt(state.prefs.spoof_navigator_online), "Toggle", toggle_pref_net_guard{55}},
+          {"media.eme.disabled", btxt(state.prefs.disable_eme), "Toggle", toggle_pref_net_guard{56}},
+          {"dom.cookieStore.disabled", btxt(state.prefs.disable_cookie_store), "Toggle", toggle_pref_net_guard{57}},
+          {"dom.cross_tab_sync.block_locks_broadcast", btxt(state.prefs.disable_cross_tab_sync), "Toggle", toggle_pref_net_guard{58}},
+          {"full-screen-api.disabled", btxt(state.prefs.disable_fullscreen_api), "Toggle", toggle_pref_net_guard{59}},
+          {"media.videocontrols.picture-in-picture.disabled", btxt(state.prefs.disable_video_pip), "Toggle", toggle_pref_net_guard{60}},
       }};
 
       const std::string q = fConfigSearchInput.plainText();

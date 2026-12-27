@@ -379,6 +379,17 @@ struct browser_prefs {
   int remote_fonts_mode = 1; // 0=all, 1=first-party, 2=none
   bool inject_upgrade_insecure_requests = true;
   bool inject_baseline_csp = true;
+
+  // Wave 6 Hardening (#85 - #98)
+  bool strip_http_link_preload = true;
+  bool disable_ws_deflate = true;
+  bool strip_pac_url_path = true;
+  bool spoof_navigator_online = true;
+  bool disable_eme = true;
+  bool disable_cookie_store = true;
+  bool disable_cross_tab_sync = false;
+  bool disable_fullscreen_api = false;
+  bool disable_video_pip = true;
 };
 
 struct browser_state {

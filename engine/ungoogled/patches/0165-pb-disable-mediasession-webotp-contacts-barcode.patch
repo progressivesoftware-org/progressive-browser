@@ -1,0 +1,68 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable MediaSession (MPRIS metadata leak), WebOTP, ContactsManager, ContentIndex, BarcodeDetector & HandwritingRecognition (#98)
+
+Stops websites from broadcasting media titles/artwork to Linux D-Bus MPRIS and
+OS lock screens via MediaSession, and removes residual stable Fugu/mobile
+surfaces (WebOTP, ContactsManager, ContentIndex, BarcodeDetector,
+HandwritingRecognition) from stable.
+
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -927,9 +927,9 @@
+       status: {
+         // Built-in barcode detection APIs are only available from some
+         // platforms. See //services/shape_detection.
+-        "Android": "stable",
+-        "ChromeOS": "stable",
+-        "Mac": "stable",
++        "Android": "experimental",
++        "ChromeOS": "experimental",
++        "Mac": "experimental",
+         "default": "test",
+       },
+     },
+@@ -1460,7 +1460,7 @@
+     },
+     {
+       name: "ContactsManager",
+-      status:  {"Android": "stable", "default": "test"},
++      status:  {"Android": "experimental", "default": "test"},
+     },
+     {
+       name: "ContactsManagerExtraProperties",
+@@ -1474,7 +1474,7 @@
+     },
+     {
+       name: "ContentIndex",
+-      status:  {"Android": "stable", "default": "experimental"},
++      status:  {"Android": "experimental", "default": "experimental"},
+     },
+     {
+       name: "ContextMenu",
+@@ -3648,7 +3648,7 @@
+     {
+       name: "HandwritingRecognition",
+       status: {
+-        "ChromeOS": "stable",
++        "ChromeOS": "experimental",
+         "default": "experimental",
+       },
+     },
+@@ -4405,7 +4405,7 @@
+     {
+       name: "MediaSession",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {
+@@ -7648,7 +7648,7 @@
+     {
+       name: "WebOTP",
+       public: true,
+-      status: "stable",
++      status: "experimental",
+       base_feature: "none",
+     },
+     {

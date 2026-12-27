@@ -243,6 +243,23 @@ std::optional<int> PbContentMainDelegate::BasicStartupComplete() {
     cmd->AppendSwitchASCII("pb-remote-fonts", "none");
   else if (pol.remote_fonts_mode == 1)
     cmd->AppendSwitchASCII("pb-remote-fonts", "first-party");
+  // Wave 6 (#87, #88, #89, #90, #91, #92, #93, #94, #96, #97).
+  if (!pol.disable_ws_deflate)
+    cmd->AppendSwitch("pb-allow-ws-deflate");
+  if (!pol.strip_pac_url_path)
+    cmd->AppendSwitch("pb-allow-pac-full-url");
+  if (pol.spoof_navigator_online)
+    cmd->AppendSwitch("pb-spoof-online");
+  if (!pol.disable_eme)
+    cmd->AppendSwitch("pb-allow-eme");
+  if (!pol.disable_cookie_store)
+    cmd->AppendSwitch("pb-allow-cookie-store");
+  if (pol.disable_cross_tab_sync)
+    cmd->AppendSwitch("pb-disable-cross-tab-sync");
+  if (pol.disable_fullscreen_api)
+    cmd->AppendSwitch("pb-disable-fullscreen");
+  if (!pol.disable_video_pip)
+    cmd->AppendSwitch("pb-allow-video-pip");
   // Block 5 (#19): Global WebGL disable when no per-site allowlist is configured.
   if (pol.webgl_default_disabled && pol.webgl_allowlist[0] == '\0') {
     cmd->AppendSwitch("disable-webgl");

@@ -1,0 +1,24 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Gate HTTP Link: header speculative preloads/preconnects (#87)
+
+Stops servers from bypassing HTML <link> blocking (#60) via HTTP Link: response
+headers processed before document commit.
+
+--- a/third_party/blink/renderer/core/loader/preload_helper.cc
++++ b/third_party/blink/renderer/core/loader/preload_helper.cc
+@@ -887,6 +887,15 @@
+   if (header_value.empty())
+     return;
+ 
++  // Progressive Browser (Critique #87): block HTTP Link: header-triggered
++  // speculative preconnect/dns-prefetch/preload before document commit unless
++  // --pb-allow-speculation-rules is explicitly set.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-speculation-rules")) {
++    return;
++  }
++
+   base::UmaHistogramEnumeration("Blink.LinkHeader.LoadLinksFromHeaderMode",
+                                 mode);
+ 

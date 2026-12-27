@@ -1,0 +1,53 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable EME (requestMediaKeySystemAccess) & coarsen canPlayType() under RFP (#94)
+
+Default-denies Encrypted Media Extensions probing (--pb-allow-eme opt-in) and
+reduces codec-profile fingerprinting entropy in HTMLMediaElement::canPlayType().
+
+--- a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
++++ b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/memory/ptr_util.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_encrypted_media_client.h"
+@@ -132,6 +133,15 @@
+     ExceptionState& exception_state) {
+   DVLOG(3) << __func__;
+ 
++  // Progressive Browser (Critique #94): disable Encrypted Media Extensions
++  // (EME / DRM probing) by default (--pb-allow-eme opt-in).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-eme")) {
++    exception_state.ThrowSecurityError(
++        "Encrypted Media Extensions (EME) is disabled by Progressive Browser policy.");
++    return EmptyPromise();
++  }
++
+   LocalDOMWindow* window = LocalDOMWindow::From(script_state);
+   if (!window->IsFeatureEnabled(
+           network::mojom::PermissionsPolicyFeature::kEncryptedMedia,
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -1088,7 +1088,17 @@
+       can_play = V8CanPlayTypeResult(V8CanPlayTypeResult::Enum::kMaybe);
+       break;
+     case MIMETypeRegistry::kSupported:
+-      can_play = V8CanPlayTypeResult(V8CanPlayTypeResult::Enum::kProbably);
++      // Progressive Browser (Critique #94): under RFP, downgrade detailed
++      // codec-parameter probes ("codecs=...") from "probably" to "maybe" to
++      // reduce OS/hardware decoder matrix fingerprinting without breaking playback.
++      if (base::CommandLine::InitializedForCurrentProcess() &&
++          base::CommandLine::ForCurrentProcess()->HasSwitch(
++              "pb-resist-fingerprinting") &&
++          mime_type.ContainsIgnoringASCIICase("codecs=")) {
++        can_play = V8CanPlayTypeResult(V8CanPlayTypeResult::Enum::kMaybe);
++      } else {
++        can_play = V8CanPlayTypeResult(V8CanPlayTypeResult::Enum::kProbably);
++      }
+       break;
+   }
+ 

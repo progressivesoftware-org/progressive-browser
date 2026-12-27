@@ -1,0 +1,75 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Enforce stand-in CSS System Colors under RFP & spoof navigator.onLine (#91, #93)
+
+Prevents zero-JS OS theme and accent color fingerprinting via CSS system colors
+(Firefox ui.use_standins_for_native_colors parity) and supports constant
+navigator.onLine=true under --pb-spoof-online (Tor/Mullvad parity).
+
+--- a/third_party/blink/renderer/core/layout/layout_theme.cc
++++ b/third_party/blink/renderer/core/layout/layout_theme.cc
+@@ -21,6 +21,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/layout_theme.h"
+ 
++#include "base/command_line.h"
+ #include "build/build_config.h"
+ #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+ #include "third_party/blink/public/resources/grit/blink_resources.h"
+@@ -169,7 +170,18 @@
+          AutoAppearanceFor(element) != AppearanceValue::kNone;
+ }
+ 
++bool PbUseStandinSystemColors() {
++  return base::CommandLine::InitializedForCurrentProcess() &&
++         base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "pb-resist-fingerprinting") &&
++         !base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "pb-allow-native-system-colors");
++}
++
+ bool SystemAccentColorAllowed() {
++  if (PbUseStandinSystemColors()) {
++    return false;
++  }
+   return RuntimeEnabledFeatures::CSSSystemAccentColorEnabled() ||
+          RuntimeEnabledFeatures::CSSAccentColorKeywordEnabled();
+ }
+@@ -632,7 +644,10 @@
+ 
+ Color LayoutTheme::SystemColor(CSSValueID css_value_id,
+                                const ColorThemeInfo& theme_info) const {
+-  if (theme_info.color_provider && !WebTestSupport::IsRunningWebTest()) {
++  // Progressive Browser (Critique #91): use standardized stand-in colors under
++  // RFP instead of leaking host OS/GTK/Windows/macOS native palette.
++  if (theme_info.color_provider && !WebTestSupport::IsRunningWebTest() &&
++      !PbUseStandinSystemColors()) {
+     return SystemColorFromColorProvider(css_value_id, theme_info);
+   }
+   return DefaultSystemColor(css_value_id, theme_info);
+--- a/third_party/blink/renderer/core/frame/navigator_on_line.h
++++ b/third_party/blink/renderer/core/frame/navigator_on_line.h
+@@ -31,6 +31,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_NAVIGATOR_ON_LINE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_NAVIGATOR_ON_LINE_H_
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+ 
+@@ -38,7 +39,15 @@
+ 
+ class CORE_EXPORT NavigatorOnLine {
+  public:
+-  bool onLine() { return GetNetworkStateNotifier().OnLine(); }
++  bool onLine() {
++    // Progressive Browser (Critique #93): return constant true under
++    // --pb-spoof-online (Tor/Mullvad parity to block VPN/Wi-Fi switch correlation).
++    if (base::CommandLine::InitializedForCurrentProcess() &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("pb-spoof-online")) {
++      return true;
++    }
++    return GetNetworkStateNotifier().OnLine();
++  }
+ };
+ 
+ }  // namespace blink

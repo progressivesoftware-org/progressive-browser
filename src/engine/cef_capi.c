@@ -180,6 +180,15 @@ static pb_engine_policy g_policy = {
     .remote_fonts_mode = 1,
     .inject_upgrade_insecure_requests = 1,
     .inject_baseline_csp = 1,
+    .strip_http_link_preload = 1,
+    .disable_ws_deflate = 1,
+    .strip_pac_url_path = 1,
+    .spoof_navigator_online = 1,
+    .disable_eme = 1,
+    .disable_cookie_store = 1,
+    .disable_cross_tab_sync = 0,
+    .disable_fullscreen_api = 0,
+    .disable_video_pip = 1,
     .profile_key_file = "",
 };
 
@@ -479,6 +488,23 @@ static void CEF_CALLBACK app_on_before_command_line(
     append_switch_value(command_line, "pb-remote-fonts", "none");
   else if (pol.remote_fonts_mode == 1)
     append_switch_value(command_line, "pb-remote-fonts", "first-party");
+  // Wave 6 (#87, #88, #89, #90, #91, #92, #93, #94, #96, #97).
+  if (!pol.disable_ws_deflate)
+    append_switch(command_line, "pb-allow-ws-deflate");
+  if (!pol.strip_pac_url_path)
+    append_switch(command_line, "pb-allow-pac-full-url");
+  if (pol.spoof_navigator_online)
+    append_switch(command_line, "pb-spoof-online");
+  if (!pol.disable_eme)
+    append_switch(command_line, "pb-allow-eme");
+  if (!pol.disable_cookie_store)
+    append_switch(command_line, "pb-allow-cookie-store");
+  if (pol.disable_cross_tab_sync)
+    append_switch(command_line, "pb-disable-cross-tab-sync");
+  if (pol.disable_fullscreen_api)
+    append_switch(command_line, "pb-disable-fullscreen");
+  if (!pol.disable_video_pip)
+    append_switch(command_line, "pb-allow-video-pip");
   if (pol.fp_resist_fingerprinting) {
     append_switch(command_line, "fingerprinting-client-rects-noise");
     append_switch(command_line, "fingerprinting-canvas-measuretext-noise");
@@ -1756,6 +1782,7 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
               char kbuf[128] = "";
               copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
               if (pb_net_should_strip_request_header(kbuf, &pol) ||
+                  pb_net_should_strip_ws_deflate_header(kbuf, &pol) ||
                   pb_net_should_strip_3p_cache_header(
                       init_url_buf, url_buf, rtype == RT_MAIN_FRAME ? 1 : 0,
                       kbuf, &pol))
@@ -1775,6 +1802,7 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
                   char kbuf[128] = "";
                   copy_cef_string_to_buf(&k, kbuf, sizeof(kbuf));
                   if (!pb_net_should_strip_request_header(kbuf, &pol) &&
+                      !pb_net_should_strip_ws_deflate_header(kbuf, &pol) &&
                       !pb_net_should_strip_3p_cache_header(
                           init_url_buf, url_buf,
                           rtype == RT_MAIN_FRAME ? 1 : 0, kbuf, &pol))

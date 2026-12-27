@@ -267,9 +267,11 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         "Available-Dictionary",
         "Dictionary-ID",
         "X-Client-Data",
+        "Sec-WebSocket-Extensions",
     };
     for (const char *hdr : kStripReqHeaders) {
-      if (pb_net_should_strip_request_header(hdr, &pol_)) {
+      if (pb_net_should_strip_request_header(hdr, &pol_) ||
+          pb_net_should_strip_ws_deflate_header(hdr, &pol_)) {
         request->headers.RemoveHeader(hdr);
       }
     }
@@ -380,10 +382,14 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         "Origin-Trial",
         "X-Client-Data",
         "No-Vary-Search",
+        "Link",
+        "Server-Timing",
     };
     for (const char *hdr : kStripHeaders) {
       if (pb_net_should_strip_response_header(hdr, &pol_) ||
-          pb_net_should_strip_no_vary_search(hdr, &pol_)) {
+          pb_net_should_strip_no_vary_search(hdr, &pol_) ||
+          pb_net_should_strip_link_header(hdr, &pol_) ||
+          pb_net_should_strip_server_timing(hdr, &pol_)) {
         response_head->headers->RemoveHeader(hdr);
       }
     }

@@ -1,0 +1,112 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable Reporting/Variations, CrashReporting, Hover/Viewport Preloading, LCPP, Digital Credentials & NQE cache (#85, #86, #89, #95)
+
+Disables the underlying Reporting API engine and X-Client-Data Variations header
+attachment on reports, disables CrashReportingAPI overrides, disables hover and
+viewport speculative preloading heuristics and LCPP disk profiling, disables
+Digital Credentials API (government ID/wallet prompts), and disables the
+NetworkQualityEstimator private host cache.
+
+--- a/services/network/public/cpp/features.cc
++++ b/services/network/public/cpp/features.cc
+@@ -18,7 +18,7 @@
+ 
+ BASE_FEATURE(kNetworkErrorLogging, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kReporting, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kReporting, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Based on the field trial parameters, this feature will override the value of
+ // the maximum number of delayable requests allowed in flight. The number of
+@@ -528,7 +528,7 @@
+                    /*default_value=*/base::MiB(350).InBytes());
+ 
+ BASE_FEATURE(kReportingApiEnableVariationsHeaders,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kNetworkContextDirectReceiver, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -121,9 +121,9 @@
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kCrashReportingAPIMoreContextData,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
+-
+-BASE_FEATURE(kOverrideCrashReportingEndpoint, base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
++
++BASE_FEATURE(kOverrideCrashReportingEndpoint, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kLowerHighResolutionTimerThreshold,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -1250,7 +1250,7 @@
+                    "lcpp_initiator_origin_max_histogram_buckets",
+                    100);
+ 
+-BASE_FEATURE(kLCPPLazyLoadImagePreload, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kLCPPLazyLoadImagePreload, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // If true, do not make a preload request.
+ BASE_FEATURE_PARAM(bool,
+@@ -1819,20 +1819,14 @@
+ // Launch mouse hover feature only on Desktop. Note that Android Desktop mode is
+ // currently out of scope.
+ BASE_FEATURE(kPreloadingEagerHoverHeuristics,
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
+-             base::FEATURE_ENABLED_BY_DEFAULT
+-#else
+-             base::FEATURE_DISABLED_BY_DEFAULT
+-#endif
+-);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE_PARAM(base::TimeDelta,
+                    kPreloadingEagerHoverHeuristicsDwellTime,
+                    &kPreloadingEagerHoverHeuristics,
+                    "hover_dwell_time",
+                    base::Milliseconds(10));
+ BASE_FEATURE(kPreloadingEagerViewportHeuristics,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE_PARAM(bool,
+                    kPreloadingEagerViewportHeuristicsForDevToolsEmulation,
+                    &kPreloadingEagerViewportHeuristics,
+@@ -1844,7 +1838,7 @@
+                    base::Milliseconds(50));
+ 
+ BASE_FEATURE(kPreloadingModerateViewportHeuristics,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE_PARAM(bool,
+                    kPreloadingModerateViewportHeuristicsEnactCandidates,
+                    &kPreloadingModerateViewportHeuristics,
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -534,11 +534,11 @@
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables the Digital Credential API.
+-BASE_FEATURE(kWebIdentityDigitalCredentials, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kWebIdentityDigitalCredentials, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enables the Digital Credentials Creation API.
+ BASE_FEATURE(kWebIdentityDigitalCredentialsCreation,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Puts network quality estimate related Web APIs in the holdback mode. When the
+ // holdback is enabled the related Web APIs return network quality estimate
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -196,7 +196,7 @@
+ BASE_FEATURE(kNetworkQualityEstimator, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kNetworkQualityEstimatorIsPrivateHostCache,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ const base::FeatureParam<int> kRecentHTTPThresholdInSeconds{
+     &kNetworkQualityEstimator, "RecentHTTPThresholdInSeconds", -1};

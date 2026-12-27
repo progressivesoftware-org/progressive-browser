@@ -1,0 +1,73 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Spoof window.outerWidth/outerHeight/screenX/screenY under RFP & block unactivated window.print() (#90, #97)
+
+Eliminates WM chrome / taskbar / multi-monitor window coordinate leaks under
+--pb-resist-fingerprinting (matching Firefox RFP) and requires transient user
+activation before window.print() can open a modal dialog.
+
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -1514,6 +1514,15 @@
+     return;
+   }
+ 
++  // Progressive Browser (Critique #97): block unactivated window.print() modal
++  // DoS loops unless triggered by a user gesture (--pb-allow-unactivated-print).
++  if ((!base::CommandLine::InitializedForCurrentProcess() ||
++       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-allow-unactivated-print")) &&
++      !LocalFrame::HasTransientUserActivation(GetFrame())) {
++    return;
++  }
++
+   if (script_state && IsRunningMicrotasks(script_state)) {
+     UseCounter::Count(this, WebFeature::kDuring_Microtask_Print);
+   }
+@@ -1701,7 +1710,10 @@
+ 
+   // FencedFrames should return innerHeight to prevent passing
+   // arbitrary data through the window height.
+-  if (frame->IsInFencedFrameTree()) {
++  if (frame->IsInFencedFrameTree() ||
++      (base::CommandLine::InitializedForCurrentProcess() &&
++       base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-resist-fingerprinting"))) {
+     return innerHeight();
+   }
+ 
+@@ -1733,7 +1745,10 @@
+ 
+   // FencedFrames should return innerWidth to prevent passing
+   // arbitrary data through the window width.
+-  if (frame->IsInFencedFrameTree()) {
++  if (frame->IsInFencedFrameTree() ||
++      (base::CommandLine::InitializedForCurrentProcess() &&
++       base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-resist-fingerprinting"))) {
+     return innerWidth();
+   }
+ 
+@@ -1812,6 +1827,11 @@
+   if (!frame) {
+     return 0;
+   }
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-resist-fingerprinting")) {
++    return 0;
++  }
+ 
+   Page* page = frame->GetPage();
+   if (!page) {
+@@ -1835,6 +1855,11 @@
+ int LocalDOMWindow::screenY() const {
+   LocalFrame* frame = GetFrame();
+   if (!frame) {
++    return 0;
++  }
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-resist-fingerprinting")) {
+     return 0;
+   }
+ 

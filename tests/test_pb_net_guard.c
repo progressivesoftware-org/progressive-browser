@@ -53,6 +53,15 @@ static pb_engine_policy make_default_policy(void) {
   pol.remote_fonts_mode = 1;
   pol.inject_upgrade_insecure_requests = 1;
   pol.inject_baseline_csp = 1;
+  pol.strip_http_link_preload = 1;
+  pol.disable_ws_deflate = 1;
+  pol.strip_pac_url_path = 1;
+  pol.spoof_navigator_online = 1;
+  pol.disable_eme = 1;
+  pol.disable_cookie_store = 1;
+  pol.disable_cross_tab_sync = 0;
+  pol.disable_fullscreen_api = 0;
+  pol.disable_video_pip = 1;
   return pol;
 }
 
@@ -411,6 +420,43 @@ static void test_wave5_critiques_71_to_84(void) {
   assert(pb_net_baseline_csp_value(0, 0, &pol) == NULL); // main frame only
 }
 
+static void test_wave6_critiques_85_to_98(void) {
+  pb_engine_policy pol = make_default_policy();
+
+  // #87: HTTP Link: speculative preconnect/preload response header stripping
+  assert(pb_net_should_strip_link_header("Link", &pol) == 1);
+  assert(pb_net_should_strip_link_header("link", &pol) == 1);
+  assert(pb_net_should_strip_link_header("Content-Type", &pol) == 0);
+  pol.strip_http_link_preload = 0;
+  assert(pb_net_should_strip_link_header("Link", &pol) == 0);
+  pol.strip_http_link_preload = 1;
+
+  // #88: WebSocket permessage-deflate (Sec-WebSocket-Extensions) stripping
+  assert(pb_net_should_strip_ws_deflate_header("Sec-WebSocket-Extensions", &pol) == 1);
+  assert(pb_net_should_strip_ws_deflate_header("Sec-WebSocket-Key", &pol) == 0);
+
+  // #92: Server-Timing response header stripping under RFP
+  assert(pb_net_should_strip_server_timing("Server-Timing", &pol) == 1);
+  pol.fp_resist_fingerprinting = 0;
+  assert(pb_net_should_strip_server_timing("Server-Timing", &pol) == 0);
+  pol.fp_resist_fingerprinting = 1;
+
+  // #89: Proxy PAC URL origin-only sanitization (HTTP/HTTPS/WS/WSS)
+  char pac[256];
+  assert(pb_net_sanitize_pac_url("http://intranet.example:8080/secret/path?token=abc#frag",
+                                 pac, sizeof(pac), &pol) == 1);
+  assert(strcmp(pac, "http://intranet.example:8080/") == 0);
+  assert(pb_net_sanitize_pac_url("https://user:pw@bank.example/transfer?id=9",
+                                 pac, sizeof(pac), &pol) == 1);
+  assert(strcmp(pac, "https://bank.example/") == 0);
+  assert(pb_net_sanitize_pac_url("wss://chat.example/room/42?auth=1",
+                                 pac, sizeof(pac), &pol) == 1);
+  assert(strcmp(pac, "wss://chat.example/") == 0);
+  assert(pb_net_sanitize_pac_url("https://clean.example/",
+                                 pac, sizeof(pac), &pol) == 0);
+  assert(strcmp(pac, "https://clean.example/") == 0);
+}
+
 int main(void) {
   test_critique_1_local_network_guard();
   test_critique_2_and_3_speculation_nel_altsvc();
@@ -422,6 +468,7 @@ int main(void) {
   test_wave3_critiques_41_to_56();
   test_wave4_critiques_57_to_70();
   test_wave5_critiques_71_to_84();
-  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#84) PASSED!\n");
+  test_wave6_critiques_85_to_98();
+  printf("ALL pb_net_guard tests (#1-#6, #10, #19, #22-#98) PASSED!\n");
   return 0;
 }

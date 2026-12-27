@@ -428,6 +428,15 @@ struct program {
         .inject_upgrade_insecure_requests =
             state.prefs.inject_upgrade_insecure_requests,
         .inject_baseline_csp = state.prefs.inject_baseline_csp,
+        .strip_http_link_preload = state.prefs.strip_http_link_preload,
+        .disable_ws_deflate = state.prefs.disable_ws_deflate,
+        .strip_pac_url_path = state.prefs.strip_pac_url_path,
+        .spoof_navigator_online = state.prefs.spoof_navigator_online,
+        .disable_eme = state.prefs.disable_eme,
+        .disable_cookie_store = state.prefs.disable_cookie_store,
+        .disable_cross_tab_sync = state.prefs.disable_cross_tab_sync,
+        .disable_fullscreen_api = state.prefs.disable_fullscreen_api,
+        .disable_video_pip = state.prefs.disable_video_pip,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -2632,6 +2641,74 @@ struct program {
                     state.prefs.inject_baseline_csp
                         ? "Defensive baseline CSP injected when server omits CSP."
                         : "Baseline CSP injection disabled.";
+                break;
+              case 52:
+                state.prefs.strip_http_link_preload =
+                    !state.prefs.strip_http_link_preload;
+                state.privacy_feedback =
+                    state.prefs.strip_http_link_preload
+                        ? "HTTP Link: speculative preconnect/preload headers stripped."
+                        : "HTTP Link: preload headers allowed.";
+                break;
+              case 53:
+                state.prefs.disable_ws_deflate = !state.prefs.disable_ws_deflate;
+                state.privacy_feedback =
+                    state.prefs.disable_ws_deflate
+                        ? "WebSocket permessage-deflate disabled (CRIME/BREACH defense)."
+                        : "WebSocket permessage-deflate allowed (restart for engine).";
+                break;
+              case 54:
+                state.prefs.strip_pac_url_path = !state.prefs.strip_pac_url_path;
+                state.privacy_feedback =
+                    state.prefs.strip_pac_url_path
+                        ? "Proxy PAC URLs stripped to origin-only (path/query hidden)."
+                        : "Full HTTP URLs exposed to Proxy PAC scripts.";
+                break;
+              case 55:
+                state.prefs.spoof_navigator_online =
+                    !state.prefs.spoof_navigator_online;
+                state.privacy_feedback =
+                    state.prefs.spoof_navigator_online
+                        ? "navigator.onLine spoofed to constant true (Tor/Mullvad parity)."
+                        : "navigator.onLine exposes live interface state.";
+                break;
+              case 56:
+                state.prefs.disable_eme = !state.prefs.disable_eme;
+                state.privacy_feedback =
+                    state.prefs.disable_eme
+                        ? "Encrypted Media Extensions (EME) blocked by default."
+                        : "EME probing allowed (restart for engine).";
+                break;
+              case 57:
+                state.prefs.disable_cookie_store =
+                    !state.prefs.disable_cookie_store;
+                state.privacy_feedback =
+                    state.prefs.disable_cookie_store
+                        ? "Async CookieStore API disabled by default."
+                        : "Async CookieStore API allowed (restart for engine).";
+                break;
+              case 58:
+                state.prefs.disable_cross_tab_sync =
+                    !state.prefs.disable_cross_tab_sync;
+                state.privacy_feedback =
+                    state.prefs.disable_cross_tab_sync
+                        ? "BroadcastChannel & Web Locks blocked across tabs (restart)."
+                        : "BroadcastChannel & Web Locks allowed.";
+                break;
+              case 59:
+                state.prefs.disable_fullscreen_api =
+                    !state.prefs.disable_fullscreen_api;
+                state.privacy_feedback =
+                    state.prefs.disable_fullscreen_api
+                        ? "Fullscreen API hard-blocked (defeats fullscreen UI spoofing)."
+                        : "Fullscreen API allowed.";
+                break;
+              case 60:
+                state.prefs.disable_video_pip = !state.prefs.disable_video_pip;
+                state.privacy_feedback =
+                    state.prefs.disable_video_pip
+                        ? "Classic Video Picture-in-Picture blocked by default."
+                        : "Video Picture-in-Picture allowed (restart for engine).";
                 break;
               default:
                 break;

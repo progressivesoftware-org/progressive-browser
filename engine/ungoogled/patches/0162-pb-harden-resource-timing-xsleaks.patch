@@ -1,0 +1,62 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Zero PerformanceResourceTiming byte sizes & mask nextHopProtocol under RFP (#92)
+
+Closes cache-probing, response-size, and protocol-detection XS-Leaks via
+PerformanceResourceTiming (transferSize, encodedBodySize, decodedBodySize,
+nextHopProtocol) when --pb-resist-fingerprinting is active.
+
+--- a/third_party/blink/renderer/core/timing/performance_resource_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_resource_timing.cc
+@@ -31,6 +31,7 @@
+ 
+ #include "third_party/blink/renderer/core/timing/performance_resource_timing.h"
+ 
++#include "base/command_line.h"
+ #include "base/containers/fixed_flat_set.h"
+ #include "base/notreached.h"
+ #include "services/network/public/mojom/service_worker_router_info.mojom-blink-forward.h"
+@@ -215,7 +216,18 @@
+   return returnedProtocol;
+ }
+ 
++static bool PbHideResourceTimingDetails() {
++  return base::CommandLine::InitializedForCurrentProcess() &&
++         base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "pb-resist-fingerprinting") &&
++         !base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "pb-allow-resource-timing-details");
++}
++
+ AtomicString PerformanceResourceTiming::nextHopProtocol() const {
++  if (PbHideResourceTimingDetails()) {
++    return g_empty_atom;
++  }
+   return PerformanceResourceTiming::GetNextHopProtocol(
+       AtomicString(info_->alpn_negotiated_protocol),
+       AtomicString(info_->connection_info));
+@@ -578,7 +590,7 @@
+ }
+ 
+ uint64_t PerformanceResourceTiming::transferSize() const {
+-  if (!info_->allow_timing_details) {
++  if (!info_->allow_timing_details || PbHideResourceTimingDetails()) {
+     return 0;
+   }
+ 
+@@ -586,10 +598,16 @@
+ }
+ 
+ uint64_t PerformanceResourceTiming::encodedBodySize() const {
++  if (PbHideResourceTimingDetails()) {
++    return 0;
++  }
+   return info_->encoded_body_size;
+ }
+ 
+ uint64_t PerformanceResourceTiming::decodedBodySize() const {
++  if (PbHideResourceTimingDetails()) {
++    return 0;
++  }
+   return info_->decoded_body_size;
+ }
+ 

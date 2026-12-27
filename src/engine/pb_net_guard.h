@@ -1448,4 +1448,82 @@ static inline const char *pb_net_baseline_csp_value(
   return "object-src 'none'; base-uri 'none'";
 }
 
+// ============================================================================
+// Wave 6 Hardening (#85 - #98): Link Headers, WS-Deflate, PAC URL & Server-Timing
+// ============================================================================
+
+// #87: Strip HTTP Link: response headers to stop pre-commit speculative
+// preconnect/dns-prefetch/preload bypassing HTML <link> blocking (#60).
+static inline int pb_net_should_strip_link_header(
+    const char *header_name, const pb_engine_policy *pol) {
+  if (!pol || !pol->strip_http_link_preload || !header_name)
+    return 0;
+  return pb_ng_strcaseeq(header_name, "Link");
+}
+
+// #88: Strip Sec-WebSocket-Extensions (permessage-deflate) to defeat
+// CRIME/BREACH ciphertext-length side-channels on encrypted WebSockets.
+static inline int pb_net_should_strip_ws_deflate_header(
+    const char *header_name, const pb_engine_policy *pol) {
+  if (!pol || !pol->disable_ws_deflate || !header_name)
+    return 0;
+  return pb_ng_strcaseeq(header_name, "Sec-WebSocket-Extensions");
+}
+
+// #92: Strip Server-Timing response headers under RFP so origin/CDN timing
+// metadata cannot feed PerformanceResourceTiming.serverTiming XS-Leaks.
+static inline int pb_net_should_strip_server_timing(
+    const char *header_name, const pb_engine_policy *pol) {
+  if (!pol || !pol->fp_resist_fingerprinting || !header_name)
+    return 0;
+  return pb_ng_strcaseeq(header_name, "Server-Timing");
+}
+
+// #89: Sanitize HTTP/HTTPS/WS/WSS URLs passed to Proxy PAC resolvers down to
+// origin-only ("scheme://host[:port]/") so secret paths/queries never leak.
+static inline int pb_net_sanitize_pac_url(const char *raw_url, char *out,
+                                          size_t out_cap,
+                                          const pb_engine_policy *pol) {
+  if (!raw_url || !out || out_cap < 16)
+    return 0;
+  if (!pol || !pol->strip_pac_url_path) {
+    snprintf(out, out_cap, "%s", raw_url);
+    return 0;
+  }
+  const char *sep = strstr(raw_url, "://");
+  if (!sep) {
+    snprintf(out, out_cap, "%s", raw_url);
+    return 0;
+  }
+  if (!pb_ng_strncaseeq(raw_url, "http://", 7) &&
+      !pb_ng_strncaseeq(raw_url, "https://", 8) &&
+      !pb_ng_strncaseeq(raw_url, "ws://", 5) &&
+      !pb_ng_strncaseeq(raw_url, "wss://", 6)) {
+    snprintf(out, out_cap, "%s", raw_url);
+    return 0;
+  }
+  const char *auth_start = sep + 3;
+  const char *auth_end = auth_start;
+  while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#')
+    ++auth_end;
+  // Strip any embedded user:pass@ before copying host[:port].
+  const char *host_start = auth_start;
+  for (const char *p = auth_start; p < auth_end; ++p) {
+    if (*p == '@')
+      host_start = p + 1;
+  }
+  size_t scheme_len = (size_t)(sep - raw_url);
+  size_t host_len = (size_t)(auth_end - host_start);
+  if (scheme_len + 3 + host_len + 2 > out_cap) {
+    snprintf(out, out_cap, "%s", raw_url);
+    return 0;
+  }
+  memcpy(out, raw_url, scheme_len);
+  memcpy(out + scheme_len, "://", 3);
+  memcpy(out + scheme_len + 3, host_start, host_len);
+  out[scheme_len + 3 + host_len] = '/';
+  out[scheme_len + 3 + host_len + 1] = '\0';
+  return strcmp(raw_url, out) != 0 ? 1 : 0;
+}
+
 #endif // PB_NET_GUARD_H

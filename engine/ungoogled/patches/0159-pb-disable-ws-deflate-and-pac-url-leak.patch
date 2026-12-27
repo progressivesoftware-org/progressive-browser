@@ -1,0 +1,71 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Disable WebSocket permessage-deflate & strip HTTP/WS paths from Proxy PAC scripts (#88, #89)
+
+Mitigates CRIME/BREACH compression side-channels over encrypted WebSockets by
+omitting permessage-deflate unless --pb-allow-ws-deflate is passed, and strips
+path/query parameters from all HTTP/WS URLs handed to Proxy PAC resolvers.
+
+--- a/net/websockets/websocket_basic_handshake_stream.cc
++++ b/net/websockets/websocket_basic_handshake_stream.cc
+@@ -15,6 +15,7 @@
+ #include "base/base64.h"
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -194,6 +195,15 @@
+       websocket_endpoint_lock_manager_(websocket_endpoint_lock_manager) {
+   DCHECK(connect_delegate);
+   DCHECK(request);
++  // Progressive Browser (Critique #88): disable WebSocket permessage-deflate
++  // by default to prevent CRIME/BREACH ciphertext-length side-channels.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-ws-deflate")) {
++    std::erase_if(requested_extensions_, [](const std::string& ext) {
++      return ext.find("permessage-deflate") != std::string::npos;
++    });
++  }
+ }
+ 
+ WebSocketBasicHandshakeStream::~WebSocketBasicHandshakeStream() {
+@@ -414,7 +424,10 @@
+               state_.ReleaseConnection()),
+           state_.read_buf(), sub_protocol_, extensions_, net_log_);
+   DCHECK(extension_params_.get());
+-  if (extension_params_->deflate_enabled) {
++  if (extension_params_->deflate_enabled &&
++      base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-ws-deflate")) {
+     return std::make_unique<WebSocketDeflateStream>(
+         std::move(basic_stream), extension_params_->deflate_parameters,
+         std::make_unique<WebSocketDeflatePredictorImpl>());
+--- a/net/proxy_resolution/configured_proxy_resolution_service.cc
++++ b/net/proxy_resolution/configured_proxy_resolution_service.cc
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -975,6 +976,15 @@
+   // and password), and local data (i.e. reference fragment) which does not need
+   // to be disclosed to the resolver.
+   GURL url = SanitizeUrlForProxyResolution(raw_url);
++  // Progressive Browser (Critique #89): strip path & query from ALL HTTP/WS
++  // URLs passed to Proxy PAC scripts (not only HTTPS) so PAC resolvers never
++  // see secret URL paths or query tokens (--pb-allow-pac-full-url opt-in).
++  if ((!base::CommandLine::InitializedForCurrentProcess() ||
++       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++           "pb-allow-pac-full-url")) &&
++      (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsWSOrWSS())) {
++    url = url.DeprecatedGetOriginAsURL();
++  }
+ 
+   if (config_ && !host_resolver_for_override_rules_) {
+     // A host resolver should always be configured in services which may receive

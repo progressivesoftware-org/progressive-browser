@@ -175,6 +175,15 @@ struct engine_policy {
   int remote_fonts_mode = 1;
   bool inject_upgrade_insecure_requests = true;
   bool inject_baseline_csp = true;
+  bool strip_http_link_preload = true;
+  bool disable_ws_deflate = true;
+  bool strip_pac_url_path = true;
+  bool spoof_navigator_online = true;
+  bool disable_eme = true;
+  bool disable_cookie_store = true;
+  bool disable_cross_tab_sync = false;
+  bool disable_fullscreen_api = false;
+  bool disable_video_pip = true;
   std::string profile_key_file;
 };
 
@@ -380,6 +389,15 @@ public:
     raw.inject_upgrade_insecure_requests =
         pol.inject_upgrade_insecure_requests ? 1 : 0;
     raw.inject_baseline_csp = pol.inject_baseline_csp ? 1 : 0;
+    raw.strip_http_link_preload = pol.strip_http_link_preload ? 1 : 0;
+    raw.disable_ws_deflate = pol.disable_ws_deflate ? 1 : 0;
+    raw.strip_pac_url_path = pol.strip_pac_url_path ? 1 : 0;
+    raw.spoof_navigator_online = pol.spoof_navigator_online ? 1 : 0;
+    raw.disable_eme = pol.disable_eme ? 1 : 0;
+    raw.disable_cookie_store = pol.disable_cookie_store ? 1 : 0;
+    raw.disable_cross_tab_sync = pol.disable_cross_tab_sync ? 1 : 0;
+    raw.disable_fullscreen_api = pol.disable_fullscreen_api ? 1 : 0;
+    raw.disable_video_pip = pol.disable_video_pip ? 1 : 0;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);

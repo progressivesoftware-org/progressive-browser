@@ -1,0 +1,152 @@
+From: Progressive Browser Project <https://github.com/progressivesoftware-org/progressive-browser>
+Subject: [PATCH] Gate CookieStore, WebLocks/BroadcastChannel, Fullscreen & Video PiP (#96, #97)
+
+Default-denies async CookieStore (--pb-allow-cookie-store) and classic video
+Picture-in-Picture (--pb-allow-video-pip), and adds opt-in kill switches for
+cross-tab WebLocks/BroadcastChannel (--pb-disable-cross-tab-sync) and
+Fullscreen API spoofing (--pb-disable-fullscreen).
+
+--- a/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
++++ b/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
+@@ -10,6 +10,7 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "net/base/features.h"
+ #include "net/cookies/cookie_inclusion_status.h"
+ #include "net/cookies/cookie_util.h"
+@@ -375,6 +376,14 @@
+     ScriptState* script_state,
+     const CookieStoreGetOptions* options,
+     ExceptionState& exception_state) {
++  // Progressive Browser (Critique #96): gate async CookieStore API by default.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-cookie-store")) {
++    exception_state.ThrowSecurityError(
++        "CookieStore API is disabled by Progressive Browser policy.");
++    return EmptyPromise();
++  }
+   UseCounter::Count(CurrentExecutionContext(script_state->GetIsolate()),
+                     WebFeature::kCookieStoreAPI);
+ 
+@@ -411,6 +420,14 @@
+ ScriptPromise<IDLUndefined> CookieStore::set(ScriptState* script_state,
+                                              const CookieInit* options,
+                                              ExceptionState& exception_state) {
++  // Progressive Browser (Critique #96): gate async CookieStore API by default.
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-allow-cookie-store")) {
++    exception_state.ThrowSecurityError(
++        "CookieStore API is disabled by Progressive Browser policy.");
++    return EmptyPromise();
++  }
+   UseCounter::Count(CurrentExecutionContext(script_state->GetIsolate()),
+                     WebFeature::kCookieStoreAPI);
+ 
+--- a/third_party/blink/renderer/modules/locks/lock_manager.cc
++++ b/third_party/blink/renderer/modules/locks/lock_manager.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/public/platform/web_content_settings_client.h"
+@@ -271,6 +272,14 @@
+                                            const LockOptions* options,
+                                            V8LockGrantedCallback* callback,
+                                            ExceptionState& exception_state) {
++  // Progressive Browser (Critique #96): opt-in block for cross-tab Web Locks.
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-cross-tab-sync")) {
++    exception_state.ThrowSecurityError(
++        "Web Locks API is disabled by Progressive Browser policy.");
++    return EmptyPromise();
++  }
+   // Observed context may be gone if frame is detached.
+   if (!GetExecutionContext()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+--- a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
++++ b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h"
+ 
++#include "base/command_line.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+ #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
+@@ -74,6 +75,12 @@
+ 
+ void BroadcastChannel::postMessage(const ScriptValue& message,
+                                    ExceptionState& exception_state) {
++  // Progressive Browser (Critique #96): opt-in block for cross-tab BroadcastChannel.
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-cross-tab-sync")) {
++    return;
++  }
+   // If the receiver is not bound because `close` was called on this
+   // BroadcastChannel instance, raise an exception per the spec. Otherwise,
+   // in cases like the instance being created in an iframe that is now detached,
+--- a/third_party/blink/renderer/core/fullscreen/fullscreen.cc
++++ b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+@@ -28,6 +28,8 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
++
++#include "base/command_line.h"
+ 
+ #include <ranges>
+ 
+@@ -676,6 +678,18 @@
+     return EmptyPromise();
+   }
+ 
++  // Progressive Browser (Critique #97): opt-in hard block on Fullscreen API to
++  // defeat fullscreen browser-UI spoofing (--pb-disable-fullscreen).
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "pb-disable-fullscreen")) {
++    if (exception_state) {
++      exception_state->ThrowSecurityError(
++          "Fullscreen API is disabled by Progressive Browser policy.");
++    }
++    return EmptyPromise();
++  }
++
+   if (script_state) {
+     // We should only be creating promises for unprefixed variants.
+     DCHECK(!(request_type & FullscreenRequestType::kPrefixed));
+--- a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
++++ b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.h"
+ 
++#include "base/command_line.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+@@ -46,6 +47,15 @@
+     ScriptState* script_state,
+     HTMLVideoElement& element,
+     ExceptionState& exception_state) {
++  // Progressive Browser (Critique #97): disable classic Video Picture-in-Picture
++  // by default (--pb-allow-video-pip opt-in).
++  if (!base::CommandLine::InitializedForCurrentProcess() ||
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-allow-video-pip")) {
++    exception_state.ThrowSecurityError(
++        "Video Picture-in-Picture is disabled by Progressive Browser policy.");
++    return EmptyPromise();
++  }
++
+   CheckIfPictureInPictureIsAllowed(element, exception_state);
+   if (exception_state.HadException())
+     return EmptyPromise();
