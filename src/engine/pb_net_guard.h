@@ -1234,10 +1234,10 @@ static inline int pb_net_is_private_resolved_ip(const char *orig_host,
     return 0;
   // If the user explicitly typed a local/LAN host (e.g. localhost or 192.168.1.1),
   // connecting to a private IP is expected and governed by Critique #1 instead.
-  pb_host_scope orig_scope = pb_net_classify_host(orig_host);
+  pb_host_scope orig_scope = pb_net_classify_host_name(orig_host);
   if (orig_scope != PB_HOST_PUBLIC)
     return 0;
-  pb_host_scope ip_scope = pb_net_classify_host(resolved_ip);
+  pb_host_scope ip_scope = pb_net_classify_host_name(resolved_ip);
   return ip_scope != PB_HOST_PUBLIC ? 1 : 0;
 }
 
