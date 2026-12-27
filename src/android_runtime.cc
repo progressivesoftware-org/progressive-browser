@@ -9,7 +9,6 @@
 
 #include <SDL3/SDL.h>
 #include <android/asset_manager.h>
-#include <android/asset_manager_jni.h>
 #include <jni.h>
 
 #include <cstdio>
@@ -97,26 +96,16 @@ bool extract_one_asset(AAssetManager *manager, const char *name,
   return ok;
 }
 
+// AAssetManager handed over by ANativeActivity_onCreate().
+AAssetManager *g_asset_manager = nullptr;
+
 // Returns the extraction directory (empty on failure).
 std::filesystem::path prepare_engine_assets(
-    JNIEnv *env, jobject activity, const std::filesystem::path &files_root) {
+    const std::filesystem::path &files_root) {
   const auto dir = files_root / "pb-assets";
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
-  if (!activity || !env)
-    return {};
-  jclass activity_class = env->GetObjectClass(activity);
-  if (!activity_class)
-    return {};
-  const jmethodID get_assets = env->GetMethodID(
-      activity_class, "getAssets", "()Landroid/content/res/AssetManager;");
-  jobject java_manager =
-      get_assets ? env->CallObjectMethod(activity, get_assets) : nullptr;
-  if (!java_manager || env->ExceptionCheck()) {
-    env->ExceptionClear();
-    return {};
-  }
-  AAssetManager *manager = AAssetManager_fromJava(env, java_manager);
+  AAssetManager *manager = g_asset_manager;
   if (!manager)
     return {};
   AAssetDir *root = AAssetManager_openDir(manager, "");
@@ -304,9 +293,8 @@ extern "C" int pb_android_initialize(void) {
 
   // Extract engine assets (pb_content.pak, icudtl.dat, V8 snapshots) shipped in
   // the APK to app-private storage so libpb_content.so can mmap real files.
-  if (jobject assets_activity =
-          static_cast<jobject>(SDL_GetAndroidActivity())) {
-    const auto assets = prepare_engine_assets(jni.env, assets_activity, root);
+  {
+    const auto assets = prepare_engine_assets(root);
     if (!assets.empty())
       setenv("PB_ANDROID_ASSETS_DIR", assets.c_str(), 1);
   }
@@ -359,6 +347,10 @@ extern "C" int pb_android_trusts(const unsigned char *const *certificates,
          }).get()
              ? 1
              : 0;
+}
+
+extern "C" void pb_android_set_asset_manager(void *manager) {
+  g_asset_manager = static_cast<AAssetManager *>(manager);
 }
 
 extern "C" void *pb_android_java_vm(void) {

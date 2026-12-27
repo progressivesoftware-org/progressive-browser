@@ -88,6 +88,8 @@ int run_android(int argc, char **argv) {
 extern "C" __attribute__((visibility("default"))) void
 ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t size) {
   if (activity) {
+    // Record the APK AssetManager before anything tries to read bundled assets.
+    pb_android_set_asset_manager(activity->assetManager);
     // Critique #69: Set Android FLAG_SECURE so Recents never saves tab
     // screenshots to /data/system_ce/0/snapshots/ and background apps cannot
     // capture the viewport.

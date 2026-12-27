@@ -28,6 +28,11 @@ int pb_android_trusts(const unsigned char *const *certificates,
 // NULL when no JVM is attached.
 void *pb_android_java_vm(void);
 
+// Records the ANativeActivity AAssetManager (from ANativeActivity_onCreate) so
+// APK assets are read through the NDK API without android/asset_manager_jni.h,
+// which the minimal pure-FOSS NDK toolchain does not ship.
+void pb_android_set_asset_manager(void *manager);
+
 #ifdef __cplusplus
 }
 #endif
