@@ -37,7 +37,7 @@ binary parser exposure.
 +    if (font_mode == "none") {
 +      return;
 +    }
-+    if (font_mode == "first-party" && font->Url().ProtocolIsInHTTPFamily()) {
++    if (font_mode == "first-party" && font->Url().ProtocolIsInHttpFamily()) {
 +      const SecurityOrigin* doc_origin = execution_context->GetSecurityOrigin();
 +      scoped_refptr<const SecurityOrigin> font_origin =
 +          SecurityOrigin::Create(font->Url());

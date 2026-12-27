@@ -43,7 +43,7 @@ reduces codec-profile fingerprinting entropy in HTMLMediaElement::canPlayType().
 +      if (base::CommandLine::InitializedForCurrentProcess() &&
 +          base::CommandLine::ForCurrentProcess()->HasSwitch(
 +              "pb-resist-fingerprinting") &&
-+          mime_type.ContainsIgnoringASCIICase("codecs=")) {
++          mime_type.FindIgnoringAsciiCase("codecs=") != String::npos) {
 +        can_play = V8CanPlayTypeResult(V8CanPlayTypeResult::Enum::kMaybe);
 +      } else {
 +        can_play = V8CanPlayTypeResult(V8CanPlayTypeResult::Enum::kProbably);

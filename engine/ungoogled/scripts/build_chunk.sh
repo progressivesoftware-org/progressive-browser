@@ -76,6 +76,71 @@ if p.is_file():
         print(f"Synced shared-library PartitionAlloc flags into {p}")
 PY
 fi
+if [ "${PB_TARGET:-}" != "linux-cef" ] && [ -d "${SRC_DIR}" ]; then
+  # Idempotently sync Chromium 158 API compatibility fixes into resumed trees
+  # so resuming from an earlier checkpoint recompiles only the fixed objects.
+  python3 - "${SRC_DIR}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def sync_fix(rel, old, new):
+    p = root / rel
+    if not p.is_file():
+        return
+    txt = p.read_text(encoding="utf-8")
+    if old in txt and new not in txt:
+        p.write_text(txt.replace(old, new, 1), encoding="utf-8")
+        print(f"Synced Cr158 API fix into resumed {rel}")
+sync_fix(
+    "third_party/blink/renderer/core/css/media_values.cc",
+    "    return ColorSpaceGamut::kSRGB;",
+    "    return ColorSpaceGamut::SRGB;",
+)
+sync_fix(
+    "third_party/blink/renderer/core/css/remote_font_face_source.cc",
+    "font->Url().ProtocolIsInHTTPFamily()",
+    "font->Url().ProtocolIsInHttpFamily()",
+)
+sync_fix(
+    "third_party/blink/renderer/core/html/media/html_media_element.cc",
+    'mime_type.ContainsIgnoringASCIICase("codecs=")',
+    'mime_type.FindIgnoringAsciiCase("codecs=") != String::npos',
+)
+sync_fix(
+    "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc",
+    """      const size_t nbytes = std::min<size_t>(
+          buffer_size.ValueOrDie(),
+          pixels->byteLength() - offset_in_bytes.ValueOrDie());
+      base::span<uint8_t> dst = UNSAFE_TODO(base::span<uint8_t>(data, nbytes));
+      const size_t step = (nbytes > 4096u) ? 16u : 4u;
+      for (size_t i = 0; i < nbytes; i += step) {
+        uint8_t v = dst[i];
+        if (v > 1u && v < 254u) {
+          uint64_t mix = kPbWebGlSeed ^ (static_cast<uint64_t>(i) * 0x9e3779b97f4a7c15ULL);
+          dst[i] = static_cast<uint8_t>(v + ((mix & 1u) ? 1 : -1));
+        }
+      }""",
+    """      const size_t read_limit = static_cast<size_t>(buffer_size.ValueOrDie());
+      const size_t offset_bytes =
+          static_cast<size_t>(offset_in_bytes.ValueOrDie());
+      const size_t avail_bytes = pixels->byteLength();
+      const size_t nbytes =
+          offset_bytes < avail_bytes
+              ? std::min<size_t>(read_limit, avail_bytes - offset_bytes)
+              : 0u;
+      if (nbytes > 0u) {
+        base::span<uint8_t> dst = UNSAFE_TODO(base::span<uint8_t>(data, nbytes));
+        const size_t step = (nbytes > 4096u) ? 16u : 4u;
+        for (size_t i = 0; i < nbytes; i += step) {
+          uint8_t v = dst[i];
+          if (v > 1u && v < 254u) {
+            uint64_t mix = kPbWebGlSeed ^ (static_cast<uint64_t>(i) * 0x9e3779b97f4a7c15ULL);
+            dst[i] = static_cast<uint8_t>(v + ((mix & 1u) ? 1 : -1));
+          }
+        }
+      }""",
+)
+PY
+fi
 if [ "${PB_TARGET:-}" = "android-content" ]; then
   CLANG_REAL="$(readlink -f "${CC}")"
   CLANG_PREFIX="$(cd "$(dirname "${CLANG_REAL}")/.." && pwd)"

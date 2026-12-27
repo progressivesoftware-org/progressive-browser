@@ -42,7 +42,7 @@
    DCHECK(frame);
 +  if (!base::CommandLine::InitializedForCurrentProcess() ||
 +      !base::CommandLine::ForCurrentProcess()->HasSwitch("pb-disable-css-fp-mask")) {
-+    return ColorSpaceGamut::kSRGB;
++    return ColorSpaceGamut::SRGB;
 +  }
    DCHECK(frame->GetPage());
    const MediaFeatureOverrides* overrides =
