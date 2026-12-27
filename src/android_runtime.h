@@ -23,6 +23,11 @@ int pb_android_trusts(const unsigned char *const *certificates,
                       const size_t *sizes, size_t count, const char *host,
                       char *why, size_t capacity);
 
+// Returns the process JavaVM so a dlopen()'d engine library can be initialized
+// exactly like System.loadLibrary() would (dlopen skips JNI_OnLoad). Returns
+// NULL when no JVM is attached.
+void *pb_android_java_vm(void);
+
 #ifdef __cplusplus
 }
 #endif

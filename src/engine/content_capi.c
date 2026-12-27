@@ -18,6 +18,13 @@
 #define PB_CHROMIUM_PROFILE "trimmed"
 #endif
 
+#if defined(__ANDROID__)
+// Provided by the Android runtime (pb_android_runtime): the process JavaVM so a
+// dlopen()'d engine library can run its JNI_OnLoad registration, exactly as
+// System.loadLibrary() would have done.
+extern void *pb_android_java_vm(void);
+#endif
+
 typedef struct pb_content_api {
   void *dl;
   int (*preinit)(int, char **);
@@ -107,6 +114,18 @@ static void pb_content_ensure_loaded(void) {
             dlerror() ? dlerror() : "missing");
     return;
   }
+
+#if defined(__ANDROID__)
+  // Android only invokes JNI_OnLoad for System.loadLibrary()'d libraries; run it
+  // manually so jni_zero registrations and the JavaVM binding are installed.
+  void *jni_on_load = dlsym(dl, "JNI_OnLoad");
+  void *vm = pb_android_java_vm();
+  if (jni_on_load && vm) {
+    int (*on_load)(void *, void *) = NULL;
+    memcpy(&on_load, &jni_on_load, sizeof(on_load));
+    (void)on_load(vm, NULL);
+  }
+#endif
 
   g_api.dl = dl;
 #define PB_LOAD(field, symname) \

@@ -360,3 +360,13 @@ extern "C" int pb_android_trusts(const unsigned char *const *certificates,
              ? 1
              : 0;
 }
+
+extern "C" void *pb_android_java_vm(void) {
+  auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+  if (!env)
+    return nullptr;
+  JavaVM *vm = nullptr;
+  if (env->GetJavaVM(&vm) != JNI_OK)
+    return nullptr;
+  return vm;
+}
