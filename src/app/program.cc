@@ -3214,6 +3214,53 @@ struct program {
                     " new bookmarks from " + src.string();
               }
             },
+            [&](const export_encrypted_backup &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback = "Backup unavailable in ephemeral mode";
+                return;
+              }
+              if (!state.vault_unlocked) {
+                state.policy_feedback =
+                    "Unlock Primary Password Vault in Settings -> Privacy first to export E2EE backup";
+                return;
+              }
+              flush_profile();
+              const bool ok =
+                  storage::export_encrypted_backup(state.profile_dir, state);
+              state.policy_feedback =
+                  ok ? ("Exported ChaCha20-Poly1305 E2EE backup to " +
+                        state.profile_dir + "/pb-backup.pbenc")
+                     : "Encrypted backup export failed";
+            },
+            [&](const import_encrypted_backup &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback = "Restore unavailable in ephemeral mode";
+                return;
+              }
+              if (!state.vault_unlocked) {
+                state.policy_feedback =
+                    "Unlock Primary Password Vault first to decrypt pb-backup.pbenc";
+                return;
+              }
+              const int added =
+                  storage::import_encrypted_backup(state.profile_dir, state);
+              if (added < 0) {
+                state.policy_feedback =
+                    "Backup missing or Poly1305 tag/key verification failed for " +
+                    state.profile_dir + "/pb-backup.pbenc";
+              } else {
+                sync_engine_policy();
+                mark_dirty();
+                state.policy_feedback =
+                    "Authenticated & restored E2EE backup (+" +
+                    std::to_string(added) + " new bookmarks, prefs synced)";
+              }
+            },
+            [&](const clear_audit_log &) {
+              engine.clear_audit_log();
+              state.recent_blocks.clear();
+              state.policy_feedback = "Cleared live privacy shield audit log";
+            },
             [&](const toggle_tor_proxy &) {
               const bool is_tor =
                   (state.prefs.proxy_mode == 3 &&
@@ -3437,6 +3484,7 @@ struct program {
           .url = d.url,
       });
     }
+    state.recent_blocks = engine.poll_audit_log(8);
 
     if (state.engine_has_extensions) {
       sync_extension_tabs_json();

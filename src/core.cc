@@ -117,6 +117,12 @@ struct tab {
   }
 };
 
+struct audit_log_entry {
+  std::uint64_t seq = 0;
+  std::string reason;
+  std::string host;
+};
+
 struct bookmark_item {
   std::string title;
   std::string url;
@@ -492,6 +498,7 @@ struct browser_state {
   tab_id confirm_close_keep_id{};
   std::string policy_feedback;
   int loaded_filter_rules = 0;
+  std::vector<audit_log_entry> recent_blocks;
   bool urlbar_open = false;
   float safe_inset_top = 0.0f;
   float safe_inset_bottom = 0.0f;

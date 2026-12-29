@@ -4,7 +4,6 @@
 // for both Desktop Linux and Android.
 #include "pb_content_embedder.h"
 #include "pb_ext_content.h"
-#include "pb_filter_list.h"
 #include "pb_net_guard.h"
 #include "pb_page_inject.h"
 #include "pb_sha256.h"
@@ -712,6 +711,7 @@ void PbContentTab::DidFinishNavigation(content::NavigationHandle *handle) {
           if (!tls_fp.empty() &&
               pb_tls_tofu_check(handle->GetURL().host().c_str(),
                                 tls_fp.c_str())) {
+            RecordAuditEvent("tofu-mismatch", handle->GetURL().host().c_str());
             tls_cip += " [TOFU CERT CHANGED!]";
           }
         }
@@ -953,11 +953,20 @@ PB_CONTENT_EXPORT void pb_engine_rotate_fingerprint_seed(void) {
 }
 
 PB_CONTENT_EXPORT int pb_engine_reload_filters(const char *filters_dir) {
-  return static_cast<int>(pb_fl_global_load_dir(filters_dir));
+  return pb_content::ReloadFilterLists(filters_dir);
 }
 
 PB_CONTENT_EXPORT int pb_engine_filter_rule_count(void) {
-  return static_cast<int>(pb_fl_global_rule_count());
+  return pb_content::FilterRuleCount();
+}
+
+PB_CONTENT_EXPORT int pb_engine_get_audit_log(
+    pb_engine_audit_entry *out_entries, int max_count) {
+  return pb_content::CopyRecentAuditEvents(out_entries, max_count);
+}
+
+PB_CONTENT_EXPORT void pb_engine_clear_audit_log(void) {
+  pb_content::ClearAuditEvents();
 }
 
 PB_CONTENT_EXPORT pb_engine_tab *pb_engine_tab_create(

@@ -1993,6 +1993,31 @@ aead_decrypt(const std::array<std::uint8_t, 32> &key,
   ct[0] ^= 0x01u;
   if (aead_decrypt(key, nonce, *aad_v, ct, tag).has_value())
     return false;
+
+  // 5. Profile-at-rest AEAD envelope round-trip + tamper check
+  {
+    const std::string pkey_hex = to_hex(key);
+    const std::string_view sample = "[{\"title\":\"FSF\",\"url\":\"https://fsf.org/\"}]";
+    const std::string aad_s = "pb-profile-v1:selftest";
+    const std::span<const std::uint8_t> aad_sp(
+        reinterpret_cast<const std::uint8_t *>(aad_s.data()), aad_s.size());
+    const std::span<const std::uint8_t> pt_sp(
+        reinterpret_cast<const std::uint8_t *>(sample.data()), sample.size());
+    auto [pct, ptag] = aead_encrypt(key, nonce, aad_sp, pt_sp);
+    auto pdec = aead_decrypt(key, nonce, aad_sp, pct, ptag);
+    if (!pdec || pdec->size() != sample.size() ||
+        std::memcmp(pdec->data(), sample.data(), sample.size()) != 0)
+      return false;
+    std::string pstr(reinterpret_cast<const char *>(pdec->data()), pdec->size());
+    detail::json_parser pp{pstr};
+    detail::json_val pv;
+    if (!pp.parse_value(pv) || pv.type != detail::json_val::kind::arr_v ||
+        pv.arr.size() != 1 || pkey_hex.size() != 64)
+      return false;
+    ptag[0] ^= 0x80u;
+    if (aead_decrypt(key, nonce, aad_sp, pct, ptag).has_value())
+      return false;
+  }
   return true;
 }
 
@@ -2223,5 +2248,98 @@ decrypt_profile_json(const detail::json_val &root,
 }
 
 } // namespace vault
+
+// Zero-knowledge E2EE Profile Snapshot Backup & Restore (<profile>/pb-backup.pbenc):
+// bundles all prefs + bookmarks under the unlocked 256-bit vault profile key
+// with RFC 8439 ChaCha20-Poly1305 AEAD so users can sync across machines via
+// Syncthing, Nextcloud, USB, or Git without trusting any cloud sync server.
+[[nodiscard]] inline bool
+export_encrypted_backup(const std::string &profile_dir,
+                        const browser_state &state) {
+  if (profile_dir.empty() || !state.vault_unlocked ||
+      state.vault_profile_key_hex.size() != 64)
+    return false;
+  const fs::path dir(profile_dir);
+  std::ifstream pin(dir / "prefs.json", std::ios::binary);
+  if (!pin)
+    return false;
+  std::string prefs_raw((std::istreambuf_iterator<char>(pin)),
+                        std::istreambuf_iterator<char>());
+  if (prefs_raw.empty())
+    return false;
+  std::string bundle = "{\n  \"version\": 1,\n  \"prefs_raw\": " +
+                       detail::escape_json(prefs_raw) + ",\n  \"bookmarks\": [\n";
+  for (std::size_t i = 0; i < state.bookmarks.size(); ++i) {
+    bundle += "    { \"title\": " + detail::escape_json(state.bookmarks[i].title) +
+              ", \"url\": " + detail::escape_json(state.bookmarks[i].url) + " }";
+    if (i + 1 < state.bookmarks.size())
+      bundle.push_back(',');
+    bundle.push_back('\n');
+  }
+  bundle += "  ]\n}\n";
+  const auto enc = vault::encrypt_profile_json(
+      bundle, state.vault_profile_key_hex, "encrypted-backup");
+  vault::secure_zero_str(bundle);
+  if (!enc)
+    return false;
+  return detail::write_atomic_file(dir / "pb-backup.pbenc", *enc);
+}
+
+// Returns >= 0 (count of merged bookmarks) on authenticated restore, or -1 on
+// missing file / wrong vault key / Poly1305 authentication failure.
+[[nodiscard]] inline int import_encrypted_backup(const std::string &profile_dir,
+                                                 browser_state &state) {
+  if (profile_dir.empty() || !state.vault_unlocked ||
+      state.vault_profile_key_hex.size() != 64)
+    return -1;
+  const fs::path dir(profile_dir);
+  const auto root = detail::read_json_file(dir / "pb-backup.pbenc");
+  if (!root)
+    return -1;
+  const auto dec = vault::decrypt_profile_json(
+      *root, state.vault_profile_key_hex, "encrypted-backup");
+  if (!dec || dec->type != detail::json_val::kind::obj_v)
+    return -1;
+  if (const auto *pr = dec->get("prefs_raw"); pr && pr->as_string()) {
+    detail::json_parser check{*pr->as_string()};
+    detail::json_val parsed_prefs;
+    if (check.parse_value(parsed_prefs) &&
+        parsed_prefs.type == detail::json_val::kind::obj_v) {
+      if (detail::write_atomic_file(dir / "prefs.json", *pr->as_string())) {
+        (void)load_profile(profile_dir, state);
+      }
+    }
+  }
+  int added = 0;
+  if (const auto *bms = dec->get("bookmarks");
+      bms && bms->type == detail::json_val::kind::arr_v) {
+    for (const auto &item : bms->arr) {
+      const auto *t = item.get("title");
+      const auto *u = item.get("url");
+      if (!u || !u->as_string())
+        continue;
+      const std::string url = *u->as_string();
+      if (!url.starts_with("https://") && !url.starts_with("http://"))
+        continue;
+      bool dup = false;
+      for (const auto &ex : state.bookmarks) {
+        if (ex.url == url) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        state.bookmarks.push_back(bookmark_item{
+            .title = (t && t->as_string() && !t->as_string()->empty())
+                         ? *t->as_string()
+                         : url,
+            .url = url,
+        });
+        ++added;
+      }
+    }
+  }
+  return added;
+}
 
 } // namespace pb::storage

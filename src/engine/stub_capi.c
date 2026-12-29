@@ -53,6 +53,12 @@ int pb_engine_reload_filters(const char *filters_dir) {
   return 0;
 }
 int pb_engine_filter_rule_count(void) { return 0; }
+int pb_engine_get_audit_log(pb_engine_audit_entry *out_entries, int max_count) {
+  (void)out_entries;
+  (void)max_count;
+  return 0;
+}
+void pb_engine_clear_audit_log(void) {}
 
 pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
                                     const char *container_key) {

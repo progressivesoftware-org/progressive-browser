@@ -309,6 +309,13 @@ static void test_wave2_critiques_23_to_40(void) {
   assert(strcmp(ring.entries[0].host, "cdn.example") == 0);
   assert(strcmp(ring.entries[1].reason, "offline_mode") == 0);
   assert(strcmp(ring.entries[1].host, "tracker.example") == 0);
+  pb_net_audit_entry recent[4];
+  int rn = pb_net_audit_copy_recent(&ring, recent, 4);
+  assert(rn == 2);
+  assert(recent[0].seq == 2 && strcmp(recent[0].reason, "offline_mode") == 0);
+  assert(recent[1].seq == 1 && strcmp(recent[1].reason, "mixed_content") == 0);
+  pb_net_audit_clear_ring(&ring);
+  assert(pb_net_audit_copy_recent(&ring, recent, 4) == 0);
 }
 
 static void test_wave3_critiques_41_to_56(void) {

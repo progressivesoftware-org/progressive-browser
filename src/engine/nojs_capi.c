@@ -66,6 +66,7 @@ typedef struct pb_nojs_hitlink {
 typedef struct pb_nojs_hitform {
   int x0, y0, x1, y1;
   char action[1024];
+  char hidden_query[256];
   char name[128];
   char placeholder[128];
 } pb_nojs_hitform;
@@ -412,6 +413,8 @@ static void nojs_render_locked(pb_engine_tab *t) {
           hf->x1 = pad_x + fw;
           hf->y1 = doc_y + fh;
           snprintf(hf->action, sizeof(hf->action), "%s", blk->form_action);
+          snprintf(hf->hidden_query, sizeof(hf->hidden_query), "%s",
+                   blk->form_hidden_query);
           snprintf(hf->name, sizeof(hf->name), "%s", blk->input_name);
           snprintf(hf->placeholder, sizeof(hf->placeholder), "%s",
                    blk->input_placeholder);
@@ -930,6 +933,14 @@ int pb_engine_filter_rule_count(void) {
   return (int)pb_fl_global_rule_count();
 }
 
+int pb_engine_get_audit_log(pb_engine_audit_entry *out_entries, int max_count) {
+  return pb_nojs_audit_copy_recent(out_entries, max_count);
+}
+
+void pb_engine_clear_audit_log(void) {
+  pb_nojs_audit_clear();
+}
+
 pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
                                     const char *container_key) {
   pb_engine_tab *t = (pb_engine_tab *)calloc(1, sizeof(pb_engine_tab));
@@ -1228,8 +1239,18 @@ void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
     } else if (windows_vk == 0x0D) { // Enter -> submit GET form
       char submit_url[2048];
       const pb_nojs_hitform *hf = &tab->forms[tab->focused_form];
-      if (pb_nojs_build_form_get_url(hf->action, hf->name, tab->form_text,
-                                     submit_url, sizeof(submit_url))) {
+      pb_engine_policy pol = nojs_snapshot_policy();
+      if (pb_net_is_mixed_form_action(tab->state.url, hf->action, &pol)) {
+        pb_nojs_audit_record("mixed-form", hf->action);
+        tab->state.blocked_trackers++;
+        snprintf(tab->state.status, sizeof(tab->state.status),
+                 "Blocked insecure HTTPS -> HTTP form submission");
+        tab->focused_form = -1;
+        nojs_render_locked(tab);
+      } else if (pb_nojs_build_form_get_url_ex(hf->action, hf->hidden_query,
+                                               hf->name, tab->form_text,
+                                               submit_url,
+                                               sizeof(submit_url))) {
         tab->focused_form = -1;
         tab->form_text[0] = '\0';
         nojs_start_nav_locked(tab, submit_url, 1);

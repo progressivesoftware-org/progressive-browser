@@ -106,7 +106,7 @@ static pb_engine_policy g_policy = {
     .proxy_pac_url = "",
     .proxy_bypass_list = ".local, 192.168.0.0/16",
     .doh_mode = 1,
-    .doh_template = "https://mozilla.cloudflare-dns.com/dns-query",
+    .doh_template = "https://dns.mullvad.net/dns-query",
     .perm_geolocation = 3,
     .perm_camera = 3,
     .perm_microphone = 3,
@@ -1075,6 +1075,15 @@ static int CEF_CALLBACK display_on_cursor_change(
 
 // ---- cef_load_handler_t ----------------------------------------------------
 
+static pb_net_audit_ring g_audit_ring;
+static pthread_mutex_t g_audit_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void cef_audit_record(const char *reason, const char *url) {
+  pthread_mutex_lock(&g_audit_mu);
+  pb_net_audit_record_ring(&g_audit_ring, reason, url);
+  pthread_mutex_unlock(&g_audit_mu);
+}
+
 static void pb_cef_capture_tls_info(pb_engine_tab *tab, cef_browser_t *browser) {
   if (!tab || !browser)
     return;
@@ -1142,6 +1151,7 @@ static void pb_cef_capture_tls_info(pb_engine_tab *tab, cef_browser_t *browser) 
           pb_net_extract_host(ubuf, nav_host, sizeof(nav_host));
         }
         if (nav_host[0] && fp_buf[0] && pb_tls_tofu_check(nav_host, fp_buf)) {
+          cef_audit_record("tofu-mismatch", nav_host);
           snprintf(cipher_buf, sizeof(cipher_buf),
                    "BoringSSL AEAD [TOFU CERT CHANGED!]");
         }
@@ -1614,6 +1624,7 @@ typedef struct pb_librejs_response_filter {
   pb_engine_tab *tab;
   int enforce;
   int decided; // 0=buffering, 1=pass-through, 2=replace-blocked
+  char url[256];
   uint8_t buf[16384];
   size_t buf_len;
   size_t buf_pos;
@@ -1684,6 +1695,9 @@ static cef_response_filter_status_t CEF_CALLBACK ljs_filter_filter(
           f->tab->state.librejs_blocked_scripts++;
         pthread_mutex_unlock(&f->tab->mu);
       }
+      if (!is_free)
+        cef_audit_record(f->enforce ? "librejs-block" : "librejs-audit",
+                         f->url);
       f->decided = (!is_free && f->enforce) ? 2 : 1;
     } else {
       if (data_in_read)
@@ -1742,7 +1756,7 @@ static cef_response_filter_status_t CEF_CALLBACK ljs_filter_filter(
 }
 
 static cef_response_filter_t *pb_create_librejs_response_filter(
-    pb_engine_tab *tab, int enforce) {
+    pb_engine_tab *tab, int enforce, const char *url) {
   pb_librejs_response_filter *f = (pb_librejs_response_filter *)calloc(
       1, sizeof(pb_librejs_response_filter));
   if (!f)
@@ -1752,6 +1766,7 @@ static cef_response_filter_t *pb_create_librejs_response_filter(
   if (tab)
     tab_add_ref(tab);
   f->enforce = enforce ? 1 : 0;
+  snprintf(f->url, sizeof(f->url), "%s", url ? url : "");
   f->base.base.size = sizeof(cef_response_filter_t);
   f->base.base.add_ref = ljs_filter_add_ref;
   f->base.base.release = ljs_filter_release;
@@ -1846,33 +1861,39 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
     }
 
     if (pb_net_is_offline_blocked(url_buf, &pol)) {
+      cef_audit_record("offline-mode", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pb_net_is_blocked_external_scheme(url_buf, &pol)) {
+      cef_audit_record("external-proto", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_local_requests++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pb_net_url_has_embedded_credentials(url_buf, &pol)) {
+      cef_audit_record("url-creds", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pb_net_is_mixed_content(init_url_buf, url_buf,
                                        rtype == RT_MAIN_FRAME ? 1 : 0, &pol)) {
+      cef_audit_record("mixed-content", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pb_net_is_csp_report_request(ctype_buf, &pol)) {
+      cef_audit_record("csp-report", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pb_net_should_block_local_access(
             init_url_buf, url_buf, rtype == RT_MAIN_FRAME ? 1 : 0, &pol)) {
+      cef_audit_record("localhost-lna", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_local_requests++;
       pthread_mutex_unlock(&tab->mu);
@@ -1880,17 +1901,20 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
     } else if (pb_net_is_speculative_request(
                    sec_purpose_buf, purpose_buf,
                    rtype == RT_PREFETCH ? 1 : 0, &pol)) {
+      cef_audit_record("speculation", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pol.block_hyperlink_auditing && rtype == RT_PING) {
+      cef_audit_record("hyperlink-ping", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (effective_etp > 0 && rtype != RT_MAIN_FRAME &&
                is_tracker_url(url_buf, effective_etp)) {
+      cef_audit_record("tracker", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
@@ -1916,12 +1940,14 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         }
       }
       if (pb_net_matrix_should_block(init_url_buf, url_buf, pb_rt, &pol)) {
+        cef_audit_record("matrix-3p", url_buf);
         pthread_mutex_lock(&tab->mu);
         tab->state.blocked_trackers++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
       } else if (pb_fl_global_should_block(url_buf, init_url_buf,
                                            pb_cef_rt_to_fl_bit(rtype))) {
+        cef_audit_record("filter-list", url_buf);
         pthread_mutex_lock(&tab->mu);
         tab->state.blocked_trackers++;
         pthread_mutex_unlock(&tab->mu);
@@ -1929,11 +1955,13 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       } else if (rtype == RT_FONT_RESOURCE &&
                  pb_net_should_block_remote_font(init_url_buf, url_buf,
                                                  PB_RES_FONT, &pol)) {
+        cef_audit_record("remote-font", url_buf);
         pthread_mutex_lock(&tab->mu);
         tab->state.blocked_trackers++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
       } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
+        cef_audit_record("image-filter", url_buf);
         pthread_mutex_lock(&tab->mu);
         tab->state.blocked_images++;
         pthread_mutex_unlock(&tab->mu);
@@ -1941,6 +1969,7 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       }
     } else if (pb_fl_global_should_block(url_buf, init_url_buf,
                                          pb_cef_rt_to_fl_bit(rtype))) {
+      cef_audit_record("filter-list", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
@@ -1948,11 +1977,13 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
     } else if (rtype == RT_FONT_RESOURCE &&
                pb_net_should_block_remote_font(init_url_buf, url_buf,
                                                PB_RES_FONT, &pol)) {
+      cef_audit_record("remote-font", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
+      cef_audit_record("image-filter", url_buf);
       pthread_mutex_lock(&tab->mu);
       tab->state.blocked_images++;
       pthread_mutex_unlock(&tab->mu);
@@ -2277,8 +2308,8 @@ static cef_response_filter_t *CEF_CALLBACK resreq_get_resource_response_filter(
       if (ru)
         cef_string_userfree_free(ru);
       if (rurl[0] != '\0' && !pb_librejs_url_known_free(rurl)) {
-        filter =
-            pb_create_librejs_response_filter(tab, pol.librejs_mode >= 2 ? 1 : 0);
+        filter = pb_create_librejs_response_filter(
+            tab, pol.librejs_mode >= 2 ? 1 : 0, rurl);
       }
     }
     if (!filter)
@@ -2851,6 +2882,30 @@ int pb_engine_reload_filters(const char *filters_dir) {
 
 int pb_engine_filter_rule_count(void) {
   return (int)pb_fl_global_rule_count();
+}
+
+int pb_engine_get_audit_log(pb_engine_audit_entry *out_entries, int max_count) {
+  if (!out_entries || max_count <= 0)
+    return 0;
+  pb_net_audit_entry tmp[PB_NET_AUDIT_CAP];
+  int cap = max_count < PB_NET_AUDIT_CAP ? max_count : PB_NET_AUDIT_CAP;
+  pthread_mutex_lock(&g_audit_mu);
+  int n = pb_net_audit_copy_recent(&g_audit_ring, tmp, cap);
+  pthread_mutex_unlock(&g_audit_mu);
+  for (int i = 0; i < n; ++i) {
+    out_entries[i].seq = tmp[i].seq;
+    snprintf(out_entries[i].reason, sizeof(out_entries[i].reason), "%s",
+             tmp[i].reason);
+    snprintf(out_entries[i].host, sizeof(out_entries[i].host), "%s",
+             tmp[i].host);
+  }
+  return n;
+}
+
+void pb_engine_clear_audit_log(void) {
+  pthread_mutex_lock(&g_audit_mu);
+  pb_net_audit_clear_ring(&g_audit_ring);
+  pthread_mutex_unlock(&g_audit_mu);
 }
 
 static cef_request_context_t *acquire_container_context(

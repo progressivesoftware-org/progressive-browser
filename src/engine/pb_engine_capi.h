@@ -305,6 +305,16 @@ void pb_engine_rotate_fingerprint_seed(void);
 int pb_engine_reload_filters(const char *filters_dir);
 int pb_engine_filter_rule_count(void);
 
+// Live per-process privacy shield audit log (recent blocked requests).
+typedef struct pb_engine_audit_entry {
+  uint64_t seq;
+  char reason[40];
+  char host[128];
+} pb_engine_audit_entry;
+
+int pb_engine_get_audit_log(pb_engine_audit_entry *out_entries, int max_count);
+void pb_engine_clear_audit_log(void);
+
 // Tab lifecycle and navigation.
 // container_key ("", "none", "personal", "work", "banking", "shopping") selects
 // an isolated Chromium request context (separate cookies, cache, localStorage).

@@ -1006,6 +1006,38 @@ static inline int pb_nojs_doh_resolve_a(const char *host,
 #endif
 }
 
+static pb_net_audit_ring g_pb_nojs_audit_ring;
+static pthread_mutex_t g_pb_nojs_audit_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static inline void pb_nojs_audit_record(const char *reason, const char *url) {
+  pthread_mutex_lock(&g_pb_nojs_audit_mu);
+  pb_net_audit_record_ring(&g_pb_nojs_audit_ring, reason, url);
+  pthread_mutex_unlock(&g_pb_nojs_audit_mu);
+}
+
+static inline int pb_nojs_audit_copy_recent(pb_engine_audit_entry *out,
+                                            int max_count) {
+  if (!out || max_count <= 0)
+    return 0;
+  pb_net_audit_entry tmp[PB_NET_AUDIT_CAP];
+  int cap = max_count < PB_NET_AUDIT_CAP ? max_count : PB_NET_AUDIT_CAP;
+  pthread_mutex_lock(&g_pb_nojs_audit_mu);
+  int n = pb_net_audit_copy_recent(&g_pb_nojs_audit_ring, tmp, cap);
+  pthread_mutex_unlock(&g_pb_nojs_audit_mu);
+  for (int i = 0; i < n; ++i) {
+    out[i].seq = tmp[i].seq;
+    snprintf(out[i].reason, sizeof(out[i].reason), "%s", tmp[i].reason);
+    snprintf(out[i].host, sizeof(out[i].host), "%s", tmp[i].host);
+  }
+  return n;
+}
+
+static inline void pb_nojs_audit_clear(void) {
+  pthread_mutex_lock(&g_pb_nojs_audit_mu);
+  pb_net_audit_clear_ring(&g_pb_nojs_audit_ring);
+  pthread_mutex_unlock(&g_pb_nojs_audit_mu);
+}
+
 static inline int pb_nojs_tcp_connect(const char *host, int port,
                                       const pb_engine_policy *pol, char *err,
                                       size_t err_cap) {
@@ -1017,6 +1049,7 @@ static inline int pb_nojs_tcp_connect(const char *host, int port,
     if (pb_nojs_doh_resolve_a(host, pol, doh_ip, sizeof(doh_ip))) {
       if (pol->block_dns_rebinding &&
           pb_net_is_private_resolved_ip(host, doh_ip, pol)) {
+        pb_nojs_audit_record("dns-rebinding", host);
         snprintf(err, err_cap,
                  "Blocked DoH DNS rebinding: %.120s resolved to private IP",
                  host);
@@ -1082,6 +1115,7 @@ static inline int pb_nojs_tcp_connect(const char *host, int port,
   freeaddrinfo(res);
   if (fd < 0) {
     if (blocked_rebind) {
+      pb_nojs_audit_record("dns-rebinding", host);
       snprintf(err, err_cap,
                "Blocked DNS rebinding: public host %.120s resolved to private IP",
                host);
@@ -1123,6 +1157,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
 
     // #39: Global Offline Mode kill-switch.
     if (pol && pb_net_is_offline_blocked(cur_url, pol)) {
+      pb_nojs_audit_record("offline-mode", cur_url);
       snprintf(out->error, sizeof(out->error),
                "Blocked: Browser is in strict Offline Mode");
       return 0;
@@ -1131,17 +1166,20 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
     // #38 & #52: Block external schemes, embedded credentials & mixed content.
     if (pol && pb_net_is_blocked_external_scheme(cur_url, pol)) {
       out->blocked_local = 1;
+      pb_nojs_audit_record("external-proto", cur_url);
       snprintf(out->error, sizeof(out->error),
                "Blocked external protocol URI scheme");
       return 0;
     }
     if (pol && pb_net_url_has_embedded_credentials(cur_url, pol)) {
+      pb_nojs_audit_record("url-creds", cur_url);
       snprintf(out->error, sizeof(out->error),
                "Blocked phishing URL containing embedded user:pass@host");
       return 0;
     }
     if (pol && pb_net_is_mixed_content(prev_url, cur_url,
                                        (!is_image && hop == 0) ? 1 : 0, pol)) {
+      pb_nojs_audit_record("mixed-content", cur_url);
       snprintf(out->error, sizeof(out->error),
                "Blocked insecure mixed content subresource");
       return 0;
@@ -1153,6 +1191,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
                                          (!is_image && hop == 0) ? 1 : 0,
                                          pol)) {
       out->blocked_local = 1;
+      pb_nojs_audit_record("localhost-lna", cur_url);
       snprintf(out->error, sizeof(out->error),
                "Blocked public access to local/LAN host");
       return 0;
@@ -1188,6 +1227,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
                   : 0;
     if (is_image && etp > 0 && pb_nojs_is_tracker_host(u.host, etp)) {
       out->blocked_tracker = 1;
+      pb_nojs_audit_record("tracker", cur_url);
       snprintf(out->error, sizeof(out->error), "Blocked tracker");
       return 0;
     }
@@ -1195,6 +1235,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
                                   is_image ? PB_FL_RT_IMAGE
                                            : PB_FL_RT_MAIN_FRAME)) {
       out->blocked_tracker = 1;
+      pb_nojs_audit_record("filter-list", cur_url);
       snprintf(out->error, sizeof(out->error),
                "Blocked by native ABP/hosts filter list");
       return 0;
@@ -1204,6 +1245,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
     if (pol && is_image &&
         pb_image_filter_should_block_url(cur_url, PB_IMG_REQ_IMAGE, pol)) {
       out->blocked_image = 1;
+      pb_nojs_audit_record("image-filter", cur_url);
       snprintf(out->error, sizeof(out->error), "Image blocked by format policy");
       return 0;
     }
@@ -1334,6 +1376,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
                                    "%s%02X", bi ? ":" : "", (unsigned)md[bi]);
           }
           if (pb_tls_tofu_check(u.host, out->tls_fingerprint)) {
+            pb_nojs_audit_record("tofu-mismatch", u.host);
             snprintf(out->tls_cipher + strlen(out->tls_cipher),
                      sizeof(out->tls_cipher) - strlen(out->tls_cipher),
                      " [TOFU CERT CHANGED!]");

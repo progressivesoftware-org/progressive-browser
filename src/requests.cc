@@ -84,6 +84,9 @@ struct export_policy_json {};
 struct import_policy_json {};
 struct export_bookmarks_html {};
 struct import_bookmarks_html {};
+struct export_encrypted_backup {};
+struct import_encrypted_backup {};
+struct clear_audit_log {};
 struct toggle_tor_proxy {};
 struct reload_filter_lists {};
 struct toggle_site_override {
@@ -532,6 +535,9 @@ using request = spl::variant<
     import_policy_json,
     export_bookmarks_html,
     import_bookmarks_html,
+    export_encrypted_backup,
+    import_encrypted_backup,
+    clear_audit_log,
     toggle_tor_proxy,
     reload_filter_lists,
     toggle_site_override,

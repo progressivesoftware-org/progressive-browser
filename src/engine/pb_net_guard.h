@@ -1226,6 +1226,31 @@ static inline void pb_net_audit_record_ring(pb_net_audit_ring *ring,
   }
 }
 
+static inline int pb_net_audit_copy_recent(const pb_net_audit_ring *ring,
+                                           pb_net_audit_entry *out,
+                                           int max_count) {
+  if (!ring || !out || max_count <= 0 || ring->total_events == 0)
+    return 0;
+  uint64_t total = ring->total_events;
+  uint64_t avail = total < (uint64_t)PB_NET_AUDIT_CAP
+                       ? total
+                       : (uint64_t)PB_NET_AUDIT_CAP;
+  int n = (int)avail;
+  if (n > max_count)
+    n = max_count;
+  for (int i = 0; i < n; ++i) {
+    uint64_t idx = (total - 1u - (uint64_t)i) % (uint64_t)PB_NET_AUDIT_CAP;
+    out[i] = ring->entries[idx];
+  }
+  return n;
+}
+
+static inline void pb_net_audit_clear_ring(pb_net_audit_ring *ring) {
+  if (!ring)
+    return;
+  memset(ring, 0, sizeof(*ring));
+}
+
 // ============================================================================
 // Wave 3 Hardening (#43, #45, #50, #52, #55, #56)
 // ============================================================================

@@ -49,6 +49,47 @@ void ResetPrivacyCounters() {
 }
 
 namespace {
+std::mutex g_pb_audit_mu;
+pb_net_audit_ring g_pb_audit_ring{};
+} // namespace
+
+int ReloadFilterLists(const char *filters_dir) {
+  return static_cast<int>(pb_fl_global_load_dir(filters_dir));
+}
+
+int FilterRuleCount() {
+  return static_cast<int>(pb_fl_global_rule_count());
+}
+
+void RecordAuditEvent(const char *reason, const char *url) {
+  std::lock_guard<std::mutex> lock(g_pb_audit_mu);
+  pb_net_audit_record_ring(&g_pb_audit_ring, reason, url);
+}
+
+int CopyRecentAuditEvents(pb_engine_audit_entry *out, int max_count) {
+  if (!out || max_count <= 0)
+    return 0;
+  pb_net_audit_entry tmp[PB_NET_AUDIT_CAP];
+  const int cap = max_count < PB_NET_AUDIT_CAP ? max_count : PB_NET_AUDIT_CAP;
+  int n = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_pb_audit_mu);
+    n = pb_net_audit_copy_recent(&g_pb_audit_ring, tmp, cap);
+  }
+  for (int i = 0; i < n; ++i) {
+    out[i].seq = tmp[i].seq;
+    std::snprintf(out[i].reason, sizeof(out[i].reason), "%s", tmp[i].reason);
+    std::snprintf(out[i].host, sizeof(out[i].host), "%s", tmp[i].host);
+  }
+  return n;
+}
+
+void ClearAuditEvents() {
+  std::lock_guard<std::mutex> lock(g_pb_audit_mu);
+  pb_net_audit_clear_ring(&g_pb_audit_ring);
+}
+
+namespace {
 
 bool IsTrackerHost(std::string_view host, int level) {
   if (level <= 0 || host.empty())
@@ -99,16 +140,19 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
 
     // 0. Global Offline Mode kill-switch (#39) & External Protocol blocker (#38).
     if (pb_net_is_offline_blocked(url.spec().c_str(), &pol_)) {
+      RecordAuditEvent("offline-mode", url.spec().c_str());
       delegate_->CancelWithError(net::ERR_INTERNET_DISCONNECTED,
                                  "PB-Content strict Offline Mode");
       return;
     }
     if (pb_net_is_blocked_external_scheme(url.spec().c_str(), &pol_)) {
+      RecordAuditEvent("external-proto", url.spec().c_str());
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked external protocol scheme");
       return;
     }
     if (pb_net_url_has_embedded_credentials(url.spec().c_str(), &pol_)) {
+      RecordAuditEvent("url-creds", url.spec().c_str());
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked embedded URL credentials");
       return;
@@ -125,6 +169,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     initiator_url_ = initiator_url;
     if (pb_net_is_mixed_content(initiator_url.c_str(), url.spec().c_str(),
                                 is_main_frame ? 1 : 0, &pol_)) {
+      RecordAuditEvent("mixed-content", url.spec().c_str());
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked passive mixed content");
       return;
@@ -132,6 +177,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (pb_net_should_block_local_access(initiator_url.c_str(),
                                          url.spec().c_str(),
                                          is_main_frame ? 1 : 0, &pol_)) {
+      RecordAuditEvent("localhost-lna", url.spec().c_str());
       GetPrivacyCounters().blocked_local_requests.fetch_add(
           1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
@@ -158,6 +204,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (pol_.block_hyperlink_auditing &&
         static_cast<blink::mojom::ResourceType>(request->resource_type) ==
             blink::mojom::ResourceType::kPing) {
+      RecordAuditEvent("hyperlink-ping", url.spec().c_str());
       GetPrivacyCounters().blocked_trackers.fetch_add(
           1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
@@ -171,6 +218,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
           request->headers.GetHeader(net::HttpRequestHeaders::kContentType)
               .value_or(std::string());
       if (pb_net_is_csp_report_request(ctype.c_str(), &pol_)) {
+        RecordAuditEvent("csp-report", url.spec().c_str());
         delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                    "PB-Content blocked CSP report beacon");
         return;
@@ -184,6 +232,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         request->headers.GetHeader("Purpose").value_or(std::string());
     if (pb_net_is_speculative_request(sec_purpose.c_str(), purpose.c_str(),
                                       is_prefetch ? 1 : 0, &pol_)) {
+      RecordAuditEvent("speculation", url.spec().c_str());
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked speculative prefetch");
       return;
@@ -212,6 +261,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
           request->url.spec().c_str(), initiator_url.c_str(),
           ResourceTypeBit(request->resource_type), redir, sizeof(redir));
       if (dnr_act == PB_DNR_BLOCK) {
+        RecordAuditEvent("ext-dnr", request->url.spec().c_str());
         GetPrivacyCounters().blocked_trackers.fetch_add(
             1, std::memory_order_relaxed);
         delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
@@ -234,6 +284,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
             ? (pol_.block_tracking_content ? 1 : 0)
             : pol_.tracking_protection;
     if (!is_main_frame && IsTrackerHost(request->url.host(), etp)) {
+      RecordAuditEvent("tracker", request->url.spec().c_str());
       GetPrivacyCounters().blocked_trackers.fetch_add(
           1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
@@ -243,6 +294,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (pb_fl_global_should_block(request->url.spec().c_str(),
                                   initiator_url.c_str(),
                                   ResourceTypeBit(request->resource_type))) {
+      RecordAuditEvent("filter-list", request->url.spec().c_str());
       GetPrivacyCounters().blocked_trackers.fetch_add(
           1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
@@ -258,6 +310,9 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         GetPrivacyCounters().librejs_free_scripts.fetch_add(
             1, std::memory_order_relaxed);
       } else {
+        RecordAuditEvent(pol_.librejs_mode >= 2 ? "librejs-block"
+                                                : "librejs-audit",
+                         request->url.spec().c_str());
         GetPrivacyCounters().librejs_blocked_scripts.fetch_add(
             1, std::memory_order_relaxed);
         if (pol_.librejs_mode >= 2) {
@@ -292,6 +347,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       }
       if (pb_net_matrix_should_block(initiator_url.c_str(), url.spec().c_str(),
                                      pb_rt, &pol_)) {
+        RecordAuditEvent("matrix-3p", url.spec().c_str());
         delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                    "PB-Content matrix firewall block");
         return;
@@ -305,6 +361,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
         pb_net_should_block_remote_font(initiator_url.c_str(),
                                         url.spec().c_str(), PB_RES_FONT,
                                         &pol_)) {
+      RecordAuditEvent("remote-font", url.spec().c_str());
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content remote WebFonts policy");
       return;
@@ -314,6 +371,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (is_image && pb_image_filter_is_active(&pol_)) {
       if (pb_image_filter_should_block_url(request->url.spec().c_str(),
                                            PB_IMG_REQ_IMAGE, &pol_)) {
+        RecordAuditEvent("image-filter", request->url.spec().c_str());
         GetPrivacyCounters().blocked_images.fetch_add(
             1, std::memory_order_relaxed);
         delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,

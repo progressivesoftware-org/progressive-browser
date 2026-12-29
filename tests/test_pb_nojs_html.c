@@ -87,6 +87,49 @@ int main(void) {
 
   pb_nojs_doc_free(&doc);
 
+  // Security: POST forms must NOT become GET inputs, javascript: hrefs must be
+  // stripped, and hidden inputs in GET forms must be preserved.
+  const char *sec_html =
+      "<html><body>"
+      "<form action=\"/login\" method=\"POST\">"
+      "<input type=\"text\" name=\"user\">"
+      "</form>"
+      "<form action=\"/search\" method=\"GET\">"
+      "<input type=\"hidden\" name=\"kl\" value=\"wt-wt\">"
+      "<input type=\"search\" name=\"q\">"
+      "</form>"
+      "<p><a href=\"javascript:alert(1)\">BadLink</a></p>"
+      "</body></html>";
+  pb_nojs_doc sdoc;
+  pb_nojs_parse_html(sec_html, strlen(sec_html), "https://example.org/", &sdoc);
+  int form_cnt = 0;
+  int has_bad_href = 0;
+  for (int i = 0; i < sdoc.block_count; ++i) {
+    const pb_nojs_block *b = &sdoc.blocks[i];
+    if (b->kind == PB_BLK_FORM_INPUT) {
+      form_cnt++;
+      CHECK(strcmp(b->form_action, "https://example.org/search") == 0,
+            "Only GET form kept (POST form rejected)");
+      CHECK(strcmp(b->form_hidden_query, "kl=wt-wt") == 0,
+            "Hidden input query preserved on GET form");
+      CHECK(pb_nojs_build_form_get_url_ex(b->form_action, b->form_hidden_query,
+                                          b->input_name, "libre", out,
+                                          sizeof(out)) == 1 &&
+                strcmp(out, "https://example.org/search?kl=wt-wt&q=libre") == 0,
+            "Hidden query prepended cleanly to GET submission");
+    }
+    for (int s = 0; s < b->span_count; ++s) {
+      if (b->spans[s].href && strstr(b->spans[s].href, "javascript:"))
+        has_bad_href = 1;
+    }
+  }
+  CHECK(form_cnt == 1, "Exactly one safe GET form extracted");
+  CHECK(has_bad_href == 0, "javascript: link href stripped safely");
+  CHECK(pb_nojs_build_form_get_url("javascript:alert(1)", "q", "x", out,
+                                   sizeof(out)) == 0,
+        "GET form builder rejects non-HTTP(S) action");
+  pb_nojs_doc_free(&sdoc);
+
   if (g_failures > 0) {
     fprintf(stderr, "FAILED: %d pb_nojs_html tests failed.\n", g_failures);
     return 1;

@@ -3508,7 +3508,7 @@ struct about_scroll_body : scene::Node {
   // ---- about:privacy (FOSS Privacy & Anti-Fingerprinting Dashboard) ----
   nodes::Text fPrivDashTitle{"Privacy & Anti-Fingerprinting Dashboard", 20.0f, 0u, true};
   nodes::Text fPrivDashSub{
-      "100% clean-room AGPL-3.0-only shell, icons & tokens — 98/98 Chromium privacy critiques mitigated.",
+      "100% clean-room AGPL-3.0-only shell, icons & tokens — 106/106 Chromium privacy critiques mitigated.",
       12.5f, 0u, false};
   bordered_box fPrivDashStatsCard{};
   nodes::Text fPrivDashStats1{"", 13.0f, 0u, true};
@@ -3529,9 +3529,20 @@ struct about_scroll_body : scene::Node {
   text_pill_button fPrivTorBtn{};
   text_pill_button fPrivExpBmBtn{};
   text_pill_button fPrivImpBmBtn{};
+  text_pill_button fPrivExpBackupBtn{};
+  text_pill_button fPrivImpBackupBtn{};
   nodes::Text fPrivFiltersLbl{"Native ABP / uBlock Origin / Hosts Filter Lists", 14.5f, 0u, true};
   nodes::Text fPrivFiltersInfo{"", 12.0f, 0u, false};
   text_pill_button fPrivReloadFiltersBtn{};
+  nodes::Text fPrivLogLbl{"Live Privacy Shield Log (Recent Blocked Requests)", 14.5f, 0u, true};
+  text_pill_button fPrivLogClearBtn{};
+  bordered_box fPrivLogCard{};
+  std::array<nodes::Text, 8> fPrivLogRows{
+      nodes::Text{"", 11.5f, 0u, false}, nodes::Text{"", 11.5f, 0u, false},
+      nodes::Text{"", 11.5f, 0u, false}, nodes::Text{"", 11.5f, 0u, false},
+      nodes::Text{"", 11.5f, 0u, false}, nodes::Text{"", 11.5f, 0u, false},
+      nodes::Text{"", 11.5f, 0u, false}, nodes::Text{"", 11.5f, 0u, false},
+  };
   nodes::Text fPrivDashFeedback{"", 12.0f, 0u, true};
 
   // ---- about:certificate (Live TLS Certificate & Connection Inspector) ----
@@ -3601,6 +3612,8 @@ struct about_scroll_body : scene::Node {
     fLangCurrentVal.setElided(true);
     fSearchEngineSub.setElided(true);
     fSearchShortcutsSub.setElided(true);
+    for (auto &lr : fPrivLogRows)
+      lr.setElided(true);
   }
 
   [[nodiscard]] bool acceptsInput() const { return true; }
@@ -3889,9 +3902,16 @@ struct about_scroll_body : scene::Node {
     fPrivTorBtn.apply({.visible = false});
     fPrivExpBmBtn.apply({.visible = false});
     fPrivImpBmBtn.apply({.visible = false});
+    fPrivExpBackupBtn.apply({.visible = false});
+    fPrivImpBackupBtn.apply({.visible = false});
     fPrivFiltersLbl.apply({.visible = false});
     fPrivFiltersInfo.apply({.visible = false});
     fPrivReloadFiltersBtn.apply({.visible = false});
+    fPrivLogLbl.apply({.visible = false});
+    fPrivLogClearBtn.apply({.visible = false});
+    fPrivLogCard.apply({.visible = false});
+    for (auto &lr : fPrivLogRows)
+      lr.apply({.visible = false});
     fPrivDashFeedback.apply({.visible = false});
 
     fCertViewTitle.apply({.visible = false});
@@ -6036,6 +6056,17 @@ struct about_scroll_body : scene::Node {
           body_x + (tw_btn + 8.0f) * 2.0f, py + sy, tw_btn, 32.0f, 6.0f,
           p.viewport_card_bg, p.button_hover_bg, p.text,
           scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
+      py += 40.0f;
+      fPrivExpBackupBtn.configure(
+          sink, export_encrypted_backup{}, "Export E2EE Backup (.pbenc)", 12.0f,
+          body_x, py + sy, tw_btn + 44.0f, 32.0f, 6.0f,
+          p.viewport_card_bg, p.button_hover_bg, p.privacy_safe,
+          scene::Border{.colour = p.privacy_safe, .width = 1.0f}, true);
+      fPrivImpBackupBtn.configure(
+          sink, import_encrypted_backup{}, "Restore E2EE Backup (.pbenc)", 12.0f,
+          body_x + tw_btn + 52.0f, py + sy, tw_btn + 44.0f, 32.0f, 6.0f,
+          p.viewport_card_bg, p.button_hover_bg, p.accent,
+          scene::Border{.colour = p.accent, .width = 1.0f}, true);
       py += 46.0f;
       fPrivFiltersLbl.setColour(p.text);
       fPrivFiltersLbl.apply({.anchor = scene::anchor::kTopLeft,
@@ -6062,7 +6093,64 @@ struct about_scroll_body : scene::Node {
           body_x, py + sy, 210.0f, 32.0f, 6.0f, p.viewport_card_bg,
           p.button_hover_bg, p.accent,
           scene::Border{.colour = p.accent, .width = 1.0f}, true);
-      py += 44.0f;
+      py += 46.0f;
+      fPrivLogLbl.setColour(p.text);
+      fPrivLogLbl.apply({.anchor = scene::anchor::kTopLeft,
+                         .x = body_x,
+                         .y = py + sy,
+                         .maxWidth = body_w - 110.0f,
+                         .visible = true});
+      fPrivLogClearBtn.configure(
+          sink, clear_audit_log{}, "Clear Log", 11.5f,
+          body_x + std::max(260.0f, body_w - 96.0f), py - 4.0f + sy, 92.0f,
+          26.0f, 6.0f, p.viewport_card_bg, p.button_hover_bg, p.text_dim,
+          scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
+      py += 28.0f;
+      const std::size_t log_n =
+          std::min<std::size_t>(state.recent_blocks.size(), fPrivLogRows.size());
+      const float log_card_h =
+          log_n == 0 ? 44.0f : (20.0f + static_cast<float>(log_n) * 20.0f);
+      fPrivLogCard.apply({.anchor = scene::anchor::kTopLeft,
+                          .x = body_x,
+                          .y = py + sy,
+                          .width = body_w,
+                          .height = log_card_h,
+                          .relativeSize = scene::axes::kNone,
+                          .cornerRadius = 8.0f,
+                          .background = p.viewport_card_bg,
+                          .border = scene::Border{.colour = p.viewport_card_border,
+                                                  .width = 1.0f},
+                          .visible = true});
+      if (log_n == 0) {
+        fPrivLogRows[0].setText(
+            "No blocked requests recorded yet — shield interceptions appear here live without DevTools.");
+        fPrivLogRows[0].setColour(p.text_muted);
+        fPrivLogRows[0].apply({.anchor = scene::anchor::kTopLeft,
+                               .x = body_x + 14.0f,
+                               .y = py + 14.0f + sy,
+                               .maxWidth = body_w - 28.0f,
+                               .visible = true});
+      } else {
+        for (std::size_t li = 0; li < log_n; ++li) {
+          const auto &ev = state.recent_blocks[li];
+          fPrivLogRows[li].setText("#" + std::to_string(ev.seq) + "  [" +
+                                   ev.reason + "]  " + ev.host);
+          const bool is_crit =
+              (ev.reason == "tofu-mismatch" || ev.reason == "localhost-lna" ||
+               ev.reason == "dns-rebinding" || ev.reason == "mixed-form");
+          fPrivLogRows[li].setColour(is_crit ? p.privacy_danger
+                                             : (ev.reason.rfind("librejs", 0) == 0
+                                                    ? p.privacy_onion
+                                                    : p.text_dim));
+          fPrivLogRows[li].apply(
+              {.anchor = scene::anchor::kTopLeft,
+               .x = body_x + 14.0f,
+               .y = py + 10.0f + static_cast<float>(li) * 20.0f + sy,
+               .maxWidth = body_w - 28.0f,
+               .visible = true});
+        }
+      }
+      py += log_card_h + 14.0f;
       if (!state.policy_feedback.empty()) {
         fPrivDashFeedback.setText(state.policy_feedback);
         fPrivDashFeedback.setColour(p.privacy_safe);
@@ -6428,9 +6516,15 @@ struct about_scroll_body : scene::Node {
     f(fPrivTorBtn);
     f(fPrivExpBmBtn);
     f(fPrivImpBmBtn);
+    f(fPrivExpBackupBtn);
+    f(fPrivImpBackupBtn);
     f(fPrivFiltersLbl);
     f(fPrivFiltersInfo);
     f(fPrivReloadFiltersBtn);
+    f(fPrivLogLbl);
+    f(fPrivLogClearBtn);
+    f(fPrivLogCard);
+    for (auto &lr : fPrivLogRows) f(lr);
     f(fPrivDashFeedback);
 
     f(fCertViewTitle);

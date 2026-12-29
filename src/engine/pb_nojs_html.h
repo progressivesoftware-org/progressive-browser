@@ -49,10 +49,41 @@ typedef struct pb_nojs_block {
   int img_blocked;
   // Optional GET search/text form input for PB_BLK_FORM_INPUT
   char form_action[1024];
+  char form_hidden_query[256];
   char input_name[128];
   char input_placeholder[128];
   char input_value[256];
 } pb_nojs_block;
+
+static inline int pb_nojs_is_safe_nav_url(const char *url) {
+  if (!url || !url[0])
+    return 0;
+  return (strncasecmp(url, "https://", 8) == 0 ||
+          strncasecmp(url, "http://", 7) == 0);
+}
+
+static inline void pb_nojs_percent_encode(const char *src, char *dst,
+                                          size_t dst_cap) {
+  if (!dst || dst_cap == 0)
+    return;
+  static const char kHex[] = "0123456789ABCDEF";
+  size_t ep = 0;
+  for (const char *p = src ? src : ""; *p && ep + 4 < dst_cap; ++p) {
+    unsigned char c = (unsigned char)*p;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+        c == '~') {
+      dst[ep++] = (char)c;
+    } else if (c == ' ') {
+      dst[ep++] = '+';
+    } else {
+      dst[ep++] = '%';
+      dst[ep++] = kHex[(c >> 4) & 0xFu];
+      dst[ep++] = kHex[c & 0xFu];
+    }
+  }
+  dst[ep] = '\0';
+}
 
 typedef struct pb_nojs_doc {
   char title[256];
@@ -278,7 +309,9 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
   int skip_mode = 0; // 1=script, 2=style, 3=svg
   char cur_href[1536] = "";
   char cur_form_action[1024] = "";
+  char cur_form_hidden[256] = "";
   int in_form = 0;
+  int cur_form_is_get = 0;
   pb_nojs_block *cur_blk = NULL;
   char decoded[8192];
 
@@ -352,6 +385,8 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
           char raw_href[1536];
           pb_nojs_extract_attr(attrs, attrs_len, "href", raw_href, sizeof(raw_href));
           pb_nojs_resolve_url(doc->base_url, raw_href, cur_href, sizeof(cur_href));
+          if (!pb_nojs_is_safe_nav_url(cur_href))
+            cur_href[0] = '\0';
         }
       } else if (strcmp(tname, "b") == 0 || strcmp(tname, "strong") == 0) {
         in_bold = !closing;
@@ -387,9 +422,18 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
       } else if (strcmp(tname, "form") == 0) {
         if (closing) {
           in_form = 0;
+          cur_form_is_get = 0;
           cur_form_action[0] = '\0';
+          cur_form_hidden[0] = '\0';
         } else {
           in_form = 1;
+          cur_form_hidden[0] = '\0';
+          char fmethod[32] = "";
+          pb_nojs_extract_attr(attrs, attrs_len, "method", fmethod,
+                               sizeof(fmethod));
+          // Security: never downgrade POST forms into GET URL query strings.
+          cur_form_is_get =
+              (fmethod[0] == '\0' || strcasecmp(fmethod, "get") == 0) ? 1 : 0;
           char raw_act[1024] = "";
           pb_nojs_extract_attr(attrs, attrs_len, "action", raw_act,
                                sizeof(raw_act));
@@ -399,14 +443,47 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
           else
             snprintf(cur_form_action, sizeof(cur_form_action), "%s",
                      doc->base_url);
+          if (!pb_nojs_is_safe_nav_url(cur_form_action))
+            cur_form_is_get = 0;
         }
         cur_blk = NULL;
-      } else if (strcmp(tname, "input") == 0 && !closing && in_form) {
+      } else if (strcmp(tname, "input") == 0 && !closing && in_form &&
+                 cur_form_is_get) {
         char itype[32] = "", iname[128] = "", iph[128] = "", ival[256] = "";
         pb_nojs_extract_attr(attrs, attrs_len, "type", itype, sizeof(itype));
         pb_nojs_extract_attr(attrs, attrs_len, "name", iname, sizeof(iname));
         pb_nojs_extract_attr(attrs, attrs_len, "placeholder", iph, sizeof(iph));
         pb_nojs_extract_attr(attrs, attrs_len, "value", ival, sizeof(ival));
+        if (strcasecmp(itype, "hidden") == 0 && iname[0] != '\0') {
+          char ek[128], ev[192];
+          pb_nojs_percent_encode(iname, ek, sizeof(ek));
+          pb_nojs_percent_encode(ival, ev, sizeof(ev));
+          size_t hl = strlen(cur_form_hidden);
+          size_t kl = strlen(ek);
+          size_t vl = strlen(ev);
+          size_t need = (hl > 0 ? 1u : 0u) + kl + 1u + vl;
+          if (hl + need < sizeof(cur_form_hidden)) {
+            if (hl > 0)
+              cur_form_hidden[hl++] = '&';
+            memcpy(cur_form_hidden + hl, ek, kl);
+            hl += kl;
+            cur_form_hidden[hl++] = '=';
+            memcpy(cur_form_hidden + hl, ev, vl);
+            hl += vl;
+            cur_form_hidden[hl] = '\0';
+          }
+          // Back-fill hidden params onto already-seen inputs in the same form.
+          for (int k = doc->block_count - 1; k >= 0; --k) {
+            if (doc->blocks[k].kind == PB_BLK_FORM_INPUT &&
+                strcmp(doc->blocks[k].form_action,
+                       cur_form_action[0] ? cur_form_action : doc->base_url) ==
+                    0) {
+              snprintf(doc->blocks[k].form_hidden_query,
+                       sizeof(doc->blocks[k].form_hidden_query), "%s",
+                       cur_form_hidden);
+            }
+          }
+        }
         int is_text_input =
             (itype[0] == '\0' || strcasecmp(itype, "text") == 0 ||
              strcasecmp(itype, "search") == 0 || strcasecmp(itype, "url") == 0);
@@ -415,6 +492,8 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
           if (fb) {
             snprintf(fb->form_action, sizeof(fb->form_action), "%s",
                      cur_form_action[0] ? cur_form_action : doc->base_url);
+            snprintf(fb->form_hidden_query, sizeof(fb->form_hidden_query), "%s",
+                     cur_form_hidden);
             snprintf(fb->input_name, sizeof(fb->input_name), "%s", iname);
             snprintf(fb->input_placeholder, sizeof(fb->input_placeholder), "%s",
                      iph[0] ? iph : iname);
@@ -489,36 +568,37 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
     snprintf(doc->title, sizeof(doc->title), "%s", url ? url : "Untitled");
 }
 
-// Encodes a Zero-JS GET form submission (RFC 3986 percent-encoding).
+// Encodes a Zero-JS GET form submission (RFC 3986 percent-encoding) with
+// optional pre-encoded hidden query parameters.
+static inline int pb_nojs_build_form_get_url_ex(const char *action_url,
+                                                const char *hidden_query,
+                                                const char *param_name,
+                                                const char *query,
+                                                char *out_url,
+                                                size_t out_cap) {
+  if (!action_url || !pb_nojs_is_safe_nav_url(action_url) || !param_name ||
+      !param_name[0] || !out_url || out_cap < 16)
+    return 0;
+  char enc_k[192], enc_v[1024];
+  pb_nojs_percent_encode(param_name, enc_k, sizeof(enc_k));
+  pb_nojs_percent_encode(query ? query : "", enc_v, sizeof(enc_v));
+  const char sep = strchr(action_url, '?') ? '&' : '?';
+  int n = 0;
+  if (hidden_query && hidden_query[0] != '\0') {
+    n = snprintf(out_url, out_cap, "%s%c%s&%s=%s", action_url, sep,
+                 hidden_query, enc_k, enc_v);
+  } else {
+    n = snprintf(out_url, out_cap, "%s%c%s=%s", action_url, sep, enc_k, enc_v);
+  }
+  return (n > 0 && (size_t)n < out_cap) ? 1 : 0;
+}
+
 static inline int pb_nojs_build_form_get_url(const char *action_url,
                                              const char *param_name,
                                              const char *query, char *out_url,
                                              size_t out_cap) {
-  if (!action_url || !action_url[0] || !param_name || !param_name[0] ||
-      !out_url || out_cap < 16)
-    return 0;
-  char enc[1024];
-  size_t ep = 0;
-  static const char kHex[] = "0123456789ABCDEF";
-  for (const char *p = query ? query : ""; *p && ep + 4 < sizeof(enc); ++p) {
-    unsigned char c = (unsigned char)*p;
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
-        c == '~') {
-      enc[ep++] = (char)c;
-    } else if (c == ' ') {
-      enc[ep++] = '+';
-    } else {
-      enc[ep++] = '%';
-      enc[ep++] = kHex[(c >> 4) & 0xFu];
-      enc[ep++] = kHex[c & 0xFu];
-    }
-  }
-  enc[ep] = '\0';
-  const char sep = strchr(action_url, '?') ? '&' : '?';
-  int n = snprintf(out_url, out_cap, "%s%c%s=%s", action_url, sep, param_name,
-                   enc);
-  return (n > 0 && (size_t)n < out_cap) ? 1 : 0;
+  return pb_nojs_build_form_get_url_ex(action_url, NULL, param_name, query,
+                                       out_url, out_cap);
 }
 
 #endif // PB_NOJS_HTML_H

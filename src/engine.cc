@@ -436,6 +436,25 @@ public:
     return pb_engine_filter_rule_count();
   }
 
+  [[nodiscard]] std::vector<audit_log_entry>
+  poll_audit_log(int max_count = 12) const {
+    std::array<pb_engine_audit_entry, 16> buf{};
+    const int req = std::clamp(max_count, 1, static_cast<int>(buf.size()));
+    const int n = pb_engine_get_audit_log(buf.data(), req);
+    std::vector<audit_log_entry> out;
+    out.reserve(static_cast<std::size_t>(std::max(0, n)));
+    for (int i = 0; i < n; ++i) {
+      out.push_back(audit_log_entry{
+          .seq = buf[static_cast<std::size_t>(i)].seq,
+          .reason = buf[static_cast<std::size_t>(i)].reason,
+          .host = buf[static_cast<std::size_t>(i)].host,
+      });
+    }
+    return out;
+  }
+
+  void clear_audit_log() { pb_engine_clear_audit_log(); }
+
   [[nodiscard]] std::vector<download_snapshot> poll_downloads() const {
     std::array<pb_engine_download_info, 16> buf{};
     const int n =

@@ -50,6 +50,11 @@ struct PbPrivacyCounters {
 
 PbPrivacyCounters &GetPrivacyCounters();
 void ResetPrivacyCounters();
+int ReloadFilterLists(const char *filters_dir);
+int FilterRuleCount();
+void RecordAuditEvent(const char *reason, const char *url);
+int CopyRecentAuditEvents(pb_engine_audit_entry *out, int max_count);
+void ClearAuditEvents();
 
 // Thread-safe global privacy & content policy mirrored from pb_engine_apply_policy().
 pb_engine_policy SnapshotPolicy();
