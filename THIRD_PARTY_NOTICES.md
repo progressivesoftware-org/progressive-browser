@@ -1,50 +1,22 @@
 # Third-Party Notices
 
-Original source code in Progressive Browser is licensed under the GNU Affero
+All source code in this repository (`src/`, `engine/ungoogled/`, `android/`,
+`tools/`, `cmake/`, `tests/`) is original work licensed under the GNU Affero
 General Public License, version 3 only (`AGPL-3.0-only`). See [`LICENSE`](LICENSE).
 
-## Mozilla Firefox UI Icons and Theme Tokens (`MPL-2.0`)
+Zero MPL-2.0 or proprietary source files are embedded in this repository:
+vector icon geometry (`src/ui/icons.cc`) and WCAG-verified era design tokens
+(`src/ui/tokens.cc`) are clean-room `AGPL-3.0-only` implementations.
 
-Icon vector path geometry in `src/ui/icons.cc` and Firefox era design tokens
-(colors, spacing, corner radii, and control dimensions for Proton, Nova,
-Photon, and Australis) in `src/ui/tokens.cc` are derived from Mozilla Firefox
-under the **Mozilla Public License, Version 2.0 (`MPL-2.0`)**, which is
-compatible with `AGPL-3.0-only` under MPL-2.0 Section 3.3.
+## Build-Time & Optional Engine Dependencies
 
-- **Upstream repository:** https://github.com/mozilla-firefox/firefox
-- **Pinned revision:** `ea99c8e596d9ea298bab30943a18d7a01238ab69`
-- **License text:** https://mozilla.org/MPL/2.0/
+External dependencies fetched at build time retain their respective free and
+open-source licenses (all compatible with `AGPL-3.0-only` / GNU FSDG):
 
-Sourced icon paths (Proton & Nova layers):
-- `browser/themes/shared/icons/back.svg`
-- `browser/themes/shared/icons/forward.svg`
-- `browser/themes/shared/icons/bookmark.svg`
-- `browser/themes/shared/icons/bookmark-hollow.svg`
-- `browser/themes/shared/icons/bookmarks-toolbar.svg`
-- `browser/themes/shared/icons/history.svg`
-- `browser/themes/shared/icons/pin.svg`
-- `browser/themes/shared/icons/tab.svg`
-- `browser/themes/shared/icons/menu.svg`
-- `browser/themes/shared/icons/plus-12.svg`
-- `browser/themes/shared/icons/minus-12.svg`
-- `browser/themes/shared/icons/sidebar-collapsed.svg`
-- `browser/themes/shared/icons/sidebar-expanded.svg`
-- `browser/themes/shared/downloads/downloads.svg`
-- `browser/themes/shared/controlcenter/tracking-protection.svg`
-- `toolkit/themes/shared/icons/reload.svg`
-- `toolkit/themes/shared/icons/close.svg`
-- `toolkit/themes/shared/icons/security.svg`
-- `toolkit/themes/shared/icons/search-glass.svg`
-- `toolkit/themes/shared/icons/defaultFavicon.svg`
-- `toolkit/themes/shared/icons/settings.svg`
-- `toolkit/themes/shared/icons/arrow-up.svg`
-- `toolkit/themes/shared/icons/arrow-down.svg`
-- `toolkit/themes/shared/icons/arrow-left.svg`
-- `toolkit/themes/shared/icons/arrow-right.svg`
-- `toolkit/themes/shared/icons/more.svg`
-
-## Libraries Fetched via `cmake-everywhere`
-
-Build-time dependencies declared in `CMakeLists.txt` (`splice`, `skiff`,
-`skiff-widgets`, `skiff-framework`, `SDL3`, `Skia`, and transitive ports)
-retain their respective open-source licenses.
+- **j4niwzis/mux stack (`skiff`, `skiff-widgets`, `skiff-framework`):** `AGPL-3.0-only`
+- **`splice`:** `GPL-3.0-only`
+- **`SDL3`:** `Zlib`
+- **`Skia`:** `BSD-3-Clause`
+- **`OpenSSL` (used by `PB_ENGINE=nojs` for TLS 1.3):** `Apache-2.0`
+- **Direct Chromium `//content/` (`PB_ENGINE=content`, FSDG-audited):** `BSD-3-Clause` (wrapped by our `AGPL-3.0-only` `engine/ungoogled/pb_content/` bridge)
+- **Optional Chromium Embedded Framework (`PB_ENGINE=cef`):** `BSD-3-Clause` (optional legacy desktop backend; superseded by our `AGPL-3.0-only` `pb_content` and `pb-nojs` backends)
