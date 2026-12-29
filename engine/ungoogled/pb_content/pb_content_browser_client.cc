@@ -25,6 +25,7 @@
 #include "url/gurl.h"
 
 #include "pb_ext_content.h"
+#include "pb_filter_list.h"
 #include "pb_image_filter.h"
 #include "pb_librejs.h"
 #include "pb_net_guard.h"
@@ -227,7 +228,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       }
     }
 
-    // 1. ETP tracker blocking on subresources (368 FNV-1a hashed domains).
+    // 1. ETP tracker blocking (368 FNV-1a hashed domains) & native ABP/hosts filter list.
     const int etp =
         pol_.tracking_protection == 3
             ? (pol_.block_tracking_content ? 1 : 0)
@@ -237,6 +238,15 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
           1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content ETP tracker block");
+      return;
+    }
+    if (pb_fl_global_should_block(request->url.spec().c_str(),
+                                  initiator_url.c_str(),
+                                  ResourceTypeBit(request->resource_type))) {
+      GetPrivacyCounters().blocked_trackers.fetch_add(
+          1, std::memory_order_relaxed);
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content native ABP/hosts filter block");
       return;
     }
 

@@ -48,6 +48,11 @@ void pb_engine_apply_policy(const pb_engine_policy *policy) { (void)policy; }
 void pb_engine_clear_cookies(const char *container_key) { (void)container_key; }
 void pb_engine_clear_cache(void) {}
 void pb_engine_rotate_fingerprint_seed(void) {}
+int pb_engine_reload_filters(const char *filters_dir) {
+  (void)filters_dir;
+  return 0;
+}
+int pb_engine_filter_rule_count(void) { return 0; }
 
 pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
                                     const char *container_key) {

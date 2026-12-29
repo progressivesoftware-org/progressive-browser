@@ -152,6 +152,12 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -DPB_ENABLE_TLS=0 \
             -Isrc/engine -pthread tests/test_pb_nojs_net.c -o build-nojs/test_pb_nojs_net
           ./build-nojs/test_pb_nojs_net
+          clang -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc/engine -pthread \
+            tests/test_pb_filter_list.c -o build-nojs/test_pb_filter_list
+          ./build-nojs/test_pb_filter_list
+          clang -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc/engine -pthread \
+            tests/test_pb_sha256_inject.c -o build-nojs/test_pb_sha256_inject
+          ./build-nojs/test_pb_sha256_inject
       - name: Name artifact
         id: called
         run: |
@@ -257,7 +263,7 @@ jobs:
             -DPB_CHROMIUM_PROFILE="$PB_PROFILE" \
             -DPB_CONTENT_ROOT="$PB_CONTENT_ROOT" \
             -DPB_ENABLE_JS=ON \
-            -DPB_ENABLE_EXTENSIONS=OFF \
+            -DPB_ENABLE_EXTENSIONS=ON \
             -DPB_REVISION="$(git rev-parse --short=12 HEAD)"
       - name: Build
         run: cmake --build build-content --target progressive-browser --parallel 4

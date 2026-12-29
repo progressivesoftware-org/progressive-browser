@@ -300,6 +300,11 @@ void pb_engine_clear_cache(void);
 // one-click New Identity / Burn Session).
 void pb_engine_rotate_fingerprint_seed(void);
 
+// Reloads native ABP/uBO/hosts filter lists (*.txt) from filters_dir and
+// returns the total active rule count.
+int pb_engine_reload_filters(const char *filters_dir);
+int pb_engine_filter_rule_count(void);
+
 // Tab lifecycle and navigation.
 // container_key ("", "none", "personal", "work", "banking", "shopping") selects
 // an isolated Chromium request context (separate cookies, cache, localStorage).

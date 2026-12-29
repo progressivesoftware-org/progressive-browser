@@ -42,6 +42,16 @@ chrome.
   by additional platforms. Everything is structured to build reproducibly in
   standard CI.
 
+## Key Privacy & FOSS Capabilities
+
+- **100% Clean-Room `AGPL-3.0-only` Source Tree:** Zero `MPL-2.0` or proprietary files in `src/` — original vector iconography (`src/ui/icons.cc`) and WCAG 2.1 AA/AAA-verified theme tokens (`src/ui/tokens.cc`) across Nova, Proton, Photon, and Australis eras.
+- **Native GNU LibreJS Gate (`src/engine/pb_librejs.h`):** Built-in Free JavaScript license verifier (`@license magnet:`, `SPDX-License-Identifier` with `AND`/`OR`, `@licstart`/`@licend`, trivial-script heuristic) with Off / Audit / Enforce modes and streaming script-body verification.
+- **Native ABP / uBlock Origin / Hosts Filter Engine (`src/engine/pb_filter_list.h`):** Zero-JS pure-C11 ad/tracker filter engine supporting hosts files, `||domain^`, `@@` exceptions, `$third-party`, `$domain=`, and resource-type modifiers from `<profile>/filters/*.txt`, unified with a 368-domain FNV-1a hashed tracker core across all engines.
+- **Per-Session Anti-Fingerprinting & New Identity (`Ctrl+Shift+U`):** Seeded per-origin deterministic Canvas/Audio/ClientRects noise, WebGL/hardware/timezone/PrivacyTests.org API defenses (`src/engine/pb_page_inject.h`), letterboxing, and one-click session burn + seed rotation.
+- **Per-Site Shields & Built-In Dashboards:** One-click per-site JIT / WebGL / Matrix 3P / LibreJS overrides in the Shield popup, **`about:privacy`** (4 hardening presets + Arkenfox-style `pb_policy.json` export/import + filter list reload), and **`about:certificate`** (live X.509 TLS protocol, cipher, Subject/Issuer, SHA-256 leaf fingerprint + TOFU pin-change detection across `CEF`, `//content/`, and `pb-nojs`).
+- **Network Sovereignty & Zero-JS Mode (`pb-nojs`):** Defaults to no-log **Mullvad DNS** DoH (with Mullvad Base ad-blocking, Quad9, NextDNS, and Cloudflare options), live RFC 8484 DoH + SOCKS5h/Tor `.onion` tunneling + RFC 6265 First-Party-Isolated cookies + Reader Mode (`Ctrl+Alt+R`) + `view-source:` (`Ctrl+U`).
+- **Firefox WebExtensions (`PB-GeckoExt`):** Native `.xpi` / MV2 + MV3 `browser.*` translation layer with MV3 `declarativeNetRequest` across both CEF and our pure-`AGPL-3.0-only` direct `//content/` engine.
+
 ## Roadmap
 
 Work proceeds in stages so there is always a working browser alongside

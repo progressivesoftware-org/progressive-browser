@@ -3524,6 +3524,9 @@ struct about_scroll_body : scene::Node {
   text_pill_button fPrivNewIdBtn{};
   text_pill_button fPrivExportBtn{};
   text_pill_button fPrivImportBtn{};
+  nodes::Text fPrivFiltersLbl{"Native ABP / uBlock Origin / Hosts Filter Lists", 14.5f, 0u, true};
+  nodes::Text fPrivFiltersInfo{"", 12.0f, 0u, false};
+  text_pill_button fPrivReloadFiltersBtn{};
   nodes::Text fPrivDashFeedback{"", 12.0f, 0u, true};
 
   // ---- about:certificate (Live TLS Certificate & Connection Inspector) ----
@@ -3876,6 +3879,9 @@ struct about_scroll_body : scene::Node {
     fPrivNewIdBtn.apply({.visible = false});
     fPrivExportBtn.apply({.visible = false});
     fPrivImportBtn.apply({.visible = false});
+    fPrivFiltersLbl.apply({.visible = false});
+    fPrivFiltersInfo.apply({.visible = false});
+    fPrivReloadFiltersBtn.apply({.visible = false});
     fPrivDashFeedback.apply({.visible = false});
 
     fCertViewTitle.apply({.visible = false});
@@ -5977,6 +5983,32 @@ struct about_scroll_body : scene::Node {
           p.viewport_card_bg, p.button_hover_bg, p.text,
           scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
       py += 46.0f;
+      fPrivFiltersLbl.setColour(p.text);
+      fPrivFiltersLbl.apply({.anchor = scene::anchor::kTopLeft,
+                             .x = body_x,
+                             .y = py + sy,
+                             .maxWidth = body_w,
+                             .visible = true});
+      py += 24.0f;
+      fPrivFiltersInfo.setText(
+          "Active custom ABP/uBO/hosts rules: " +
+          std::to_string(state.loaded_filter_rules) +
+          "  (+ 368 built-in FNV-1a tracker domains)  |  Drop *.txt lists into " +
+          (state.profile_dir.empty() ? "<profile>/filters/"
+                                     : (state.profile_dir + "/filters/")));
+      fPrivFiltersInfo.setColour(p.text_dim);
+      fPrivFiltersInfo.apply({.anchor = scene::anchor::kTopLeft,
+                              .x = body_x,
+                              .y = py + sy,
+                              .maxWidth = body_w,
+                              .visible = true});
+      py += 26.0f;
+      fPrivReloadFiltersBtn.configure(
+          sink, reload_filter_lists{}, "Reload Filter Lists (*.txt)", 12.0f,
+          body_x, py + sy, 210.0f, 32.0f, 6.0f, p.viewport_card_bg,
+          p.button_hover_bg, p.accent,
+          scene::Border{.colour = p.accent, .width = 1.0f}, true);
+      py += 44.0f;
       if (!state.policy_feedback.empty()) {
         fPrivDashFeedback.setText(state.policy_feedback);
         fPrivDashFeedback.setColour(p.privacy_safe);
@@ -6044,12 +6076,15 @@ struct about_scroll_body : scene::Node {
                             .y = py + 14.0f + sy,
                             .maxWidth = body_w - 32.0f,
                             .visible = true});
+      const bool tofu_warn =
+          inspected &&
+          inspected->tls_cipher.find("TOFU CERT CHANGED") != std::string::npos;
       fCertCipherLine.setText(
           "Cipher Suite: " +
           (inspected && !inspected->tls_cipher.empty()
                ? inspected->tls_cipher
                : (state.tls_backend_name + " (AEAD TLS 1.3 preferred)")));
-      fCertCipherLine.setColour(p.text_dim);
+      fCertCipherLine.setColour(tofu_warn ? p.privacy_danger : p.text_dim);
       fCertCipherLine.apply({.anchor = scene::anchor::kTopLeft,
                              .x = body_x + 16.0f,
                              .y = py + 40.0f + sy,
@@ -6082,7 +6117,7 @@ struct about_scroll_body : scene::Node {
           "SHA-256 Fingerprint: " +
           (inspected && !inspected->tls_fingerprint.empty()
                ? inspected->tls_fingerprint
-               : "(Live SHA-256 leaf digest populated automatically on pb-nojs OpenSSL connections)"));
+               : "(Open an HTTPS page to capture live X.509 leaf SHA-256 + TOFU pin)"));
       fCertFpLine.setColour(p.text_muted);
       fCertFpLine.apply({.anchor = scene::anchor::kTopLeft,
                          .x = body_x + 16.0f,
@@ -6334,6 +6369,9 @@ struct about_scroll_body : scene::Node {
     f(fPrivNewIdBtn);
     f(fPrivExportBtn);
     f(fPrivImportBtn);
+    f(fPrivFiltersLbl);
+    f(fPrivFiltersInfo);
+    f(fPrivReloadFiltersBtn);
     f(fPrivDashFeedback);
 
     f(fCertViewTitle);
@@ -8322,6 +8360,12 @@ struct scrollable_identity_popup : scene::Node {
   nodes::Text fProtLine2{"", 11.5f, 0u, false};
   nodes::Text fLibreJsLine{"", 11.5f, 0u, false};
   nodes::Box<> fSep2{0u};
+  nodes::Text fSiteShieldsTitle{"Per-Site Hardening Shields", 12.0f, 0u, true};
+  menu_row fSiteJitRow{};
+  menu_row fSiteWebglRow{};
+  menu_row fSiteMatrixRow{};
+  menu_row fSiteLibreJsRow{};
+  nodes::Box<> fSep3{0u};
   nodes::Text fProfileLine{"", 11.5f, 0u, false};
   menu_row fCertRow{};
   menu_row fPrivDashRow{};
@@ -8415,7 +8459,7 @@ struct scrollable_identity_popup : scene::Node {
       return;
     }
     const float iw = 368.0f;
-    constexpr float kContentH = 366.0f;
+    constexpr float kContentH = 516.0f;
     const float ih = std::min(kContentH, std::max(140.0f, max_h));
     this->apply(
         {.anchor = scene::anchor::kTopLeft,
@@ -8535,6 +8579,54 @@ struct scrollable_identity_popup : scene::Node {
                  .height = 1.0f,
                  .relativeSize = scene::axes::kNone,
                  .visible = true});
+    const float id_rw = iw - (fScroll.max_offset > 0.5f ? 22.0f : 12.0f);
+    const std::string site_host =
+        (!internal_view && !parts.host.empty()) ? std::string(parts.host)
+                                                : std::string{};
+    const bool jit_ok = !state.prefs.jit_default_disabled ||
+                        host_in_csv_list(state.prefs.jit_allowlist, site_host);
+    const bool wgl_ok = !state.prefs.webgl_default_disabled ||
+                        host_in_csv_list(state.prefs.webgl_allowlist, site_host);
+    const bool mtx_trusted =
+        !state.prefs.matrix_firewall_enabled ||
+        host_in_csv_list(state.prefs.matrix_allowlist, site_host);
+    fSiteShieldsTitle.setColour(p.text);
+    fSiteShieldsTitle.apply({.anchor = scene::anchor::kTopLeft,
+                             .x = 16.0f,
+                             .y = 194.0f + sy,
+                             .visible = true});
+    fSiteJitRow.configure(
+        sink, p, m,
+        "V8 JIT: " + std::string(jit_ok ? "Allowed" : "Hardened Off"),
+        site_host.empty() ? "" : "Toggle",
+        toggle_site_override{0, site_host}, 6.0f, 214.0f + sy, id_rw, 30.0f,
+        !jit_ok, !site_host.empty());
+    fSiteWebglRow.configure(
+        sink, p, m,
+        "WebGL: " + std::string(wgl_ok ? "Allowed" : "Blocked"),
+        site_host.empty() ? "" : "Toggle",
+        toggle_site_override{1, site_host}, 6.0f, 245.0f + sy, id_rw, 30.0f,
+        !wgl_ok, !site_host.empty());
+    fSiteMatrixRow.configure(
+        sink, p, m,
+        "Matrix 3P: " + std::string(mtx_trusted ? "Trusted" : "Filtered"),
+        site_host.empty() ? "" : "Toggle",
+        toggle_site_override{2, site_host}, 6.0f, 276.0f + sy, id_rw, 30.0f,
+        !mtx_trusted, !site_host.empty());
+    fSiteLibreJsRow.configure(
+        sink, p, m,
+        "GNU LibreJS: " +
+            std::string(librejs_mode_name(state.prefs.librejs_mode)),
+        "Cycle", cycle_librejs_mode{}, 6.0f, 307.0f + sy, id_rw, 30.0f,
+        state.prefs.librejs_mode >= 2);
+    fSep3.setColour(p.popup_separator);
+    fSep3.apply({.anchor = scene::anchor::kTopLeft,
+                 .x = 1.0f,
+                 .y = 342.0f + sy,
+                 .width = iw - 2.0f,
+                 .height = 1.0f,
+                 .relativeSize = scene::axes::kNone,
+                 .visible = true});
     const std::string engine_tag =
         !state.engine_has_js
             ? (" | Zero-JS (" + state.engine_id + ")")
@@ -8550,20 +8642,19 @@ struct scrollable_identity_popup : scene::Node {
     fProfileLine.setColour(p.text_muted);
     fProfileLine.apply({.anchor = scene::anchor::kTopLeft,
                         .x = 16.0f,
-                        .y = 196.0f + sy,
+                        .y = 350.0f + sy,
                         .maxWidth = iw - 36.0f,
                         .visible = true});
-    const float id_rw = iw - (fScroll.max_offset > 0.5f ? 22.0f : 12.0f);
     fCertRow.configure(sink, p, m, "View TLS Certificate...", "Ctrl+Shift+I",
-                       open_about_certificate{}, 6.0f, 220.0f + sy, id_rw, 32.0f);
+                       open_about_certificate{}, 6.0f, 372.0f + sy, id_rw, 32.0f);
     fPrivDashRow.configure(sink, p, m, "Privacy Dashboard (about:privacy)",
                            "Ctrl+Shift+P", open_about_privacy{}, 6.0f,
-                           254.0f + sy, id_rw, 32.0f);
+                           406.0f + sy, id_rw, 32.0f);
     fClearCookiesRow.configure(sink, p, m, "Clear Cookies & Site Data", "",
-                               clear_cookies{"all"}, 6.0f, 288.0f + sy, id_rw,
+                               clear_cookies{"all"}, 6.0f, 440.0f + sy, id_rw,
                                32.0f);
     fSettingsRow.configure(sink, p, m, "Privacy & Security Settings...", "",
-                           set_prefs_section{"privacy"}, 6.0f, 322.0f + sy,
+                           set_prefs_section{"privacy"}, 6.0f, 474.0f + sy,
                            id_rw, 32.0f);
     fScroll.configure_thumb(fThumb, p.text_muted, iw, true);
   }
@@ -8579,6 +8670,12 @@ struct scrollable_identity_popup : scene::Node {
     f(fProtLine2);
     f(fLibreJsLine);
     f(fSep2);
+    f(fSiteShieldsTitle);
+    f(fSiteJitRow);
+    f(fSiteWebglRow);
+    f(fSiteMatrixRow);
+    f(fSiteLibreJsRow);
+    f(fSep3);
     f(fProfileLine);
     f(fCertRow);
     f(fPrivDashRow);

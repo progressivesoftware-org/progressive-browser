@@ -456,8 +456,11 @@ else
   cp -a "${ENGINE_DIR}/pb_content/." "${SRC_DIR}/pb_content/"
   cp -a "${REPO_ROOT}/src/engine/pb_engine_capi.h" \
         "${REPO_ROOT}/src/engine/pb_features.h" \
+        "${REPO_ROOT}/src/engine/pb_filter_list.h" \
         "${REPO_ROOT}/src/engine/pb_image_filter.h" \
         "${REPO_ROOT}/src/engine/pb_net_guard.h" \
+        "${REPO_ROOT}/src/engine/pb_page_inject.h" \
+        "${REPO_ROOT}/src/engine/pb_sha256.h" \
         "${REPO_ROOT}/src/engine/pb_librejs.h" \
         "${REPO_ROOT}/src/engine/pb_ext_manifest.h" \
         "${REPO_ROOT}/src/engine/pb_ext_store.h" \

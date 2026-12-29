@@ -247,7 +247,7 @@ struct browser_prefs {
 
   // DNS over HTTPS (Privacy & Security — exact Firefox 4-mode model)
   int doh_mode = 1; // 0=Off, 1=Default Protection, 2=Increased Protection, 3=Max Protection
-  std::string doh_provider = "cloudflare";
+  std::string doh_provider = "mullvad";
 
   // Home (about:newtab)
   std::string homepage_url = "about:newtab";
@@ -491,6 +491,7 @@ struct browser_state {
   int confirm_close_kind = 0; // 0=close window, 1=close other tabs
   tab_id confirm_close_keep_id{};
   std::string policy_feedback;
+  int loaded_filter_rules = 0;
   bool urlbar_open = false;
   float safe_inset_top = 0.0f;
   float safe_inset_bottom = 0.0f;
@@ -921,24 +922,84 @@ proxy_summary_line(const browser_prefs &prefs) {
 
 [[nodiscard]] constexpr std::string_view
 doh_provider_name(std::string_view key) noexcept {
+  if (key == "mullvad-base")
+    return "Mullvad Base (Ad/Tracker Block)";
   if (key == "quad9")
     return "Quad9 (9.9.9.9)";
-  if (key == "mullvad")
-    return "Mullvad DNS";
+  if (key == "cloudflare")
+    return "Cloudflare (1.1.1.1)";
   if (key == "nextdns")
     return "NextDNS";
-  return "Cloudflare (1.1.1.1)";
+  return "Mullvad DNS (No-Log)";
 }
 
 [[nodiscard]] constexpr std::string_view
 doh_provider_template(std::string_view key) noexcept {
+  if (key == "mullvad-base")
+    return "https://base.dns.mullvad.net/dns-query";
   if (key == "quad9")
     return "https://dns.quad9.net/dns-query";
-  if (key == "mullvad")
-    return "https://dns.mullvad.net/dns-query";
+  if (key == "cloudflare")
+    return "https://mozilla.cloudflare-dns.com/dns-query";
   if (key == "nextdns")
     return "https://dns.nextdns.io/dns-query";
-  return "https://mozilla.cloudflare-dns.com/dns-query";
+  return "https://dns.mullvad.net/dns-query";
+}
+
+[[nodiscard]] inline bool host_in_csv_list(std::string_view csv,
+                                           std::string_view host) {
+  if (csv.empty() || host.empty())
+    return false;
+  std::size_t i = 0;
+  while (i < csv.size()) {
+    while (i < csv.size() &&
+           (csv[i] == ' ' || csv[i] == ',' || csv[i] == ';' || csv[i] == '\t'))
+      ++i;
+    std::size_t j = i;
+    while (j < csv.size() && csv[j] != ' ' && csv[j] != ',' && csv[j] != ';' &&
+           csv[j] != '\t')
+      ++j;
+    const std::string_view tok = csv.substr(i, j - i);
+    if (!tok.empty() && tok == host)
+      return true;
+    i = j;
+  }
+  return false;
+}
+
+[[nodiscard]] inline std::string toggle_host_in_csv_list(std::string_view csv,
+                                                         std::string_view host) {
+  if (host.empty())
+    return std::string(csv);
+  std::vector<std::string> items;
+  bool found = false;
+  std::size_t i = 0;
+  while (i < csv.size()) {
+    while (i < csv.size() &&
+           (csv[i] == ' ' || csv[i] == ',' || csv[i] == ';' || csv[i] == '\t'))
+      ++i;
+    std::size_t j = i;
+    while (j < csv.size() && csv[j] != ' ' && csv[j] != ',' && csv[j] != ';' &&
+           csv[j] != '\t')
+      ++j;
+    const std::string_view tok = csv.substr(i, j - i);
+    if (!tok.empty()) {
+      if (tok == host)
+        found = true;
+      else
+        items.emplace_back(tok);
+    }
+    i = j;
+  }
+  if (!found)
+    items.emplace_back(host);
+  std::string out;
+  for (std::size_t k = 0; k < items.size(); ++k) {
+    if (k > 0)
+      out += ", ";
+    out += items[k];
+  }
+  return out;
 }
 
 [[nodiscard]] constexpr std::string_view history_mode_name(int mode) noexcept {

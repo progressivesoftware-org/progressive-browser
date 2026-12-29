@@ -40,6 +40,8 @@ typedef struct pb_content_api {
   void (*clear_cookies)(const char *);
   void (*clear_cache)(void);
   void (*rotate_fingerprint_seed)(void);
+  int (*reload_filters)(const char *);
+  int (*filter_rule_count)(void);
   pb_engine_tab *(*tab_create)(const char *, int, int, const char *);
   void (*tab_destroy)(pb_engine_tab *);
   void (*tab_resize)(pb_engine_tab *, int, int);
@@ -170,6 +172,8 @@ static void pb_content_ensure_loaded(void) {
   PB_LOAD(clear_cookies, "pb_engine_clear_cookies");
   PB_LOAD(clear_cache, "pb_engine_clear_cache");
   PB_LOAD(rotate_fingerprint_seed, "pb_engine_rotate_fingerprint_seed");
+  PB_LOAD(reload_filters, "pb_engine_reload_filters");
+  PB_LOAD(filter_rule_count, "pb_engine_filter_rule_count");
   PB_LOAD(tab_create, "pb_engine_tab_create");
   PB_LOAD(tab_destroy, "pb_engine_tab_destroy");
   PB_LOAD(tab_resize, "pb_engine_tab_resize");
@@ -298,6 +302,14 @@ void pb_engine_clear_cache(void) {
 
 void pb_engine_rotate_fingerprint_seed(void) {
   if (g_api.rotate_fingerprint_seed) g_api.rotate_fingerprint_seed();
+}
+
+int pb_engine_reload_filters(const char *filters_dir) {
+  return g_api.reload_filters ? g_api.reload_filters(filters_dir) : 0;
+}
+
+int pb_engine_filter_rule_count(void) {
+  return g_api.filter_rule_count ? g_api.filter_rule_count() : 0;
 }
 
 pb_engine_tab *pb_engine_tab_create(const char *url, int w, int h, const char *ck) {

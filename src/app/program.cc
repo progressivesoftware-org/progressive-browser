@@ -220,6 +220,7 @@ struct program {
       }
     }
     sync_engine_policy();
+    state.loaded_filter_rules = engine.filter_rule_count();
     if (state.engine_has_extensions) {
       for (const auto &ext_path : opts.install_extensions) {
         std::string uuid, err;
@@ -464,7 +465,10 @@ struct program {
         .disable_video_pip = state.prefs.disable_video_pip,
         .librejs_mode = state.prefs.librejs_mode,
         .zoom_text_only = state.prefs.zoom_text_only,
-        .reader_mode = state.prefs.reader_mode,
+        .reader_mode =
+            state.prefs.reader_mode
+                ? (state.scheme == color_scheme::dark ? 1 : 2)
+                : 0,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -1929,8 +1933,8 @@ struct program {
               mark_dirty();
             },
             [&](const cycle_doh_provider &) {
-              static constexpr std::array<const char *, 4> kDoh{
-                  "cloudflare", "quad9", "mullvad", "nextdns"};
+              static constexpr std::array<const char *, 5> kDoh{
+                  "mullvad", "mullvad-base", "quad9", "nextdns", "cloudflare"};
               std::size_t idx = 0;
               for (std::size_t i = 0; i < kDoh.size(); ++i)
                 if (state.prefs.doh_provider == kDoh[i])
@@ -3168,6 +3172,65 @@ struct program {
               } else {
                 state.policy_feedback = "Policy import failed: " + ec.message();
               }
+            },
+            [&](const reload_filter_lists &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback =
+                    "Custom filter lists require a persistent profile directory";
+                return;
+              }
+              const auto fdir =
+                  std::filesystem::path(state.profile_dir) / "filters";
+              std::error_code ec;
+              std::filesystem::create_directories(fdir, ec);
+              const auto user_file = fdir / "user_filters.txt";
+              if (!std::filesystem::exists(user_file, ec)) {
+                std::ofstream out(user_file);
+                if (out) {
+                  out << "! Progressive Browser Native ABP/uBO/Hosts Filter List\n"
+                      << "! Drop EasyList / EasyPrivacy / StevenBlack hosts *.txt files into this folder.\n"
+                      << "! Examples:\n"
+                      << "!   ||ads.example^\n"
+                      << "!   0.0.0.0 tracker.example\n"
+                      << "!   @@||allowed.example^\n";
+                }
+              }
+              const int loaded = engine.reload_filters(fdir.string());
+              state.loaded_filter_rules = loaded;
+              state.policy_feedback =
+                  "Loaded " + std::to_string(loaded) +
+                  " custom ABP/hosts rules from " + fdir.string();
+            },
+            [&](const toggle_site_override &r) {
+              if (r.host.empty())
+                return;
+              const char *label = "Site override";
+              if (r.kind == 0) {
+                state.prefs.jit_allowlist =
+                    toggle_host_in_csv_list(state.prefs.jit_allowlist, r.host);
+                label = host_in_csv_list(state.prefs.jit_allowlist, r.host)
+                            ? "Allowed V8 JIT on "
+                            : "Blocked V8 JIT on ";
+              } else if (r.kind == 1) {
+                state.prefs.webgl_allowlist =
+                    toggle_host_in_csv_list(state.prefs.webgl_allowlist, r.host);
+                label = host_in_csv_list(state.prefs.webgl_allowlist, r.host)
+                            ? "Allowed WebGL on "
+                            : "Blocked WebGL on ";
+              } else if (r.kind == 2) {
+                state.prefs.matrix_allowlist =
+                    toggle_host_in_csv_list(state.prefs.matrix_allowlist, r.host);
+                label = host_in_csv_list(state.prefs.matrix_allowlist, r.host)
+                            ? "Trusted Matrix 3P on "
+                            : "Filtered Matrix 3P on ";
+              }
+              sync_engine_policy();
+              if (const tab *active = state.current_tab();
+                  active && !is_internal_page(active->url)) {
+                engine.reload(active->id);
+              }
+              state.privacy_feedback = std::string(label) + r.host;
+              mark_dirty();
             },
             [&](const window_minimize &) { pb_window_minimize(); },
             [&](const window_maximize &) { pb_window_toggle_maximize(); },

@@ -193,7 +193,7 @@ struct engine_policy {
   bool disable_video_pip = true;
   int librejs_mode = 1;
   bool zoom_text_only = false;
-  bool reader_mode = false;
+  int reader_mode = 0; // 0=off, 1=dark, 2=light
   std::uint64_t fingerprint_seed = 0;
   std::string profile_key_file;
 };
@@ -411,7 +411,7 @@ public:
     raw.disable_video_pip = pol.disable_video_pip ? 1 : 0;
     raw.librejs_mode = pol.librejs_mode;
     raw.zoom_text_only = pol.zoom_text_only ? 1 : 0;
-    raw.reader_mode = pol.reader_mode ? 1 : 0;
+    raw.reader_mode = pol.reader_mode;
     raw.fingerprint_seed = pol.fingerprint_seed;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
@@ -426,6 +426,15 @@ public:
   void clear_cache() { pb_engine_clear_cache(); }
 
   void rotate_fingerprint_seed() { pb_engine_rotate_fingerprint_seed(); }
+
+  int reload_filters(std::string_view filters_dir) {
+    const std::string d(filters_dir);
+    return pb_engine_reload_filters(d.empty() ? nullptr : d.c_str());
+  }
+
+  [[nodiscard]] int filter_rule_count() const {
+    return pb_engine_filter_rule_count();
+  }
 
   [[nodiscard]] std::vector<download_snapshot> poll_downloads() const {
     std::array<pb_engine_download_info, 16> buf{};

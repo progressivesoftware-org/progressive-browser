@@ -5,9 +5,12 @@
 
 #include "pb_engine_capi.h"
 #include "pb_features.h"
+#include "pb_filter_list.h"
 #include "pb_image_filter.h"
 #include "pb_librejs.h"
 #include "pb_net_guard.h"
+#include "pb_page_inject.h"
+#include "pb_sha256.h"
 
 #include <limits.h>
 #include <math.h>
@@ -34,6 +37,7 @@
 #include "include/capi/cef_image_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_navigation_entry_capi.h"
 #include "include/capi/cef_origin_whitelist_capi.h"
 #include "include/capi/cef_preference_capi.h"
 #include "include/capi/cef_process_message_capi.h"
@@ -47,9 +51,11 @@
 #include "include/capi/cef_response_capi.h"
 #include "include/capi/cef_response_filter_capi.h"
 #include "include/capi/cef_scheme_capi.h"
+#include "include/capi/cef_ssl_status_capi.h"
 #include "include/capi/cef_task_capi.h"
 #include "include/capi/cef_v8_capi.h"
 #include "include/capi/cef_values_capi.h"
+#include "include/capi/cef_x509_certificate_capi.h"
 #include "include/cef_api_hash.h"
 #include "include/cef_version.h"
 
@@ -1069,6 +1075,130 @@ static int CEF_CALLBACK display_on_cursor_change(
 
 // ---- cef_load_handler_t ----------------------------------------------------
 
+static void pb_cef_capture_tls_info(pb_engine_tab *tab, cef_browser_t *browser) {
+  if (!tab || !browser)
+    return;
+  cef_browser_host_t *host = browser->get_host(browser);
+  if (!host)
+    return;
+  cef_navigation_entry_t *entry = host->get_visible_navigation_entry(host);
+  if (entry) {
+    cef_sslstatus_t *ssl = entry->get_sslstatus(entry);
+    if (ssl) {
+      if (ssl->is_secure_connection(ssl)) {
+        const char *ver_s = "TLS";
+        switch (ssl->get_sslversion(ssl)) {
+        case SSL_CONNECTION_VERSION_TLS1_3: ver_s = "TLSv1.3"; break;
+        case SSL_CONNECTION_VERSION_TLS1_2: ver_s = "TLSv1.2"; break;
+        case SSL_CONNECTION_VERSION_TLS1_1: ver_s = "TLSv1.1"; break;
+        case SSL_CONNECTION_VERSION_TLS1: ver_s = "TLSv1.0"; break;
+        case SSL_CONNECTION_VERSION_QUIC: ver_s = "QUIC/TLSv1.3"; break;
+        default: ver_s = "TLS"; break;
+        }
+        char subj_buf[128] = "";
+        char iss_buf[128] = "";
+        char fp_buf[96] = "";
+        char cipher_buf[64] = "BoringSSL AEAD";
+        cef_x509_certificate_t *cert = ssl->get_x509_certificate(ssl);
+        if (cert) {
+          cef_x509_cert_principal_t *sp = cert->get_subject(cert);
+          if (sp) {
+            cef_string_userfree_t dn = sp->get_display_name(sp);
+            copy_cef_string_to_buf(dn, subj_buf, sizeof(subj_buf));
+            if (dn)
+              cef_string_userfree_free(dn);
+            sp->base.release(&sp->base);
+          }
+          cef_x509_cert_principal_t *ip = cert->get_issuer(cert);
+          if (ip) {
+            cef_string_userfree_t dn = ip->get_display_name(ip);
+            copy_cef_string_to_buf(dn, iss_buf, sizeof(iss_buf));
+            if (dn)
+              cef_string_userfree_free(dn);
+            ip->base.release(&ip->base);
+          }
+          cef_binary_value_t *der = cert->get_derencoded(cert);
+          if (der) {
+            size_t dsz = der->get_size(der);
+            if (dsz > 0 && dsz < 65536) {
+              uint8_t *dbuf = (uint8_t *)malloc(dsz);
+              if (dbuf) {
+                size_t got = der->get_data(der, dbuf, dsz, 0);
+                if (got == dsz)
+                  pb_sha256_colon_hex(dbuf, dsz, fp_buf, sizeof(fp_buf));
+                free(dbuf);
+              }
+            }
+            der->base.release(&der->base);
+          }
+          cert->base.release(&cert->base);
+        }
+        char nav_host[256] = "";
+        cef_string_userfree_t nu = entry->get_url(entry);
+        if (nu) {
+          char ubuf[1024] = "";
+          copy_cef_string_to_buf(nu, ubuf, sizeof(ubuf));
+          cef_string_userfree_free(nu);
+          pb_net_extract_host(ubuf, nav_host, sizeof(nav_host));
+        }
+        if (nav_host[0] && fp_buf[0] && pb_tls_tofu_check(nav_host, fp_buf)) {
+          snprintf(cipher_buf, sizeof(cipher_buf),
+                   "BoringSSL AEAD [TOFU CERT CHANGED!]");
+        }
+        pthread_mutex_lock(&tab->mu);
+        snprintf(tab->state.tls_version, sizeof(tab->state.tls_version), "%s",
+                 ver_s);
+        snprintf(tab->state.tls_cipher, sizeof(tab->state.tls_cipher), "%s",
+                 cipher_buf);
+        snprintf(tab->state.tls_subject, sizeof(tab->state.tls_subject), "%s",
+                 subj_buf);
+        snprintf(tab->state.tls_issuer, sizeof(tab->state.tls_issuer), "%s",
+                 iss_buf);
+        snprintf(tab->state.tls_fingerprint, sizeof(tab->state.tls_fingerprint),
+                 "%s", fp_buf);
+        pthread_mutex_unlock(&tab->mu);
+      }
+      ssl->base.release(&ssl->base);
+    }
+    entry->base.release(&entry->base);
+  }
+  host->base.release(&host->base);
+}
+
+static void pb_cef_inject_page_scripts(cef_frame_t *frame, int is_load_end) {
+  if (!frame || !frame->is_main(frame))
+    return;
+  cef_string_userfree_t u = frame->get_url(frame);
+  char ubuf[1024] = "";
+  copy_cef_string_to_buf(u, ubuf, sizeof(ubuf));
+  if (u)
+    cef_string_userfree_free(u);
+  if (strncmp(ubuf, "http://", 7) != 0 && strncmp(ubuf, "https://", 8) != 0)
+    return;
+  pb_engine_policy pol = snapshot_policy();
+  char js[8192];
+  if (!is_load_end) {
+    if (pb_build_privacy_inject_js(&pol, js, sizeof(js)) > 0) {
+      cef_string_t cs = {0}, us = {0};
+      set_cef_string(&cs, js);
+      set_cef_string(&us, "pb-privacy://hardening");
+      frame->execute_java_script(frame, &cs, &us, 0);
+      cef_string_clear(&cs);
+      cef_string_clear(&us);
+    }
+  } else if (pol.reader_mode > 0) {
+    if (pb_build_reader_mode_js(pol.reader_mode == 1 ? 1 : 0, js, sizeof(js)) >
+        0) {
+      cef_string_t cs = {0}, us = {0};
+      set_cef_string(&cs, js);
+      set_cef_string(&us, "pb-privacy://reader");
+      frame->execute_java_script(frame, &cs, &us, 0);
+      cef_string_clear(&cs);
+      cef_string_clear(&us);
+    }
+  }
+}
+
 static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
                                                       cef_browser_t *browser,
                                                       int is_loading,
@@ -1080,6 +1210,8 @@ static void CEF_CALLBACK load_on_loading_state_change(cef_load_handler_t *self,
   tab->state.can_go_back = can_go_back ? 1 : 0;
   tab->state.can_go_forward = can_go_forward ? 1 : 0;
   pthread_mutex_unlock(&tab->mu);
+  if (!is_loading && browser)
+    pb_cef_capture_tls_info(tab, browser);
   if (browser)
     browser->base.release(&browser->base);
 }
@@ -1091,6 +1223,7 @@ static void CEF_CALLBACK load_on_load_start(cef_load_handler_t *self,
   pb_engine_tab *tab = ((pb_load_wrap *)self)->owner;
   (void)trans;
   if (frame) {
+    pb_cef_inject_page_scripts(frame, 0);
     pb_ext_inject_for_frame(frame, 1);
     if (frame->is_main(frame)) {
       cef_string_userfree_t u = frame->get_url(frame);
@@ -1113,8 +1246,12 @@ static void CEF_CALLBACK load_on_load_end(cef_load_handler_t *self,
   pb_engine_tab *tab = ((pb_load_wrap *)self)->owner;
   (void)http_status;
   if (frame) {
+    pb_cef_inject_page_scripts(frame, 0);
+    pb_cef_inject_page_scripts(frame, 1);
     pb_ext_inject_for_frame(frame, 0);
     if (frame->is_main(frame)) {
+      if (browser)
+        pb_cef_capture_tls_info(tab, browser);
       cef_string_userfree_t u = frame->get_url(frame);
       char ubuf[2048] = "";
       copy_cef_string_to_buf(u, ubuf, sizeof(ubuf));
@@ -1466,6 +1603,183 @@ static cef_response_filter_t *pb_create_drop_response_filter(void) {
   return &f->base;
 }
 
+// Streaming pure-C11 GNU LibreJS script-body verifier filter for RT_SCRIPT.
+// Buffers up to 16 KiB of JS response bytes, inspects @license magnet:,
+// SPDX-License-Identifier:, @licstart/@licend, and trivial-script heuristics
+// via pb_librejs_check_source(), and in Enforce mode replaces non-free scripts
+// with a benign comment while allowing free software hosted on ANY domain.
+typedef struct pb_librejs_response_filter {
+  cef_response_filter_t base;
+  atomic_int ref_count;
+  pb_engine_tab *tab;
+  int enforce;
+  int decided; // 0=buffering, 1=pass-through, 2=replace-blocked
+  uint8_t buf[16384];
+  size_t buf_len;
+  size_t buf_pos;
+  size_t stub_pos;
+} pb_librejs_response_filter;
+
+static const char kPbLibreJsBlockedStub[] =
+    "/* [Progressive Browser GNU LibreJS] Blocked non-free JavaScript */\n";
+
+static void CEF_CALLBACK ljs_filter_add_ref(cef_base_ref_counted_t *self) {
+  pb_librejs_response_filter *f = (pb_librejs_response_filter *)self;
+  atomic_fetch_add(&f->ref_count, 1);
+}
+
+static int CEF_CALLBACK ljs_filter_release(cef_base_ref_counted_t *self) {
+  pb_librejs_response_filter *f = (pb_librejs_response_filter *)self;
+  if (atomic_fetch_sub(&f->ref_count, 1) == 1) {
+    if (f->tab)
+      tab_release(f->tab);
+    free(f);
+    return 1;
+  }
+  return 0;
+}
+
+static int CEF_CALLBACK ljs_filter_has_one(cef_base_ref_counted_t *self) {
+  pb_librejs_response_filter *f = (pb_librejs_response_filter *)self;
+  return atomic_load(&f->ref_count) == 1;
+}
+
+static int CEF_CALLBACK ljs_filter_has_any(cef_base_ref_counted_t *self) {
+  pb_librejs_response_filter *f = (pb_librejs_response_filter *)self;
+  return atomic_load(&f->ref_count) > 0;
+}
+
+static int CEF_CALLBACK ljs_filter_init(cef_response_filter_t *self) {
+  (void)self;
+  return 1;
+}
+
+static cef_response_filter_status_t CEF_CALLBACK ljs_filter_filter(
+    cef_response_filter_t *self, void *data_in, size_t data_in_size,
+    size_t *data_in_read, void *data_out, size_t data_out_size,
+    size_t *data_out_written) {
+  pb_librejs_response_filter *f = (pb_librejs_response_filter *)self;
+  size_t in_used = 0;
+  size_t out_used = 0;
+
+  if (f->decided == 0) {
+    if (data_in && data_in_size > 0 && f->buf_len < sizeof(f->buf)) {
+      size_t take = sizeof(f->buf) - f->buf_len;
+      if (take > data_in_size)
+        take = data_in_size;
+      memcpy(f->buf + f->buf_len, data_in, take);
+      f->buf_len += take;
+      in_used += take;
+    }
+    if (f->buf_len >= sizeof(f->buf) || !data_in || data_in_size == 0) {
+      char lic[64] = "";
+      pb_librejs_verdict v = pb_librejs_check_source(
+          (const char *)f->buf, f->buf_len, lic, sizeof(lic));
+      int is_free = pb_librejs_verdict_is_free(v);
+      if (f->tab) {
+        pthread_mutex_lock(&f->tab->mu);
+        if (is_free)
+          f->tab->state.librejs_free_scripts++;
+        else
+          f->tab->state.librejs_blocked_scripts++;
+        pthread_mutex_unlock(&f->tab->mu);
+      }
+      f->decided = (!is_free && f->enforce) ? 2 : 1;
+    } else {
+      if (data_in_read)
+        *data_in_read = in_used;
+      if (data_out_written)
+        *data_out_written = 0;
+      return RESPONSE_FILTER_NEED_MORE_DATA;
+    }
+  }
+
+  if (f->decided == 2) {
+    in_used = data_in_size;
+    size_t slen = sizeof(kPbLibreJsBlockedStub) - 1u;
+    if (f->stub_pos < slen && data_out && data_out_size > 0) {
+      size_t w = slen - f->stub_pos;
+      if (w > data_out_size)
+        w = data_out_size;
+      memcpy(data_out, kPbLibreJsBlockedStub + f->stub_pos, w);
+      f->stub_pos += w;
+      out_used = w;
+    }
+    if (data_in_read)
+      *data_in_read = in_used;
+    if (data_out_written)
+      *data_out_written = out_used;
+    return (f->stub_pos >= slen) ? RESPONSE_FILTER_DONE
+                                 : RESPONSE_FILTER_NEED_MORE_DATA;
+  }
+
+  // decided == 1: flush buffered prefix then stream remaining input untouched.
+  if (f->buf_pos < f->buf_len && data_out && out_used < data_out_size) {
+    size_t w = f->buf_len - f->buf_pos;
+    if (w > data_out_size - out_used)
+      w = data_out_size - out_used;
+    memcpy((uint8_t *)data_out + out_used, f->buf + f->buf_pos, w);
+    f->buf_pos += w;
+    out_used += w;
+  }
+  if (f->buf_pos >= f->buf_len && data_in && in_used < data_in_size &&
+      data_out && out_used < data_out_size) {
+    size_t w = data_in_size - in_used;
+    if (w > data_out_size - out_used)
+      w = data_out_size - out_used;
+    memcpy((uint8_t *)data_out + out_used, (const uint8_t *)data_in + in_used,
+           w);
+    in_used += w;
+    out_used += w;
+  }
+  if (data_in_read)
+    *data_in_read = in_used;
+  if (data_out_written)
+    *data_out_written = out_used;
+  if ((!data_in || data_in_size == 0) && f->buf_pos >= f->buf_len)
+    return RESPONSE_FILTER_DONE;
+  return RESPONSE_FILTER_NEED_MORE_DATA;
+}
+
+static cef_response_filter_t *pb_create_librejs_response_filter(
+    pb_engine_tab *tab, int enforce) {
+  pb_librejs_response_filter *f = (pb_librejs_response_filter *)calloc(
+      1, sizeof(pb_librejs_response_filter));
+  if (!f)
+    return NULL;
+  atomic_init(&f->ref_count, 1);
+  f->tab = tab;
+  if (tab)
+    tab_add_ref(tab);
+  f->enforce = enforce ? 1 : 0;
+  f->base.base.size = sizeof(cef_response_filter_t);
+  f->base.base.add_ref = ljs_filter_add_ref;
+  f->base.base.release = ljs_filter_release;
+  f->base.base.has_one_ref = ljs_filter_has_one;
+  f->base.base.has_at_least_one_ref = ljs_filter_has_any;
+  f->base.init_filter = ljs_filter_init;
+  f->base.filter = ljs_filter_filter;
+  return &f->base;
+}
+
+static unsigned int pb_cef_rt_to_fl_bit(cef_resource_type_t rt) {
+  switch (rt) {
+  case RT_MAIN_FRAME: return PB_FL_RT_MAIN_FRAME;
+  case RT_SUB_FRAME: return PB_FL_RT_SUB_FRAME;
+  case RT_STYLESHEET: return PB_FL_RT_STYLESHEET;
+  case RT_SCRIPT:
+  case RT_WORKER:
+  case RT_SHARED_WORKER:
+  case RT_SERVICE_WORKER: return PB_FL_RT_SCRIPT;
+  case RT_IMAGE: return PB_FL_RT_IMAGE;
+  case RT_FONT_RESOURCE: return PB_FL_RT_FONT;
+  case RT_XHR: return PB_FL_RT_XHR;
+  case RT_PING: return PB_FL_RT_PING;
+  case RT_MEDIA: return PB_FL_RT_MEDIA;
+  default: return PB_FL_RT_OTHER;
+  }
+}
+
 static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
     cef_resource_request_handler_t *self, cef_browser_t *browser,
     cef_frame_t *frame, cef_request_t *request, cef_callback_t *callback) {
@@ -1606,31 +1920,29 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         tab->state.blocked_trackers++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
-      } else if (rtype == RT_SCRIPT && pol.librejs_mode > 0 &&
-               url_buf[0] != '\0' &&
-               pb_librejs_should_block_url(url_buf, pol.librejs_mode)) {
-      pthread_mutex_lock(&tab->mu);
-      tab->state.librejs_blocked_scripts++;
-      pthread_mutex_unlock(&tab->mu);
-      rv = RV_CANCEL;
-    } else if (rtype == RT_FONT_RESOURCE &&
-               pb_net_should_block_remote_font(init_url_buf, url_buf,
-                                               PB_RES_FONT, &pol)) {
-      pthread_mutex_lock(&tab->mu);
-      tab->state.blocked_trackers++;
-      pthread_mutex_unlock(&tab->mu);
-      rv = RV_CANCEL;
-    } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
+      } else if (pb_fl_global_should_block(url_buf, init_url_buf,
+                                           pb_cef_rt_to_fl_bit(rtype))) {
+        pthread_mutex_lock(&tab->mu);
+        tab->state.blocked_trackers++;
+        pthread_mutex_unlock(&tab->mu);
+        rv = RV_CANCEL;
+      } else if (rtype == RT_FONT_RESOURCE &&
+                 pb_net_should_block_remote_font(init_url_buf, url_buf,
+                                                 PB_RES_FONT, &pol)) {
+        pthread_mutex_lock(&tab->mu);
+        tab->state.blocked_trackers++;
+        pthread_mutex_unlock(&tab->mu);
+        rv = RV_CANCEL;
+      } else if (pb_image_filter_should_block_url(url_buf, img_kind, &pol)) {
         pthread_mutex_lock(&tab->mu);
         tab->state.blocked_images++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
       }
-    } else if (rtype == RT_SCRIPT && pol.librejs_mode > 0 &&
-               url_buf[0] != '\0' &&
-               pb_librejs_should_block_url(url_buf, pol.librejs_mode)) {
+    } else if (pb_fl_global_should_block(url_buf, init_url_buf,
+                                         pb_cef_rt_to_fl_bit(rtype))) {
       pthread_mutex_lock(&tab->mu);
-      tab->state.librejs_blocked_scripts++;
+      tab->state.blocked_trackers++;
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else if (rtype == RT_FONT_RESOURCE &&
@@ -1646,13 +1958,12 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else {
-      // GNU LibreJS-compatible Free JS license audit counter on allowed scripts.
-      if (rtype == RT_SCRIPT && pol.librejs_mode > 0 && url_buf[0] != '\0') {
+      // Known-free hosts count immediately; arbitrary domains are inspected
+      // by actual script source body inside resreq_get_resource_response_filter.
+      if (rtype == RT_SCRIPT && pol.librejs_mode > 0 && url_buf[0] != '\0' &&
+          pb_librejs_url_known_free(url_buf)) {
         pthread_mutex_lock(&tab->mu);
-        if (pb_librejs_url_known_free(url_buf))
-          tab->state.librejs_free_scripts++;
-        else
-          tab->state.librejs_blocked_scripts++;
+        tab->state.librejs_free_scripts++;
         pthread_mutex_unlock(&tab->mu);
       }
       // #5: Strip link-decoration tracking query params & unwrap bounce links.
@@ -1958,6 +2269,18 @@ static cef_response_filter_t *CEF_CALLBACK resreq_get_resource_response_filter(
         }
       }
     }
+    if (!filter && pol.librejs_mode > 0 &&
+        request->get_resource_type(request) == RT_SCRIPT) {
+      cef_string_userfree_t ru = request->get_url(request);
+      char rurl[1024] = "";
+      copy_cef_string_to_buf(ru, rurl, sizeof(rurl));
+      if (ru)
+        cef_string_userfree_free(ru);
+      if (rurl[0] != '\0' && !pb_librejs_url_known_free(rurl)) {
+        filter =
+            pb_create_librejs_response_filter(tab, pol.librejs_mode >= 2 ? 1 : 0);
+      }
+    }
     if (!filter)
       filter = pb_ext_get_stream_filter(request, response);
   }
@@ -2180,6 +2503,11 @@ int pb_engine_init(int argc, char **argv, int software_rendering,
     cef_string_clear(&scheme_s);
     pb_ext_reg_init_root(profile_dir);
     pb_ext_start_all_bg_hosts();
+    if (profile_dir && profile_dir[0] != '\0') {
+      char fdir[PATH_MAX];
+      snprintf(fdir, sizeof(fdir), "%s/filters", profile_dir);
+      pb_fl_global_load_dir(fdir);
+    }
   } else
     g_persistent_profile = 0;
   return g_initialized;
@@ -2514,6 +2842,15 @@ void pb_engine_rotate_fingerprint_seed(void) {
   pthread_mutex_lock(&g_policy_mu);
   g_policy.fingerprint_seed = s;
   pthread_mutex_unlock(&g_policy_mu);
+  pb_tls_tofu_clear();
+}
+
+int pb_engine_reload_filters(const char *filters_dir) {
+  return (int)pb_fl_global_load_dir(filters_dir);
+}
+
+int pb_engine_filter_rule_count(void) {
+  return (int)pb_fl_global_rule_count();
 }
 
 static cef_request_context_t *acquire_container_context(

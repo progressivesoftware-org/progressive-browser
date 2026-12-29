@@ -4,7 +4,10 @@
 // for both Desktop Linux and Android.
 #include "pb_content_embedder.h"
 #include "pb_ext_content.h"
+#include "pb_filter_list.h"
 #include "pb_net_guard.h"
+#include "pb_page_inject.h"
+#include "pb_sha256.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -31,7 +34,11 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/ssl_status.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "net/cert/x509_certificate.h"
+#include "net/ssl/ssl_connection_status_flags.h"
+#include "third_party/boringssl/src/include/openssl/pool.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
@@ -636,9 +643,26 @@ void PbContentTab::DidStopLoading() {
     cur_url = state_.url;
   }
   if (web_contents_ && !cur_url.empty()) {
-    std::string cs_js = ExtBuildContentScripts(cur_url.c_str());
-    if (!cs_js.empty()) {
-      if (auto *rfh = web_contents_->GetPrimaryMainFrame()) {
+    if (auto *rfh = web_contents_->GetPrimaryMainFrame()) {
+      const pb_engine_policy pol = SnapshotPolicy();
+      if (cur_url.rfind("http://", 0) == 0 ||
+          cur_url.rfind("https://", 0) == 0) {
+        char pjs[8192];
+        if (pb_build_privacy_inject_js(&pol, pjs, sizeof(pjs)) > 0) {
+          rfh->ExecuteJavaScriptForTests(base::UTF8ToUTF16(pjs),
+                                         base::NullCallback(),
+                                         content::ISOLATED_WORLD_ID_GLOBAL);
+        }
+        if (pol.reader_mode > 0 &&
+            pb_build_reader_mode_js(pol.reader_mode == 1 ? 1 : 0, pjs,
+                                    sizeof(pjs)) > 0) {
+          rfh->ExecuteJavaScriptForTests(base::UTF8ToUTF16(pjs),
+                                         base::NullCallback(),
+                                         content::ISOLATED_WORLD_ID_GLOBAL);
+        }
+      }
+      std::string cs_js = ExtBuildContentScripts(cur_url.c_str());
+      if (!cs_js.empty()) {
         rfh->ExecuteJavaScriptForTests(base::UTF8ToUTF16(cs_js),
                                        base::NullCallback(),
                                        content::ISOLATED_WORLD_ID_GLOBAL);
@@ -659,8 +683,50 @@ void PbContentTab::TitleWasSet(content::NavigationEntry *entry) {
 void PbContentTab::DidFinishNavigation(content::NavigationHandle *handle) {
   if (!handle || !handle->IsInPrimaryMainFrame() || !handle->HasCommitted())
     return;
+  std::string tls_ver, tls_cip, tls_sub, tls_iss, tls_fp;
+  if (web_contents_) {
+    if (auto *entry = web_contents_->GetController().GetLastCommittedEntry()) {
+      const auto &ssl = entry->GetSSL();
+      if (ssl.certificate) {
+        switch (net::SSLConnectionStatusToVersion(ssl.connection_status)) {
+        case net::SSL_CONNECTION_VERSION_TLS1_3: tls_ver = "TLSv1.3"; break;
+        case net::SSL_CONNECTION_VERSION_TLS1_2: tls_ver = "TLSv1.2"; break;
+        case net::SSL_CONNECTION_VERSION_QUIC: tls_ver = "QUIC/TLSv1.3"; break;
+        default: tls_ver = "TLS"; break;
+        }
+        const uint16_t cs =
+            net::SSLConnectionStatusToCipherSuite(ssl.connection_status);
+        char cbuf[64];
+        std::snprintf(cbuf, sizeof(cbuf), "BoringSSL 0x%04X",
+                      static_cast<unsigned>(cs));
+        tls_cip = cbuf;
+        tls_sub = ssl.certificate->subject().GetDisplayName();
+        tls_iss = ssl.certificate->issuer().GetDisplayName();
+        if (ssl.certificate->cert_buffer()) {
+          char fp_buf[96] = "";
+          pb_sha256_colon_hex(
+              CRYPTO_BUFFER_data(ssl.certificate->cert_buffer()),
+              CRYPTO_BUFFER_len(ssl.certificate->cert_buffer()), fp_buf,
+              sizeof(fp_buf));
+          tls_fp = fp_buf;
+          if (!tls_fp.empty() &&
+              pb_tls_tofu_check(handle->GetURL().host().c_str(),
+                                tls_fp.c_str())) {
+            tls_cip += " [TOFU CERT CHANGED!]";
+          }
+        }
+      }
+    }
+  }
   std::lock_guard<std::mutex> lock(mu_);
   CopyStr(state_.url, sizeof(state_.url), handle->GetURL().spec());
+  if (!tls_ver.empty()) {
+    CopyStr(state_.tls_version, sizeof(state_.tls_version), tls_ver);
+    CopyStr(state_.tls_cipher, sizeof(state_.tls_cipher), tls_cip);
+    CopyStr(state_.tls_subject, sizeof(state_.tls_subject), tls_sub);
+    CopyStr(state_.tls_issuer, sizeof(state_.tls_issuer), tls_iss);
+    CopyStr(state_.tls_fingerprint, sizeof(state_.tls_fingerprint), tls_fp);
+  }
 }
 
 } // namespace pb_content
@@ -749,6 +815,11 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
   }
   pb_content::g_context = new pb_content::PbBrowserContext(ppath);
   pb_content::ExtInit(profile_dir);
+  if (profile_dir && profile_dir[0] != '\0') {
+    char fdir[PATH_MAX];
+    std::snprintf(fdir, sizeof(fdir), "%s/filters", profile_dir);
+    pb_fl_global_load_dir(fdir);
+  }
   pb_content::g_initialized = true;
   return 1;
 }
@@ -878,6 +949,15 @@ PB_CONTENT_EXPORT void pb_engine_rotate_fingerprint_seed(void) {
   pol.fingerprint_seed = s;
   pb_content::StorePolicy(pol);
   pb_content::ResetPrivacyCounters();
+  pb_tls_tofu_clear();
+}
+
+PB_CONTENT_EXPORT int pb_engine_reload_filters(const char *filters_dir) {
+  return static_cast<int>(pb_fl_global_load_dir(filters_dir));
+}
+
+PB_CONTENT_EXPORT int pb_engine_filter_rule_count(void) {
+  return static_cast<int>(pb_fl_global_rule_count());
 }
 
 PB_CONTENT_EXPORT pb_engine_tab *pb_engine_tab_create(

@@ -9,8 +9,10 @@
 
 #include "pb_engine_capi.h"
 #include "pb_features.h"
+#include "pb_filter_list.h"
 #include "pb_image_filter.h"
 #include "pb_net_guard.h"
+#include "pb_sha256.h"
 #include "pb_zip.h"
 
 #include <arpa/inet.h>
@@ -806,9 +808,229 @@ static int pb_nojs_android_verify_cb(X509_STORE_CTX *xctx, void *arg) {
 #endif
 #endif
 
+// ---- Live RFC 8484 DoH over HTTPS Resolver & Session TTL Cache -------------
+#define PB_NOJS_DOH_CACHE_MAX 64
+
+typedef struct pb_nojs_doh_entry {
+  char host[128];
+  char ip[48];
+  long long expires;
+} pb_nojs_doh_entry;
+
+static pthread_mutex_t g_nojs_doh_mu = PTHREAD_MUTEX_INITIALIZER;
+static pb_nojs_doh_entry g_nojs_doh_cache[PB_NOJS_DOH_CACHE_MAX];
+static int g_nojs_doh_count = 0;
+
+static inline void pb_nojs_doh_clear_cache(void) {
+  pthread_mutex_lock(&g_nojs_doh_mu);
+  g_nojs_doh_count = 0;
+  pthread_mutex_unlock(&g_nojs_doh_mu);
+}
+
+static inline int pb_nojs_doh_bootstrap_ip(const char *doh_host, char *ip_out,
+                                           size_t cap) {
+  if (!doh_host || !ip_out || cap < 16)
+    return 0;
+  if (strcasecmp(doh_host, "dns.mullvad.net") == 0) {
+    snprintf(ip_out, cap, "194.242.2.2");
+    return 1;
+  }
+  if (strcasecmp(doh_host, "base.dns.mullvad.net") == 0) {
+    snprintf(ip_out, cap, "194.242.2.4");
+    return 1;
+  }
+  if (strcasecmp(doh_host, "dns.quad9.net") == 0) {
+    snprintf(ip_out, cap, "9.9.9.9");
+    return 1;
+  }
+  if (strcasecmp(doh_host, "mozilla.cloudflare-dns.com") == 0 ||
+      strcasecmp(doh_host, "cloudflare-dns.com") == 0) {
+    snprintf(ip_out, cap, "1.1.1.1");
+    return 1;
+  }
+  if (strcasecmp(doh_host, "dns.nextdns.io") == 0) {
+    snprintf(ip_out, cap, "45.90.28.0");
+    return 1;
+  }
+  return 0;
+}
+
+static inline int pb_nojs_tcp_connect_raw(const char *ip_or_host, int port,
+                                          int ipv4_only) {
+  char port_s[16];
+  snprintf(port_s, sizeof(port_s), "%d", port);
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = ipv4_only ? AF_INET : AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo *res = NULL;
+  if (getaddrinfo(ip_or_host, port_s, &hints, &res) != 0 || !res)
+    return -1;
+  int fd = -1;
+  for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0)
+      continue;
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)
+      break;
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(res);
+  return fd;
+}
+
+static inline int pb_nojs_doh_resolve_a(const char *host,
+                                        const pb_engine_policy *pol,
+                                        char *ip_out, size_t ip_cap) {
+  if (!host || !host[0] || !pol || pol->doh_mode < 2 || !ip_out || ip_cap < 16)
+    return 0;
+  // Skip IP literals and local hosts
+  struct in_addr v4;
+  struct in6_addr v6;
+  if (inet_pton(AF_INET, host, &v4) == 1 ||
+      inet_pton(AF_INET6, host, &v6) == 1 ||
+      pb_net_classify_host_name(host) != PB_HOST_PUBLIC)
+    return 0;
+
+  long long now = (long long)time(NULL);
+  pthread_mutex_lock(&g_nojs_doh_mu);
+  for (int i = 0; i < g_nojs_doh_count; ++i) {
+    if (strcasecmp(g_nojs_doh_cache[i].host, host) == 0 &&
+        g_nojs_doh_cache[i].expires > now) {
+      snprintf(ip_out, ip_cap, "%s", g_nojs_doh_cache[i].ip);
+      pthread_mutex_unlock(&g_nojs_doh_mu);
+      return 1;
+    }
+  }
+  pthread_mutex_unlock(&g_nojs_doh_mu);
+
+#if PB_ENABLE_TLS
+  const char *tmpl = pol->doh_template[0] ? pol->doh_template
+                                          : "https://dns.mullvad.net/dns-query";
+  pb_nojs_url du;
+  if (!pb_nojs_parse_url(tmpl, &du) || strcmp(du.scheme, "https") != 0)
+    return 0;
+  char boot_ip[48] = "";
+  const char *conn_host =
+      pb_nojs_doh_bootstrap_ip(du.host, boot_ip, sizeof(boot_ip)) ? boot_ip
+                                                                  : du.host;
+  unsigned char qbuf[256];
+  size_t qlen = pb_nojs_build_dns_query(host, 1, qbuf, sizeof(qbuf));
+  if (qlen < 12)
+    return 0;
+
+  int fd = pb_nojs_tcp_connect_raw(conn_host, du.port > 0 ? du.port : 443, 1);
+  if (fd < 0)
+    return 0;
+  SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+  if (!ctx) {
+    close(fd);
+    return 0;
+  }
+  SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+#if defined(__ANDROID__)
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+  SSL_CTX_set_cert_verify_callback(ctx, pb_nojs_android_verify_cb,
+                                   (void *)du.host);
+#else
+  SSL_CTX_set_default_verify_paths(ctx);
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+#endif
+  SSL *ssl = SSL_new(ctx);
+  if (!ssl) {
+    SSL_CTX_free(ctx);
+    close(fd);
+    return 0;
+  }
+  SSL_set_tlsext_host_name(ssl, du.host);
+#if !defined(__ANDROID__)
+  SSL_set1_host(ssl, du.host);
+#endif
+  SSL_set_fd(ssl, fd);
+  int ok = 0;
+  if (SSL_connect(ssl) == 1) {
+    char hdr[512];
+    int hlen = snprintf(
+        hdr, sizeof(hdr),
+        "POST %s HTTP/1.1\r\nHost: %s\r\n"
+        "Content-Type: application/dns-message\r\n"
+        "Accept: application/dns-message\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+        du.path[0] ? du.path : "/dns-query", du.host, qlen);
+    if (hlen > 0 && SSL_write(ssl, hdr, hlen) == hlen &&
+        SSL_write(ssl, qbuf, (int)qlen) == (int)qlen) {
+      unsigned char resp[4096];
+      size_t rtot = 0;
+      while (rtot < sizeof(resp)) {
+        int r = SSL_read(ssl, resp + rtot, (int)(sizeof(resp) - rtot));
+        if (r <= 0)
+          break;
+        rtot += (size_t)r;
+      }
+      for (size_t i = 0; i + 4 < rtot; ++i) {
+        if (resp[i] == '\r' && resp[i + 1] == '\n' && resp[i + 2] == '\r' &&
+            resp[i + 3] == '\n') {
+          if (pb_nojs_parse_dns_a(resp + i + 4, rtot - (i + 4), ip_out, ip_cap))
+            ok = 1;
+          break;
+        }
+      }
+    }
+  }
+  SSL_shutdown(ssl);
+  SSL_free(ssl);
+  SSL_CTX_free(ctx);
+  close(fd);
+
+  if (ok) {
+    pthread_mutex_lock(&g_nojs_doh_mu);
+    int slot = g_nojs_doh_count < PB_NOJS_DOH_CACHE_MAX
+                   ? g_nojs_doh_count++
+                   : (PB_NOJS_DOH_CACHE_MAX - 1);
+    snprintf(g_nojs_doh_cache[slot].host, sizeof(g_nojs_doh_cache[slot].host),
+             "%s", host);
+    snprintf(g_nojs_doh_cache[slot].ip, sizeof(g_nojs_doh_cache[slot].ip), "%s",
+             ip_out);
+    g_nojs_doh_cache[slot].expires = now + 180;
+    pthread_mutex_unlock(&g_nojs_doh_mu);
+  }
+  return ok;
+#else
+  return 0;
+#endif
+}
+
 static inline int pb_nojs_tcp_connect(const char *host, int port,
                                       const pb_engine_policy *pol, char *err,
                                       size_t err_cap) {
+  // Resolve via encrypted RFC 8484 DoH when doh_mode >= 2 (fail-closed on mode 3).
+  char doh_ip[48] = "";
+  const char *connect_target = host;
+  if (pol && pol->doh_mode >= 2 &&
+      pb_net_classify_host_name(host) == PB_HOST_PUBLIC) {
+    if (pb_nojs_doh_resolve_a(host, pol, doh_ip, sizeof(doh_ip))) {
+      if (pol->block_dns_rebinding &&
+          pb_net_is_private_resolved_ip(host, doh_ip, pol)) {
+        snprintf(err, err_cap,
+                 "Blocked DoH DNS rebinding: %.120s resolved to private IP",
+                 host);
+        return -1;
+      }
+      connect_target = doh_ip;
+    } else if (pol->doh_mode >= 3) {
+      snprintf(err, err_cap,
+               "DoH Max Protection (fail-closed): encrypted lookup failed for %.120s",
+               host);
+      return -1;
+    }
+  }
+
   char port_s[16];
   snprintf(port_s, sizeof(port_s), "%d", port);
   struct addrinfo hints;
@@ -817,7 +1039,7 @@ static inline int pb_nojs_tcp_connect(const char *host, int port,
   hints.ai_family = (pol && pol->disable_ipv6) ? AF_INET : AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   struct addrinfo *res = NULL;
-  int rc = getaddrinfo(host, port_s, &hints, &res);
+  int rc = getaddrinfo(connect_target, port_s, &hints, &res);
   if (rc != 0 || !res) {
     snprintf(err, err_cap, "DNS lookup failed for %s (%s)", host,
              gai_strerror(rc));
@@ -959,7 +1181,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
       return 0;
     }
 
-    // ETP tracker check for subresources (images, etc.).
+    // ETP tracker check & native ABP/hosts filter list check.
     int etp = pol ? (pol->tracking_protection == 3
                          ? (pol->block_tracking_content ? 1 : 0)
                          : pol->tracking_protection)
@@ -967,6 +1189,14 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
     if (is_image && etp > 0 && pb_nojs_is_tracker_host(u.host, etp)) {
       out->blocked_tracker = 1;
       snprintf(out->error, sizeof(out->error), "Blocked tracker");
+      return 0;
+    }
+    if (pb_fl_global_should_block(cur_url, prev_url,
+                                  is_image ? PB_FL_RT_IMAGE
+                                           : PB_FL_RT_MAIN_FRAME)) {
+      out->blocked_tracker = 1;
+      snprintf(out->error, sizeof(out->error),
+               "Blocked by native ABP/hosts filter list");
       return 0;
     }
 
@@ -1103,17 +1333,38 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
                                    sizeof(out->tls_fingerprint) - fp,
                                    "%s%02X", bi ? ":" : "", (unsigned)md[bi]);
           }
+          if (pb_tls_tofu_check(u.host, out->tls_fingerprint)) {
+            snprintf(out->tls_cipher + strlen(out->tls_cipher),
+                     sizeof(out->tls_cipher) - strlen(out->tls_cipher),
+                     " [TOFU CERT CHANGED!]");
+          }
         }
         X509_free(cert);
       }
     }
 #endif
 
+    // Resolve First-Party Isolation top-level site host from referer on subresources.
+    char top_host[256] = "";
+    if (is_image && prev_url[0] != '\0') {
+      pb_nojs_url ru;
+      if (pb_nojs_parse_url(prev_url, &ru))
+        snprintf(top_host, sizeof(top_host), "%s", ru.host);
+    }
+    if (top_host[0] == '\0')
+      snprintf(top_host, sizeof(top_host), "%s", u.host);
+    char req_e[128] = "", top_e[128] = "";
+    pb_nojs_etld1(u.host, req_e, sizeof(req_e));
+    pb_nojs_etld1(top_host, top_e, sizeof(top_e));
+    int is_3p_cookie = (is_image && strcasecmp(req_e, top_e) != 0);
+
     // Build privacy-hardened HTTP/1.1 GET request.
     char req[4096];
     char cookie_hdr[1024] = "";
-    pb_nojs_build_cookie_header_ex(cidx, u.host, u.host, u.path, is_https,
-                                   cookie_hdr, sizeof(cookie_hdr));
+    if (!(is_3p_cookie && pol && pol->block_third_party_cookies)) {
+      pb_nojs_build_cookie_header_ex(cidx, top_host, u.host, u.path, is_https,
+                                     cookie_hdr, sizeof(cookie_hdr));
+    }
     char accept_hdr[256] =
         "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5";
     if (is_image) {
@@ -1308,11 +1559,12 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
             int drop_bounce =
                 (pol && pol->block_bounce_tracking && status >= 300 &&
                  status < 400 && pb_net_is_bounce_tracker_host(u.host));
-            if (!drop_bounce) {
+            if (!drop_bounce &&
+                !(is_3p_cookie && pol && pol->block_third_party_cookies)) {
               char tmpck[640];
               size_t cp = vl < sizeof(tmpck) - 1 ? vl : sizeof(tmpck) - 1;
               memcpy(tmpck, vp, cp); tmpck[cp] = '\0';
-              pb_nojs_store_set_cookie_ex(cidx, u.host, u.host, tmpck,
+              pb_nojs_store_set_cookie_ex(cidx, top_host, u.host, tmpck,
                                           pol ? pol->cookie_max_days : 0);
             }
           }

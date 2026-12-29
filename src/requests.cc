@@ -82,6 +82,11 @@ struct toggle_page_actions {};
 struct clean_copy_url {};
 struct export_policy_json {};
 struct import_policy_json {};
+struct reload_filter_lists {};
+struct toggle_site_override {
+  int kind = 0; // 0=jit, 1=webgl, 2=matrix
+  std::string host;
+};
 struct request_close_multiple_tabs {
   int kind = 0; // 0=close window, 1=close other tabs
   tab_id keep_id{};
@@ -522,6 +527,8 @@ using request = spl::variant<
     clean_copy_url,
     export_policy_json,
     import_policy_json,
+    reload_filter_lists,
+    toggle_site_override,
     request_close_multiple_tabs,
     confirm_close_tabs_ok,
     confirm_close_tabs_cancel>;

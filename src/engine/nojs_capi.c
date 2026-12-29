@@ -780,7 +780,11 @@ int pb_engine_init(int argc, char **argv, int software_rendering,
   (void)argc;
   (void)argv;
   (void)software_rendering;
-  (void)profile_dir;
+  if (profile_dir && profile_dir[0] != '\0') {
+    char fdir[PATH_MAX];
+    snprintf(fdir, sizeof(fdir), "%s/filters", profile_dir);
+    pb_fl_global_load_dir(fdir);
+  }
   g_nojs_init = 1;
   return 1;
 }
@@ -851,7 +855,7 @@ void pb_engine_clear_cookies(const char *container_key) {
 }
 
 void pb_engine_clear_cache(void) {
-  // pb-nojs keeps zero on-disk HTTP cache.
+  pb_nojs_doh_clear_cache();
 }
 
 void pb_engine_rotate_fingerprint_seed(void) {
@@ -861,6 +865,16 @@ void pb_engine_rotate_fingerprint_seed(void) {
   pthread_mutex_lock(&g_nojs_pol_mu);
   g_nojs_policy.fingerprint_seed = s ? s : 1ULL;
   pthread_mutex_unlock(&g_nojs_pol_mu);
+  pb_nojs_doh_clear_cache();
+  pb_tls_tofu_clear();
+}
+
+int pb_engine_reload_filters(const char *filters_dir) {
+  return (int)pb_fl_global_load_dir(filters_dir);
+}
+
+int pb_engine_filter_rule_count(void) {
+  return (int)pb_fl_global_rule_count();
 }
 
 pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
