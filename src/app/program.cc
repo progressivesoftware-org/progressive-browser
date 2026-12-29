@@ -2,6 +2,7 @@
 // pb.app.program: owns browser state, profile persistence (pb.storage), typed
 // UI request processing, and live Chromium/CEF engine synchronization.
 module;
+#include "engine/pb_net_guard.h"
 #include "platform/window_actions.h"
 
 export module pb.app.program;
@@ -162,21 +163,27 @@ struct program {
         !state.profile_dir.empty()) {
       storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
                                 "engine");
+      storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
+                                "content");
     } else if (!state.ephemeral_mode && state.prefs.disable_disk_code_cache &&
                !state.profile_dir.empty()) {
       // Critique #74: securely wipe any leftover plaintext V8 JS/WASM Code Cache
       // or GPU shader disk cache artifacts even on persistent profiles.
-      const auto eng = std::filesystem::path(state.profile_dir) / "engine";
-      storage::secure_wipe_tree(eng / "Code Cache");
-      storage::secure_wipe_tree(eng / "Default" / "Code Cache");
-      storage::secure_wipe_tree(eng / "GPUCache");
-      storage::secure_wipe_tree(eng / "Default" / "GPUCache");
-      storage::secure_wipe_tree(eng / "GrShaderCache");
+      for (const char *root_sub : {"engine", "content"}) {
+        const auto eng = std::filesystem::path(state.profile_dir) / root_sub;
+        storage::secure_wipe_tree(eng / "Code Cache");
+        storage::secure_wipe_tree(eng / "Default" / "Code Cache");
+        storage::secure_wipe_tree(eng / "GPUCache");
+        storage::secure_wipe_tree(eng / "Default" / "GPUCache");
+        storage::secure_wipe_tree(eng / "GrShaderCache");
+      }
     }
     // Pre-apply policy before engine.start() so pb_engine_init() and subprocess
     // command-line switches see isolate_nss_certdb, TZ=UTC, and fp_* flags.
     sync_engine_policy();
-    engine.start(opts.argc, opts.argv, opts.force_software, engine_profile);
+    engine.start(opts.argc, opts.argv,
+                 opts.force_software || !state.prefs.hardware_acceleration,
+                 engine_profile);
     state.engine_persistent = engine.is_persistent();
     const auto ec = engine.caps();
     state.engine_has_js = ec.js_engine;
@@ -455,6 +462,9 @@ struct program {
         .disable_cross_tab_sync = state.prefs.disable_cross_tab_sync,
         .disable_fullscreen_api = state.prefs.disable_fullscreen_api,
         .disable_video_pip = state.prefs.disable_video_pip,
+        .librejs_mode = state.prefs.librejs_mode,
+        .zoom_text_only = state.prefs.zoom_text_only,
+        .reader_mode = state.prefs.reader_mode,
         .profile_key_file = std::move(key_file),
     };
     engine.apply_policy(pol);
@@ -478,16 +488,20 @@ struct program {
         !state.profile_dir.empty()) {
       storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
                                 "engine");
+      storage::secure_wipe_tree(std::filesystem::path(state.profile_dir) /
+                                "content");
     } else if (!state.ephemeral_mode && state.prefs.disable_disk_code_cache &&
                !state.profile_dir.empty()) {
       // Critique #74: securely wipe any leftover plaintext V8 JS/WASM Code Cache
       // or GPU shader disk cache artifacts even on persistent profiles.
-      const auto eng = std::filesystem::path(state.profile_dir) / "engine";
-      storage::secure_wipe_tree(eng / "Code Cache");
-      storage::secure_wipe_tree(eng / "Default" / "Code Cache");
-      storage::secure_wipe_tree(eng / "GPUCache");
-      storage::secure_wipe_tree(eng / "Default" / "GPUCache");
-      storage::secure_wipe_tree(eng / "GrShaderCache");
+      for (const char *root_sub : {"engine", "content"}) {
+        const auto eng = std::filesystem::path(state.profile_dir) / root_sub;
+        storage::secure_wipe_tree(eng / "Code Cache");
+        storage::secure_wipe_tree(eng / "Default" / "Code Cache");
+        storage::secure_wipe_tree(eng / "GPUCache");
+        storage::secure_wipe_tree(eng / "Default" / "GPUCache");
+        storage::secure_wipe_tree(eng / "GrShaderCache");
+      }
     }
   }
 
@@ -513,6 +527,8 @@ struct program {
     state.identity_popup_open = false;
     state.downloads_popup_open = false;
     state.tab_tray_open = false;
+    state.page_actions_open = false;
+    state.confirm_close_tabs_open = false;
     state.ext_menu_open = false;
     if (!state.active_ext_popup_uuid.empty()) {
       engine.close_extension_popup();
@@ -938,6 +954,11 @@ struct program {
               mark_dirty();
             },
             [&](const cycle_tab_container &r) {
+              if (!state.prefs.enable_container_tabs) {
+                state.privacy_feedback =
+                    "Container tabs are disabled in Settings -> Tabs";
+                return;
+              }
               if (tab *t = state.find_tab(r.id)) {
                 t->container = next_container(t->container);
                 t->last_context_menu_rev = 0;
@@ -955,6 +976,17 @@ struct program {
               state.context_menu = {};
             },
             [&](const close_other_tabs &r) {
+              std::size_t others = 0;
+              for (const tab &t : state.tabs)
+                if (t.id != r.keep_id && !t.pinned)
+                  ++others;
+              if (state.prefs.confirm_close_multiple_tabs && others > 1) {
+                dismiss_overlays();
+                state.confirm_close_tabs_open = true;
+                state.confirm_close_kind = 1;
+                state.confirm_close_keep_id = r.keep_id;
+                return;
+              }
               for (const tab &t : state.tabs) {
                 if (t.id != r.keep_id && !t.pinned)
                   engine.close_tab(t.id);
@@ -1601,14 +1633,14 @@ struct program {
             },
             [&](const commit_clear_data &) {
               std::string cleared;
-              if (state.clear_data_cookies || state.clear_data_cache) {
+              if (state.clear_data_cookies) {
                 engine.clear_cookies("all");
-                if (state.clear_data_cookies)
-                  cleared += "cookies";
-                if (state.clear_data_cache) {
-                  if (!cleared.empty()) cleared += ", ";
-                  cleared += "cached content";
-                }
+                cleared += "cookies";
+              }
+              if (state.clear_data_cache) {
+                engine.clear_cache();
+                if (!cleared.empty()) cleared += ", ";
+                cleared += "cached content";
               }
               if (state.clear_data_history) {
                 state.history_log.clear();
@@ -2856,12 +2888,292 @@ struct program {
                     std::filesystem::path(state.profile_dir) / "history.json");
               }
               engine.clear_cookies("all");
-              state.privacy_feedback = "History securely wiped & cookies cleared";
+              engine.clear_cache();
+              state.privacy_feedback =
+                  "History securely wiped, cookies & cache cleared";
               flush_profile();
+            },
+            [&](const new_identity &) {
+              dismiss_overlays();
+              for (const auto &t : state.tabs)
+                engine.close_tab(t.id);
+              state.tabs.clear();
+              state.recently_closed.clear();
+              state.history_log.clear();
+              state.prefs.reader_mode = false;
+              if (!state.ephemeral_mode && !state.profile_dir.empty()) {
+                storage::secure_wipe_file(
+                    std::filesystem::path(state.profile_dir) / "history.json");
+              }
+              engine.clear_cookies("all");
+              engine.clear_cache();
+              engine.rotate_fingerprint_seed();
+              sync_engine_policy();
+              tab fresh{
+                  .id = {state.next_tab_id++},
+                  .title = "New Tab",
+                  .url = "about:newtab",
+                  .pinned = false,
+                  .loading = false,
+                  .container = tab_container::none,
+                  .history = {"about:newtab"},
+                  .history_index = 0,
+              };
+              state.active_tab = fresh.id;
+              state.tabs.push_back(std::move(fresh));
+              state.privacy_feedback =
+                  "New Identity ready: session wiped & fingerprint seed rotated";
+              flush_profile();
+            },
+            [&](const toggle_reader_mode &) {
+              state.prefs.reader_mode = !state.prefs.reader_mode;
+              sync_engine_policy();
+              if (tab *t = state.current_tab();
+                  t && !is_internal_page(t->url)) {
+                engine.reload(t->id);
+              }
+              state.privacy_feedback =
+                  state.prefs.reader_mode
+                      ? "Reader Mode enabled (distraction-free layout)"
+                      : "Reader Mode disabled";
+              mark_dirty();
+            },
+            [&](const view_page_source &) {
+              dismiss_overlays();
+              if (const tab *cur = state.current_tab();
+                  cur && !cur->url.empty() && !is_internal_page(cur->url) &&
+                  !cur->url.starts_with("view-source:")) {
+                const std::string src_url = "view-source:" + cur->url;
+                tab fresh{
+                    .id = {state.next_tab_id++},
+                    .title = "Source: " + cur->title,
+                    .url = src_url,
+                    .pinned = false,
+                    .loading = true,
+                    .container = cur->container,
+                    .history = {src_url},
+                    .history_index = 0,
+                };
+                const tab_id new_id = fresh.id;
+                const tab_container cont = fresh.container;
+                state.active_tab = new_id;
+                state.tabs.push_back(std::move(fresh));
+                engine.ensure_tab(new_id, src_url,
+                                  static_cast<int>(initial_width),
+                                  std::max(200, static_cast<int>(initial_height) - 113),
+                                  cont);
+                mark_dirty();
+              }
+            },
+            [&](const cycle_librejs_mode &) {
+              state.prefs.librejs_mode = (state.prefs.librejs_mode + 1) % 3;
+              sync_engine_policy();
+              state.privacy_feedback =
+                  std::string("GNU LibreJS mode: ") +
+                  std::string(librejs_mode_name(state.prefs.librejs_mode));
+              mark_dirty();
+            },
+            [&](const set_librejs_mode &r) {
+              state.prefs.librejs_mode = std::clamp(r.mode, 0, 2);
+              sync_engine_policy();
+              state.privacy_feedback =
+                  std::string("GNU LibreJS mode: ") +
+                  std::string(librejs_mode_name(state.prefs.librejs_mode));
+              mark_dirty();
+            },
+            [&](const apply_privacy_preset &r) {
+              const int p = std::clamp(r.preset, 0, 3);
+              state.prefs.security_preset = p;
+              if (p == 0) {
+                state.prefs.tracking_protection = 1;
+                state.prefs.block_tracking_content = true;
+                state.prefs.block_third_party_cookies = true;
+                state.prefs.https_only = true;
+                state.prefs.send_gpc = true;
+                state.prefs.resist_fingerprinting = true;
+                state.prefs.fp_letterboxing = false;
+                state.prefs.disable_jit = false;
+                state.prefs.disable_wasm = false;
+                state.prefs.librejs_mode = 1;
+                state.prefs.container_auto_purge = false;
+              } else if (p == 1) {
+                state.prefs.tracking_protection = 2;
+                state.prefs.block_tracking_content = true;
+                state.prefs.block_third_party_cookies = true;
+                state.prefs.block_bounce_tracking = true;
+                state.prefs.strip_tracking_params = true;
+                state.prefs.https_only = true;
+                state.prefs.send_gpc = true;
+                state.prefs.trim_referer = 2;
+                state.prefs.resist_fingerprinting = true;
+                state.prefs.fp_letterboxing = true;
+                state.prefs.block_local_network_access = true;
+                state.prefs.container_auto_purge = true;
+                state.prefs.librejs_mode = 1;
+                state.prefs.ephemeral_engine_cache = true;
+              } else if (p == 2) {
+                state.prefs.tracking_protection = 2;
+                state.prefs.block_tracking_content = true;
+                state.prefs.block_third_party_cookies = true;
+                state.prefs.block_bounce_tracking = true;
+                state.prefs.strip_tracking_params = true;
+                state.prefs.https_only = true;
+                state.prefs.send_gpc = true;
+                state.prefs.trim_referer = 2;
+                state.prefs.resist_fingerprinting = true;
+                state.prefs.fp_letterboxing = true;
+                state.prefs.disable_jit = true;
+                state.prefs.disable_wasm = true;
+                state.prefs.block_remote_fonts = true;
+                state.prefs.block_local_network_access = true;
+                state.prefs.container_auto_purge = true;
+                state.prefs.clear_cookies_on_close = true;
+                state.prefs.clear_history_on_close = true;
+                state.prefs.ephemeral_engine_cache = true;
+                state.prefs.librejs_mode = 2;
+                state.prefs.cookie_max_days = 1;
+              } else {
+                state.prefs.tracking_protection = 2;
+                state.prefs.block_tracking_content = true;
+                state.prefs.block_third_party_cookies = true;
+                state.prefs.block_bounce_tracking = true;
+                state.prefs.strip_tracking_params = true;
+                state.prefs.https_only = true;
+                state.prefs.send_gpc = true;
+                state.prefs.trim_referer = 2;
+                state.prefs.resist_fingerprinting = true;
+                state.prefs.fp_letterboxing = true;
+                state.prefs.disable_jit = true;
+                state.prefs.disable_wasm = true;
+                state.prefs.block_remote_fonts = true;
+                state.prefs.block_local_network_access = true;
+                state.prefs.container_auto_purge = true;
+                state.prefs.clear_cookies_on_close = true;
+                state.prefs.clear_history_on_close = true;
+                state.prefs.ephemeral_engine_cache = true;
+                state.prefs.librejs_mode = 2;
+                state.prefs.matrix_firewall_enabled = true;
+                state.prefs.matrix_default_allow_scripts = false;
+                state.prefs.matrix_default_allow_xhr = false;
+                state.prefs.matrix_default_allow_frames = false;
+                state.prefs.cookie_max_days = 1;
+              }
+              sync_engine_policy();
+              state.privacy_feedback =
+                  std::string("Applied privacy preset: ") +
+                  std::string(security_preset_name(p));
+              mark_dirty();
+            },
+            [&](const open_about_privacy &) {
+              dismiss_overlays();
+              open_or_focus_internal("about:privacy", "Privacy Dashboard");
+            },
+            [&](const open_about_certificate &) {
+              dismiss_overlays();
+              open_or_focus_internal("about:certificate",
+                                     "TLS Certificate Inspector");
+            },
+            [&](const toggle_page_actions &) {
+              const bool next = !state.page_actions_open;
+              dismiss_overlays();
+              state.page_actions_open = next;
+            },
+            [&](const confirm_close_tabs_ok &) {
+              const int kind = state.confirm_close_kind;
+              const tab_id keep = state.confirm_close_keep_id;
+              state.confirm_close_tabs_open = false;
+              if (kind == 0) {
+                flush_profile();
+                pb_window_request_close();
+              } else {
+                for (const auto &t : state.tabs) {
+                  if (t.id != keep && !t.pinned) {
+                    engine.close_tab(t.id);
+                    state.recently_closed.push_back(t);
+                  }
+                }
+                while (state.recently_closed.size() > 16)
+                  state.recently_closed.erase(state.recently_closed.begin());
+                std::erase_if(state.tabs, [&](const tab &t) {
+                  return t.id != keep && !t.pinned;
+                });
+                state.active_tab = keep;
+                mark_dirty();
+              }
+            },
+            [&](const confirm_close_tabs_cancel &) {
+              state.confirm_close_tabs_open = false;
+            },
+            [&](const clean_copy_url &) {
+              dismiss_overlays();
+              if (const tab *cur = state.current_tab(); cur) {
+                char cleaned[2048];
+                int stripped = pb_net_clean_url(cur->url.c_str(), cleaned,
+                                                sizeof(cleaned));
+                const char *out = (stripped > 0) ? cleaned : cur->url.c_str();
+                pb_clipboard_set_text(out);
+                state.privacy_feedback =
+                    stripped > 0
+                        ? ("Copied clean URL (" + std::to_string(stripped) +
+                           " tracking params removed)")
+                        : "Copied clean URL to clipboard";
+              }
+            },
+            [&](const export_policy_json &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback = "Export unavailable in ephemeral mode";
+                return;
+              }
+              const auto src =
+                  std::filesystem::path(state.profile_dir) / "prefs.json";
+              const auto dst =
+                  std::filesystem::path(state.profile_dir) / "pb_policy.json";
+              flush_profile();
+              std::error_code ec;
+              std::filesystem::copy_file(
+                  src, dst,
+                  std::filesystem::copy_options::overwrite_existing, ec);
+              state.policy_feedback =
+                  ec ? ("Policy export failed: " + ec.message())
+                     : ("Exported declarative policy to " + dst.string());
+            },
+            [&](const import_policy_json &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback = "Import unavailable in ephemeral mode";
+                return;
+              }
+              const auto src =
+                  std::filesystem::path(state.profile_dir) / "pb_policy.json";
+              const auto dst =
+                  std::filesystem::path(state.profile_dir) / "prefs.json";
+              std::error_code ec;
+              if (!std::filesystem::exists(src, ec)) {
+                state.policy_feedback =
+                    "Place pb_policy.json in " + state.profile_dir + " first";
+                return;
+              }
+              std::filesystem::copy_file(
+                  src, dst,
+                  std::filesystem::copy_options::overwrite_existing, ec);
+              if (!ec) {
+                storage::load_profile(state, state.profile_dir);
+                sync_engine_policy();
+                state.policy_feedback =
+                    "Imported declarative policy from " + src.string();
+              } else {
+                state.policy_feedback = "Policy import failed: " + ec.message();
+              }
             },
             [&](const window_minimize &) { pb_window_minimize(); },
             [&](const window_maximize &) { pb_window_toggle_maximize(); },
             [&](const window_close &) {
+              if (state.prefs.confirm_close_multiple_tabs &&
+                  state.tabs.size() > 1) {
+                dismiss_overlays();
+                state.confirm_close_tabs_open = true;
+                state.confirm_close_kind = 0;
+                return;
+              }
               flush_profile();
               pb_window_request_close();
             },
@@ -2927,6 +3239,15 @@ struct program {
       one.https_upgrades = snap->https_upgrades;
       one.blocked_local_requests = snap->blocked_local_requests;
       one.stripped_tracking_params = snap->stripped_tracking_params;
+      one.librejs_free_scripts = snap->librejs_free_scripts;
+      one.librejs_blocked_scripts = snap->librejs_blocked_scripts;
+      if (!snap->tls_version.empty()) {
+        one.tls_version = snap->tls_version;
+        one.tls_cipher = snap->tls_cipher;
+        one.tls_subject = snap->tls_subject;
+        one.tls_issuer = snap->tls_issuer;
+        one.tls_fingerprint = snap->tls_fingerprint;
+      }
       if (snap->popup_rev != 0 && snap->popup_rev != one.last_popup_rev) {
         one.last_popup_rev = snap->popup_rev;
         if (!snap->popup_url.empty()) {

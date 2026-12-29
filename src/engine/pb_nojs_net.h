@@ -26,6 +26,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #if PB_ENABLE_TLS
@@ -62,19 +63,35 @@ typedef struct pb_nojs_response {
   int blocked_image;
   int blocked_local;
   int stripped_params;
+  char tls_version[32];
+  char tls_cipher[64];
+  char tls_subject[128];
+  char tls_issuer[128];
+  char tls_fingerprint[96];
 } pb_nojs_response;
 
-// ---- Per-Container In-Memory Cookie Jar ------------------------------------
+// ---- Per-Container In-Memory RFC 6265 + FPI Cookie Jar ---------------------
 
 #define PB_NOJS_MAX_CONTAINERS 5
-#define PB_NOJS_MAX_COOKIES 64
+#define PB_NOJS_MAX_COOKIES 256
 
 typedef struct pb_nojs_cookie {
+  char site_etld1[128]; // First-Party Isolation top-site key
   char domain[128];
+  char path[128];
   char name[96];
   char value[512];
+  long long expires_epoch; // 0 = session cookie
   int secure;
+  int http_only;
+  int samesite; // 0=Lax, 1=Strict, 2=None
 } pb_nojs_cookie;
+
+typedef struct pb_nojs_proxy_endpoint {
+  int kind; // 0=direct, 1=http, 2=socks5h (remote DNS / Tor .onion safe)
+  char host[256];
+  int port;
+} pb_nojs_proxy_endpoint;
 
 static pthread_mutex_t g_nojs_cookie_mu = PTHREAD_MUTEX_INITIALIZER;
 static pb_nojs_cookie g_nojs_cookies[PB_NOJS_MAX_CONTAINERS][PB_NOJS_MAX_COOKIES];
@@ -101,25 +118,50 @@ static inline void pb_nojs_clear_cookies_jar(const char *container_key) {
   pthread_mutex_unlock(&g_nojs_cookie_mu);
 }
 
-static inline void pb_nojs_store_set_cookie(int cidx, const char *req_host,
-                                            const char *header_val) {
+static inline void pb_nojs_etld1(const char *host, char *out, size_t cap) {
+  if (!out || cap == 0)
+    return;
+  out[0] = '\0';
+  if (!host || !host[0])
+    return;
+  const char *last = strrchr(host, '.');
+  if (!last) {
+    snprintf(out, cap, "%s", host);
+    return;
+  }
+  const char *p = last;
+  while (p > host && *(p - 1) != '.')
+    --p;
+  snprintf(out, cap, "%s", p);
+}
+
+static inline void pb_nojs_store_set_cookie_ex(int cidx,
+                                               const char *top_site_host,
+                                               const char *req_host,
+                                               const char *header_val,
+                                               int cookie_max_days) {
   if (cidx < 0 || cidx >= PB_NOJS_MAX_CONTAINERS || !req_host || !header_val)
     return;
   const char *eq = strchr(header_val, '=');
   if (!eq || eq == header_val)
     return;
   const char *semi = strchr(eq + 1, ';');
+  while (header_val < eq && (*header_val == ' ' || *header_val == '\t'))
+    ++header_val;
   size_t nlen = (size_t)(eq - header_val);
   size_t vlen = semi ? (size_t)(semi - (eq + 1)) : strlen(eq + 1);
   if (nlen == 0 || nlen >= 96 || vlen >= 512)
     return;
-  char name[96], val[512], dom[128];
+  char name[96], val[512], dom[128], path[128] = "/", site_key[128] = "";
   memcpy(name, header_val, nlen);
   name[nlen] = '\0';
   memcpy(val, eq + 1, vlen);
   val[vlen] = '\0';
   snprintf(dom, sizeof(dom), "%s", req_host);
-  int secure = 0;
+  pb_nojs_etld1(top_site_host && top_site_host[0] ? top_site_host : req_host,
+                site_key, sizeof(site_key));
+  long long expires_epoch = 0;
+  int secure = 0, http_only = 0, samesite = 0, delete_now = 0;
   const char *p = semi;
   while (p && *p) {
     while (*p == ';' || *p == ' ' || *p == '\t') ++p;
@@ -128,50 +170,126 @@ static inline void pb_nojs_store_set_cookie(int cidx, const char *req_host,
       if (*ds == '.') ++ds;
       const char *de = strchr(ds, ';');
       size_t dl = de ? (size_t)(de - ds) : strlen(ds);
+      while (dl > 0 && (ds[dl - 1] == ' ' || ds[dl - 1] == '\t')) --dl;
       if (dl > 0 && dl < sizeof(dom)) {
-        memcpy(dom, ds, dl);
-        dom[dl] = '\0';
+        char cand[128];
+        memcpy(cand, ds, dl);
+        cand[dl] = '\0';
+        size_t rhl = strlen(req_host);
+        // RFC 6265 domain-match check so a site cannot set cookies for sibling domains.
+        if (rhl >= dl && strcasecmp(req_host + (rhl - dl), cand) == 0 &&
+            (rhl == dl || req_host[rhl - dl - 1] == '.')) {
+          snprintf(dom, sizeof(dom), "%s", cand);
+        }
+      }
+    } else if (strncasecmp(p, "path=", 5) == 0) {
+      const char *ps = p + 5;
+      const char *pe = strchr(ps, ';');
+      size_t pl = pe ? (size_t)(pe - ps) : strlen(ps);
+      if (pl > 0 && pl < sizeof(path)) {
+        memcpy(path, ps, pl);
+        path[pl] = '\0';
+      }
+    } else if (strncasecmp(p, "max-age=", 8) == 0) {
+      long long ma = strtoll(p + 8, NULL, 10);
+      if (ma <= 0) {
+        delete_now = 1;
+      } else {
+        if (cookie_max_days > 0) {
+          long long cap_sec = (long long)cookie_max_days * 86400LL;
+          if (ma > cap_sec)
+            ma = cap_sec;
+        }
+        expires_epoch = (long long)time(NULL) + ma;
       }
     } else if (strncasecmp(p, "secure", 6) == 0) {
       secure = 1;
+    } else if (strncasecmp(p, "httponly", 8) == 0) {
+      http_only = 1;
+    } else if (strncasecmp(p, "samesite=", 9) == 0) {
+      if (strncasecmp(p + 9, "strict", 6) == 0) samesite = 1;
+      else if (strncasecmp(p + 9, "none", 4) == 0) samesite = 2;
+      else samesite = 0;
     }
     p = strchr(p, ';');
   }
   pthread_mutex_lock(&g_nojs_cookie_mu);
   int cnt = g_nojs_cookie_counts[cidx];
   for (int i = 0; i < cnt; ++i) {
-    if (strcasecmp(g_nojs_cookies[cidx][i].domain, dom) == 0 &&
+    if (strcasecmp(g_nojs_cookies[cidx][i].site_etld1, site_key) == 0 &&
+        strcasecmp(g_nojs_cookies[cidx][i].domain, dom) == 0 &&
         strcmp(g_nojs_cookies[cidx][i].name, name) == 0) {
-      snprintf(g_nojs_cookies[cidx][i].value, sizeof(g_nojs_cookies[cidx][i].value),
-               "%s", val);
-      g_nojs_cookies[cidx][i].secure = secure;
+      if (delete_now) {
+        g_nojs_cookies[cidx][i] = g_nojs_cookies[cidx][cnt - 1];
+        g_nojs_cookie_counts[cidx]--;
+      } else {
+        snprintf(g_nojs_cookies[cidx][i].value, sizeof(g_nojs_cookies[cidx][i].value),
+                 "%s", val);
+        snprintf(g_nojs_cookies[cidx][i].path, sizeof(g_nojs_cookies[cidx][i].path),
+                 "%s", path);
+        g_nojs_cookies[cidx][i].expires_epoch = expires_epoch;
+        g_nojs_cookies[cidx][i].secure = secure;
+        g_nojs_cookies[cidx][i].http_only = http_only;
+        g_nojs_cookies[cidx][i].samesite = samesite;
+      }
       pthread_mutex_unlock(&g_nojs_cookie_mu);
       return;
     }
   }
-  if (cnt < PB_NOJS_MAX_COOKIES) {
+  if (!delete_now) {
+    if (cnt >= PB_NOJS_MAX_COOKIES) {
+      memmove(&g_nojs_cookies[cidx][0], &g_nojs_cookies[cidx][1],
+              (size_t)(PB_NOJS_MAX_COOKIES - 1) * sizeof(pb_nojs_cookie));
+      cnt = PB_NOJS_MAX_COOKIES - 1;
+      g_nojs_cookie_counts[cidx] = cnt;
+    }
     pb_nojs_cookie *ck = &g_nojs_cookies[cidx][cnt];
+    memset(ck, 0, sizeof(*ck));
+    snprintf(ck->site_etld1, sizeof(ck->site_etld1), "%s", site_key);
     snprintf(ck->domain, sizeof(ck->domain), "%s", dom);
+    snprintf(ck->path, sizeof(ck->path), "%s", path);
     snprintf(ck->name, sizeof(ck->name), "%s", name);
     snprintf(ck->value, sizeof(ck->value), "%s", val);
+    ck->expires_epoch = expires_epoch;
     ck->secure = secure;
+    ck->http_only = http_only;
+    ck->samesite = samesite;
     g_nojs_cookie_counts[cidx]++;
   }
   pthread_mutex_unlock(&g_nojs_cookie_mu);
 }
 
-static inline void pb_nojs_build_cookie_header(int cidx, const char *host,
-                                               int is_https, char *out,
-                                               size_t cap) {
+static inline void pb_nojs_store_set_cookie(int cidx, const char *req_host,
+                                            const char *header_val) {
+  pb_nojs_store_set_cookie_ex(cidx, req_host, req_host, header_val, 0);
+}
+
+static inline void pb_nojs_build_cookie_header_ex(int cidx,
+                                                  const char *top_site_host,
+                                                  const char *host,
+                                                  const char *req_path,
+                                                  int is_https, char *out,
+                                                  size_t cap) {
   out[0] = '\0';
   if (cidx < 0 || cidx >= PB_NOJS_MAX_CONTAINERS || !host || cap < 4)
     return;
+  char site_key[128] = "";
+  pb_nojs_etld1(top_site_host && top_site_host[0] ? top_site_host : host,
+                site_key, sizeof(site_key));
+  long long now = (long long)time(NULL);
   size_t hl = strlen(host);
   size_t pos = 0;
   pthread_mutex_lock(&g_nojs_cookie_mu);
   for (int i = 0; i < g_nojs_cookie_counts[cidx]; ++i) {
     const pb_nojs_cookie *ck = &g_nojs_cookies[cidx][i];
+    if (ck->site_etld1[0] != '\0' && strcasecmp(ck->site_etld1, site_key) != 0)
+      continue;
+    if (ck->expires_epoch > 0 && ck->expires_epoch < now)
+      continue;
     if (ck->secure && !is_https)
+      continue;
+    if (req_path && ck->path[0] == '/' &&
+        strncmp(req_path, ck->path, strlen(ck->path)) != 0)
       continue;
     size_t dl = strlen(ck->domain);
     if (hl < dl)
@@ -188,24 +306,242 @@ static inline void pb_nojs_build_cookie_header(int cidx, const char *host,
   pthread_mutex_unlock(&g_nojs_cookie_mu);
 }
 
-// ---- URL Parsing, Relative Resolution & Tracker Check ----------------------
+static inline void pb_nojs_build_cookie_header(int cidx, const char *host,
+                                               int is_https, char *out,
+                                               size_t cap) {
+  pb_nojs_build_cookie_header_ex(cidx, host, host, "/", is_https, out, cap);
+}
+
+// ---- URL Parsing, Relative Resolution, Proxy & Tracker Check ---------------
 
 static inline int pb_nojs_is_tracker_host(const char *host, int level) {
-  if (!host || level <= 0)
+  // Unified 368-domain FNV-1a 64-bit hashed tracker check (zero plaintext
+  // tracker domains in binary .rodata).
+  return pb_net_is_tracker_host(host, level);
+}
+
+static inline int pb_nojs_parse_proxy(const char *spec,
+                                      pb_nojs_proxy_endpoint *out) {
+  if (!out)
     return 0;
-  static const char *const kTrackers[] = {
-      "doubleclick.net", "googlesyndication.com", "google-analytics.com",
-      "googletagmanager.com", "facebook.net", "connect.facebook.net",
-      "scorecardresearch.com", "quantserve.com", "adnxs.com", "criteo.com",
-      "taboola.com", "outbrain.com", "mc.yandex.ru", "hotjar.com",
-      "mixpanel.com", "segment.io", "clarity.ms", "appsflyer.com",
-      "branch.io", "adjust.com"};
-  size_t hl = strlen(host);
-  for (size_t i = 0; i < sizeof(kTrackers) / sizeof(kTrackers[0]); ++i) {
-    size_t tl = strlen(kTrackers[i]);
-    if (hl >= tl && strcasecmp(host + (hl - tl), kTrackers[i]) == 0 &&
-        (hl == tl || host[hl - tl - 1] == '.'))
+  memset(out, 0, sizeof(*out));
+  if (!spec || spec[0] == '\0')
+    return 0;
+  const char *p = spec;
+  while (*p == ' ' || *p == '\t') ++p;
+  if (strncasecmp(p, "socks5h://", 10) == 0) {
+    out->kind = 2; p += 10;
+  } else if (strncasecmp(p, "socks5://", 9) == 0) {
+    out->kind = 2; p += 9;
+  } else if (strncasecmp(p, "socks://", 8) == 0) {
+    out->kind = 2; p += 8;
+  } else if (strncasecmp(p, "https://", 8) == 0) {
+    out->kind = 1; p += 8;
+  } else if (strncasecmp(p, "http://", 7) == 0) {
+    out->kind = 1; p += 7;
+  } else {
+    out->kind = 1;
+  }
+  const char *end = p;
+  while (*end && *end != '/' && *end != ' ' && *end != '\t' && *end != ';')
+    ++end;
+  const char *colon = NULL;
+  if (*p == '[') {
+    const char *rb = (const char *)memchr(p, ']', (size_t)(end - p));
+    if (!rb) return 0;
+    size_t hl = (size_t)(rb - (p + 1));
+    if (hl == 0 || hl >= sizeof(out->host)) return 0;
+    memcpy(out->host, p + 1, hl);
+    out->host[hl] = '\0';
+    if (rb + 1 < end && rb[1] == ':') colon = rb + 1;
+  } else {
+    for (const char *q = p; q < end; ++q) {
+      if (*q == ':') colon = q;
+    }
+    const char *hend = colon ? colon : end;
+    size_t hl = (size_t)(hend - p);
+    if (hl == 0 || hl >= sizeof(out->host)) return 0;
+    memcpy(out->host, p, hl);
+    out->host[hl] = '\0';
+  }
+  out->port = colon ? atoi(colon + 1) : (out->kind == 2 ? 9050 : 8080);
+  if (out->port <= 0 || out->port > 65535)
+    return 0;
+  return 1;
+}
+
+static inline int pb_nojs_proxy_bypassed(const char *host, const char *bypass) {
+  if (!host || !host[0] || !bypass || !bypass[0])
+    return 0;
+  const char *p = bypass;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == ',' || *p == ';') ++p;
+    if (!*p) break;
+    const char *e = p;
+    while (*e && *e != ',' && *e != ';' && *e != ' ' && *e != '\t') ++e;
+    size_t n = (size_t)(e - p);
+    if (n > 0) {
+      char tok[128];
+      if (n >= sizeof(tok)) n = sizeof(tok) - 1;
+      memcpy(tok, p, n);
+      tok[n] = '\0';
+      if (strcmp(tok, "<local>") == 0 && strchr(host, '.') == NULL)
+        return 1;
+      const char *t = tok;
+      if (*t == '*') ++t;
+      if (*t == '.') ++t;
+      size_t tl = strlen(t), hl = strlen(host);
+      if (tl > 0 && hl >= tl && strcasecmp(host + (hl - tl), t) == 0 &&
+          (hl == tl || host[hl - tl - 1] == '.'))
+        return 1;
+    }
+    p = e;
+  }
+  return 0;
+}
+
+static inline void pb_nojs_resolve_proxy(const pb_engine_policy *pol,
+                                         const char *container_key,
+                                         const char *target_host,
+                                         pb_nojs_proxy_endpoint *out) {
+  memset(out, 0, sizeof(*out));
+  if (!pol) return;
+  if (pb_nojs_proxy_bypassed(target_host, pol->proxy_bypass_list))
+    return;
+  if (container_key && container_key[0] && pol->container_proxy_rules[0]) {
+    char cproxy[256] = "";
+    if (pb_net_lookup_container_proxy(pol->container_proxy_rules, container_key,
+                                      cproxy, sizeof(cproxy)) &&
+        pb_nojs_parse_proxy(cproxy, out)) {
+      return;
+    }
+  }
+  if (pol->proxy_mode == 3 && pol->proxy_server[0]) {
+    pb_nojs_parse_proxy(pol->proxy_server, out);
+  }
+}
+
+static inline int pb_nojs_socks5_handshake(int fd, const char *dest_host,
+                                           int dest_port) {
+  if (fd < 0 || !dest_host || !dest_host[0] || dest_port <= 0)
+    return -1;
+  size_t hlen = strlen(dest_host);
+  if (hlen > 255) return -1;
+  unsigned char greet[3] = {0x05, 0x01, 0x00};
+  if (send(fd, greet, 3, 0) != 3) return -1;
+  unsigned char gresp[2] = {0, 0};
+  if (recv(fd, gresp, 2, MSG_WAITALL) != 2 || gresp[0] != 0x05 || gresp[1] != 0x00)
+    return -1;
+  unsigned char req[4 + 1 + 255 + 2];
+  req[0] = 0x05;
+  req[1] = 0x01; // CONNECT
+  req[2] = 0x00;
+  req[3] = 0x03; // DOMAINNAME (SOCKS5h: remote DNS resolution, Tor .onion safe)
+  req[4] = (unsigned char)hlen;
+  memcpy(req + 5, dest_host, hlen);
+  req[5 + hlen] = (unsigned char)((dest_port >> 8) & 0xFF);
+  req[6 + hlen] = (unsigned char)(dest_port & 0xFF);
+  size_t rlen = 7 + hlen;
+  if (send(fd, req, rlen, 0) != (ssize_t)rlen) return -1;
+  unsigned char hdr[4] = {0};
+  if (recv(fd, hdr, 4, MSG_WAITALL) != 4 || hdr[0] != 0x05 || hdr[1] != 0x00)
+    return -1;
+  size_t skip = 0;
+  if (hdr[3] == 0x01) skip = 6;
+  else if (hdr[3] == 0x04) skip = 18;
+  else if (hdr[3] == 0x03) {
+    unsigned char bl = 0;
+    if (recv(fd, &bl, 1, MSG_WAITALL) != 1) return -1;
+    skip = (size_t)bl + 2;
+  } else return -1;
+  unsigned char trash[260];
+  if (skip > sizeof(trash) || recv(fd, trash, skip, MSG_WAITALL) != (ssize_t)skip)
+    return -1;
+  return 0;
+}
+
+static inline int pb_nojs_http_connect_tunnel(int fd, const char *dest_host,
+                                              int dest_port) {
+  char req[512];
+  int n = snprintf(req, sizeof(req),
+                   "CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n"
+                   "Proxy-Connection: keep-alive\r\n\r\n",
+                   dest_host, dest_port, dest_host, dest_port);
+  if (n <= 0 || (size_t)n >= sizeof(req)) return -1;
+  if (send(fd, req, (size_t)n, 0) != (ssize_t)n) return -1;
+  char resp[1024];
+  size_t pos = 0;
+  while (pos + 1 < sizeof(resp)) {
+    ssize_t r = recv(fd, resp + pos, 1, 0);
+    if (r <= 0) return -1;
+    pos += (size_t)r;
+    resp[pos] = '\0';
+    if (pos >= 4 && memcmp(resp + pos - 4, "\r\n\r\n", 4) == 0) break;
+  }
+  return (strstr(resp, " 200 ") != NULL) ? 0 : -1;
+}
+
+// Build minimal RFC 1035 DNS wire query for DoH (RFC 8484).
+static inline size_t pb_nojs_build_dns_query(const char *host, uint16_t qtype,
+                                             unsigned char *out, size_t cap) {
+  if (!host || !out || cap < 32) return 0;
+  memset(out, 0, 12);
+  out[2] = 0x01; // RD=1
+  out[5] = 0x01; // QDCOUNT=1
+  size_t pos = 12;
+  const char *p = host;
+  while (*p) {
+    const char *dot = strchr(p, '.');
+    size_t l = dot ? (size_t)(dot - p) : strlen(p);
+    if (l == 0 || l > 63 || pos + 1 + l + 6 >= cap) return 0;
+    out[pos++] = (unsigned char)l;
+    memcpy(out + pos, p, l);
+    pos += l;
+    if (!dot) break;
+    p = dot + 1;
+  }
+  out[pos++] = 0x00;
+  out[pos++] = (unsigned char)(qtype >> 8);
+  out[pos++] = (unsigned char)(qtype & 0xFF);
+  out[pos++] = 0x00;
+  out[pos++] = 0x01; // IN
+  return pos;
+}
+
+static inline int pb_nojs_parse_dns_a(const unsigned char *buf, size_t len,
+                                      char *ip_out, size_t ip_cap) {
+  if (!buf || len < 12 || !ip_out || ip_cap < 16) return 0;
+  uint16_t qd = (uint16_t)((buf[4] << 8) | buf[5]);
+  uint16_t an = (uint16_t)((buf[6] << 8) | buf[7]);
+  size_t pos = 12;
+  for (uint16_t i = 0; i < qd; ++i) {
+    while (pos < len) {
+      unsigned char l = buf[pos];
+      if (l == 0) { pos++; break; }
+      if ((l & 0xC0u) == 0xC0u) { pos += 2; break; }
+      pos += 1u + l;
+    }
+    pos += 4;
+    if (pos > len) return 0;
+  }
+  for (uint16_t i = 0; i < an && pos + 12 <= len; ++i) {
+    if ((buf[pos] & 0xC0u) == 0xC0u) pos += 2;
+    else {
+      while (pos < len && buf[pos] != 0) pos += 1u + buf[pos];
+      if (pos < len) pos++;
+    }
+    if (pos + 10 > len) return 0;
+    uint16_t rtype = (uint16_t)((buf[pos] << 8) | buf[pos + 1]);
+    uint16_t rlen = (uint16_t)((buf[pos + 8] << 8) | buf[pos + 9]);
+    pos += 10;
+    if (pos + rlen > len) return 0;
+    if (rtype == 1 && rlen == 4) {
+      snprintf(ip_out, ip_cap, "%u.%u.%u.%u", (unsigned)buf[pos],
+               (unsigned)buf[pos + 1], (unsigned)buf[pos + 2],
+               (unsigned)buf[pos + 3]);
       return 1;
+    }
+    pos += rlen;
   }
   return 0;
 }
@@ -640,8 +976,48 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
     }
 #endif
 
-    int fd = pb_nojs_tcp_connect(u.host, u.port, pol, out->error,
-                                 sizeof(out->error));
+    pb_nojs_proxy_endpoint proxy;
+    pb_nojs_resolve_proxy(pol, container_key, u.host, &proxy);
+
+    int fd = -1;
+    if (proxy.kind == 2) {
+      // RFC 1928 SOCKS5h proxy (remote DNS, Tor .onion safe!).
+      fd = pb_nojs_tcp_connect(proxy.host, proxy.port, NULL, out->error,
+                               sizeof(out->error));
+      if (fd >= 0 && pb_nojs_socks5_handshake(fd, u.host, u.port) != 0) {
+        close(fd);
+        fd = -1;
+        snprintf(out->error, sizeof(out->error),
+                 "SOCKS5h handshake failed via %.120s:%d for %.120s",
+                 proxy.host, proxy.port, u.host);
+      }
+    } else if (proxy.kind == 1) {
+      fd = pb_nojs_tcp_connect(proxy.host, proxy.port, NULL, out->error,
+                               sizeof(out->error));
+      if (fd >= 0 && is_https &&
+          pb_nojs_http_connect_tunnel(fd, u.host, u.port) != 0) {
+        close(fd);
+        fd = -1;
+        snprintf(out->error, sizeof(out->error),
+                 "HTTP CONNECT tunnel failed via %.120s:%d for %.120s",
+                 proxy.host, proxy.port, u.host);
+      }
+    } else {
+      size_t uhl = strlen(u.host);
+      if (uhl > 6 && strcasecmp(u.host + uhl - 6, ".onion") == 0) {
+        snprintf(out->error, sizeof(out->error),
+                 "Refused direct .onion lookup — configure SOCKS5h proxy (e.g. socks5h://127.0.0.1:9050)");
+        return 0;
+      }
+      if (pol && pol->proxy_fail_closed && pol->proxy_mode == 3 &&
+          pol->proxy_server[0] != '\0') {
+        snprintf(out->error, sizeof(out->error),
+                 "Proxy fail-closed: invalid manual proxy specification");
+        return 0;
+      }
+      fd = pb_nojs_tcp_connect(u.host, u.port, pol, out->error,
+                               sizeof(out->error));
+    }
     if (fd < 0)
       return 0;
 
@@ -694,14 +1070,40 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
         close(fd);
         return 0;
       }
+      // Capture live TLS protocol, cipher, X.509 subject/issuer, and SHA-256
+      // fingerprint for Progressive Browser's Certificate Inspector.
+      const char *tv = SSL_get_version(ssl);
+      const char *tc = SSL_get_cipher_name(ssl);
+      if (tv) snprintf(out->tls_version, sizeof(out->tls_version), "%s", tv);
+      if (tc) snprintf(out->tls_cipher, sizeof(out->tls_cipher), "%s", tc);
+      X509 *cert = SSL_get_peer_certificate(ssl);
+      if (cert) {
+        X509_NAME *subj = X509_get_subject_name(cert);
+        X509_NAME *iss = X509_get_issuer_name(cert);
+        if (subj)
+          X509_NAME_oneline(subj, out->tls_subject, (int)sizeof(out->tls_subject));
+        if (iss)
+          X509_NAME_oneline(iss, out->tls_issuer, (int)sizeof(out->tls_issuer));
+        unsigned char md[32];
+        unsigned int md_len = 0;
+        if (X509_digest(cert, EVP_sha256(), md, &md_len) && md_len > 0) {
+          size_t fp = 0;
+          for (unsigned int bi = 0; bi < md_len && fp + 3 < sizeof(out->tls_fingerprint); ++bi) {
+            fp += (size_t)snprintf(out->tls_fingerprint + fp,
+                                   sizeof(out->tls_fingerprint) - fp,
+                                   "%s%02X", bi ? ":" : "", (unsigned)md[bi]);
+          }
+        }
+        X509_free(cert);
+      }
     }
 #endif
 
     // Build privacy-hardened HTTP/1.1 GET request.
     char req[4096];
     char cookie_hdr[1024] = "";
-    pb_nojs_build_cookie_header(cidx, u.host, is_https, cookie_hdr,
-                                sizeof(cookie_hdr));
+    pb_nojs_build_cookie_header_ex(cidx, u.host, u.host, u.path, is_https,
+                                   cookie_hdr, sizeof(cookie_hdr));
     char accept_hdr[256] =
         "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5";
     if (is_image) {
@@ -717,6 +1119,14 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
     if (u.port != (is_https ? 443 : 80))
       snprintf(port_hdr, sizeof(port_hdr), ":%d", u.port);
 
+    char req_target[2048];
+    if (proxy.kind == 1 && !is_https) {
+      snprintf(req_target, sizeof(req_target), "http://%s%s%s", u.host, port_hdr,
+               u.path);
+    } else {
+      snprintf(req_target, sizeof(req_target), "%s", u.path);
+    }
+
     int rlen = snprintf(
         req, sizeof(req),
         "GET %s HTTP/1.1\r\n"
@@ -726,7 +1136,7 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
         "Accept-Language: %s\r\n"
         "Accept-Encoding: gzip, identity\r\n"
         "Connection: close\r\n",
-        u.path, u.host, port_hdr, accept_hdr, lang);
+        req_target, u.host, port_hdr, accept_hdr, lang);
     if (pol && pol->send_dnt && rlen > 0 && (size_t)rlen + 16 < sizeof(req))
       rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen, "DNT: 1\r\n");
     if (pol && pol->send_gpc && rlen > 0 && (size_t)rlen + 20 < sizeof(req))
@@ -740,8 +1150,15 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
       if (pol && pol->trim_referer == 1) {
         pb_nojs_url ru;
         if (pb_nojs_parse_url(referer, &ru)) {
-          rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen,
-                           "Referer: %s://%s/\r\n", ru.scheme, ru.host);
+          int r_https = (strcmp(ru.scheme, "https") == 0);
+          if (ru.port != (r_https ? 443 : 80)) {
+            rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen,
+                             "Referer: %s://%s:%d/\r\n", ru.scheme, ru.host,
+                             ru.port);
+          } else {
+            rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen,
+                             "Referer: %s://%s/\r\n", ru.scheme, ru.host);
+          }
         }
       } else {
         rlen += snprintf(req + rlen, sizeof(req) - (size_t)rlen,
@@ -885,7 +1302,8 @@ static inline int pb_nojs_fetch(const char *raw_url, const char *referer,
               char tmpck[640];
               size_t cp = vl < sizeof(tmpck) - 1 ? vl : sizeof(tmpck) - 1;
               memcpy(tmpck, vp, cp); tmpck[cp] = '\0';
-              pb_nojs_store_set_cookie(cidx, u.host, tmpck);
+              pb_nojs_store_set_cookie_ex(cidx, u.host, u.host, tmpck,
+                                          pol ? pol->cookie_max_days : 0);
             }
           }
         }

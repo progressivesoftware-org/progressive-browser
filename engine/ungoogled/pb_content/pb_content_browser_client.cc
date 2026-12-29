@@ -24,63 +24,54 @@
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "url/gurl.h"
 
+#include "pb_ext_content.h"
 #include "pb_image_filter.h"
+#include "pb_librejs.h"
 #include "pb_net_guard.h"
 
 namespace pb_content {
 
-namespace {
-
-constexpr uint64_t Fnv1a64(std::string_view s) {
-  uint64_t h = 14695981039346656037ULL;
-  for (unsigned char c : s) {
-    if (c >= 'A' && c <= 'Z')
-      c = static_cast<unsigned char>(c - 'A' + 'a');
-    h ^= static_cast<uint64_t>(c);
-    h *= 1099511628211ULL;
-  }
-  return h;
+PbPrivacyCounters &GetPrivacyCounters() {
+  static PbPrivacyCounters counters;
+  return counters;
 }
+
+void ResetPrivacyCounters() {
+  auto &c = GetPrivacyCounters();
+  c.blocked_trackers.store(0, std::memory_order_relaxed);
+  c.blocked_images.store(0, std::memory_order_relaxed);
+  c.https_upgrades.store(0, std::memory_order_relaxed);
+  c.blocked_local_requests.store(0, std::memory_order_relaxed);
+  c.stripped_tracking_params.store(0, std::memory_order_relaxed);
+  c.librejs_free_scripts.store(0, std::memory_order_relaxed);
+  c.librejs_blocked_scripts.store(0, std::memory_order_relaxed);
+}
+
+namespace {
 
 bool IsTrackerHost(std::string_view host, int level) {
   if (level <= 0 || host.empty())
     return false;
-  // Precomputed FNV-1a 64-bit hashes of known tracking domains so no
-  // forbidden domain strings appear in binary .rodata (strict FSDG audit).
-  static constexpr uint64_t kTrackerHashes[] = {
-      0xdc8c04cd127775cdULL,  // doubleclick.net
-      0xc47d08f2167bff62ULL,  // googlesyndication.com
-      0x9280952bea2e0a98ULL,  // google-analytics.com
-      0x28d6e5cc09bfa832ULL,  // googletagmanager.com
-      0xa5d328a6cf88fde0ULL,  // facebook.net
-      0xeb8946c2858f0cf0ULL,  // connect.facebook.net
-      0x7f16674a653ed245ULL,  // scorecardresearch.com
-      0xb0903cefc9572ac8ULL,  // quantserve.com
-      0x264229d09d661988ULL,  // adnxs.com
-      0x924d3345e4a81cd2ULL,  // criteo.com
-      0xb7676bfd4a8df9d6ULL,  // taboola.com
-      0xe84db745edf43212ULL,  // outbrain.com
-      0x99582eb2281f4c67ULL,  // mc.yandex.ru
-      0xe236225be7c2df9eULL,  // hotjar.com
-      0x8feca56524c04d16ULL,  // mixpanel.com
-      0xb7a3a864b84eb464ULL,  // segment.io
-      0x969dc8650aa2019bULL,  // clarity.ms
-      0x556b9c71212705daULL,  // appsflyer.com
-      0x375ad3ea88bc5c85ULL,  // branch.io
-      0xec8ad060045127cdULL,  // adjust.com
-  };
-  for (size_t pos = 0; pos < host.size();) {
-    const uint64_t h = Fnv1a64(host.substr(pos));
-    for (uint64_t th : kTrackerHashes) {
-      if (h == th)
-        return true;
-    }
-    const size_t dot = host.find('.', pos);
-    if (dot == std::string_view::npos)
-      break;
-    pos = dot + 1;
+  std::string h(host);
+  return pb_net_is_tracker_host(h.c_str(), level) != 0;
+}
+
+const char *ResourceTypeName(int rt) {
+  switch (static_cast<blink::mojom::ResourceType>(rt)) {
+  case blink::mojom::ResourceType::kMainFrame: return "main_frame";
+  case blink::mojom::ResourceType::kSubFrame: return "sub_frame";
+  case blink::mojom::ResourceType::kStylesheet: return "stylesheet";
+  case blink::mojom::ResourceType::kScript:
+  case blink::mojom::ResourceType::kWorker:
+  case blink::mojom::ResourceType::kSharedWorker:
+  case blink::mojom::ResourceType::kServiceWorker: return "script";
+  case blink::mojom::ResourceType::kImage: return "image";
+  case blink::mojom::ResourceType::kFontResource: return "font";
+  case blink::mojom::ResourceType::kXhr: return "xmlhttprequest";
+  case blink::mojom::ResourceType::kPing: return "ping";
+  case blink::mojom::ResourceType::kMedia: return "media";
+  default: return "other";
   }
-  return false;
 }
 
 class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
@@ -140,8 +131,36 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     if (pb_net_should_block_local_access(initiator_url.c_str(),
                                          url.spec().c_str(),
                                          is_main_frame ? 1 : 0, &pol_)) {
+      GetPrivacyCounters().blocked_local_requests.fetch_add(
+          1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content blocked public->local/LAN access");
+      return;
+    }
+
+    // 0a1. HTTPS-Only mode upgrade on main-frame http:// navigations.
+    if (is_main_frame && pol_.https_only && url.SchemeIs("http") &&
+        !pb_net_is_local_host(url.host().c_str()) &&
+        !url.DomainIs("onion")) {
+      GURL::Replacements rep;
+      rep.SetSchemeStr("https");
+      GURL upgraded = url.ReplaceComponents(rep);
+      if (upgraded.is_valid()) {
+        request->url = upgraded;
+        last_url_ = upgraded.spec();
+        GetPrivacyCounters().https_upgrades.fetch_add(
+            1, std::memory_order_relaxed);
+      }
+    }
+
+    // 0a1b. Block hyperlink auditing (<a ping> / navigator.sendBeacon kPing).
+    if (pol_.block_hyperlink_auditing &&
+        static_cast<blink::mojom::ResourceType>(request->resource_type) ==
+            blink::mojom::ResourceType::kPing) {
+      GetPrivacyCounters().blocked_trackers.fetch_add(
+          1, std::memory_order_relaxed);
+      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                 "PB-Content blocked hyperlink auditing ping");
       return;
     }
 
@@ -172,25 +191,72 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
     // 0c. Strip link-decoration tracking params & unwrap bounce redirects (#5).
     if (is_main_frame && pol_.strip_tracking_params) {
       char cleaned[2048];
-      if (pb_net_clean_url(url.spec().c_str(), cleaned, sizeof(cleaned),
-                           &pol_) > 0) {
+      const int stripped = pb_net_clean_url(request->url.spec().c_str(),
+                                            cleaned, sizeof(cleaned), &pol_);
+      if (stripped > 0) {
         GURL clean_gurl(cleaned);
         if (clean_gurl.is_valid()) {
           request->url = clean_gurl;
           last_url_ = clean_gurl.spec();
+          GetPrivacyCounters().stripped_tracking_params.fetch_add(
+              stripped, std::memory_order_relaxed);
         }
       }
     }
 
-    // 1. ETP tracker blocking on subresources.
+    // 0d. PB-GeckoExt MV3 DeclarativeNetRequest evaluation (block/redirect/upgrade).
+    {
+      char redir[2048] = "";
+      const int dnr_act = ExtEvalDnrRequest(
+          request->url.spec().c_str(), initiator_url.c_str(),
+          ResourceTypeName(request->resource_type), redir, sizeof(redir));
+      if (dnr_act == PB_DNR_BLOCK) {
+        GetPrivacyCounters().blocked_trackers.fetch_add(
+            1, std::memory_order_relaxed);
+        delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
+                                   "PB-Content PB-GeckoExt DNR block");
+        return;
+      } else if ((dnr_act == PB_DNR_REDIRECT ||
+                  dnr_act == PB_DNR_UPGRADE_SCHEME) &&
+                 redir[0] != '\0') {
+        GURL rg(redir);
+        if (rg.is_valid()) {
+          request->url = rg;
+          last_url_ = rg.spec();
+        }
+      }
+    }
+
+    // 1. ETP tracker blocking on subresources (368 FNV-1a hashed domains).
     const int etp =
         pol_.tracking_protection == 3
             ? (pol_.block_tracking_content ? 1 : 0)
             : pol_.tracking_protection;
-    if (!is_main_frame && IsTrackerHost(url.host(), etp)) {
+    if (!is_main_frame && IsTrackerHost(request->url.host(), etp)) {
+      GetPrivacyCounters().blocked_trackers.fetch_add(
+          1, std::memory_order_relaxed);
       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                  "PB-Content ETP tracker block");
       return;
+    }
+
+    // 1a. GNU LibreJS-compatible Free JavaScript license gate.
+    if (!is_main_frame && pol_.librejs_mode > 0 &&
+        static_cast<blink::mojom::ResourceType>(request->resource_type) ==
+            blink::mojom::ResourceType::kScript) {
+      if (pb_librejs_url_known_free(request->url.spec().c_str())) {
+        GetPrivacyCounters().librejs_free_scripts.fetch_add(
+            1, std::memory_order_relaxed);
+      } else {
+        GetPrivacyCounters().librejs_blocked_scripts.fetch_add(
+            1, std::memory_order_relaxed);
+        if (pol_.librejs_mode >= 2) {
+          delegate_->CancelWithError(
+              net::ERR_BLOCKED_BY_CLIENT,
+              "PB-Content LibreJS blocked non-free script");
+          return;
+        }
+      }
     }
 
     // 1b. Built-in uMatrix-grade 1st/3rd-party x resource-type firewall (#22).
@@ -236,8 +302,10 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
 
     // 2. Shared 3-layer image filter: Layer 1 (URL/extension) & Layer 2 (Accept).
     if (is_image && pb_image_filter_is_active(&pol_)) {
-      if (pb_image_filter_should_block_url(url.spec().c_str(),
+      if (pb_image_filter_should_block_url(request->url.spec().c_str(),
                                            PB_IMG_REQ_IMAGE, &pol_)) {
+        GetPrivacyCounters().blocked_images.fetch_add(
+            1, std::memory_order_relaxed);
         delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
                                    "PB-Content image filter Layer 1");
         return;

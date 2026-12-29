@@ -31,6 +31,8 @@ typedef struct pb_engine_tab_state {
   int https_upgrades;
   int blocked_local_requests;
   int stripped_tracking_params;
+  int librejs_free_scripts;
+  int librejs_blocked_scripts;
   uint64_t favicon_rev;
   int favicon_w;
   int favicon_h;
@@ -46,6 +48,11 @@ typedef struct pb_engine_tab_state {
   char ctx_link_url[2048];
   char ctx_selection[512];
   char popup_url[2048];
+  char tls_version[32];
+  char tls_cipher[64];
+  char tls_subject[128];
+  char tls_issuer[128];
+  char tls_fingerprint[96];
 } pb_engine_tab_state;
 
 typedef struct pb_engine_download_info {
@@ -223,6 +230,10 @@ typedef struct pb_engine_policy {
   int disable_cross_tab_sync;             // #96: opt-in block on BroadcastChannel & Web Locks API
   int disable_fullscreen_api;             // #97: opt-in hard block on Fullscreen API spoofing
   int disable_video_pip;                  // #97: default-deny classic <video> Picture-in-Picture
+  int librejs_mode;                       // GNU LibreJS JS license guard: 0=off, 1=audit, 2=enforce free JS
+  int zoom_text_only;                     // 1=scale text size only without scaling images
+  int reader_mode;                        // 1=built-in distraction-free reader mode active
+  uint64_t fingerprint_seed;              // per-session/New-Identity deterministic anti-FP seed
   char profile_key_file[1024]; // optional 0600 one-shot key file for Stage 1b PosixKeyProvider
 } pb_engine_policy;
 
@@ -281,6 +292,13 @@ void pb_engine_apply_policy(const pb_engine_policy *policy);
 // Deletes cookies in the named container ("personal", "work", "banking",
 // "shopping"), or across the global + all container contexts when NULL/"all".
 void pb_engine_clear_cookies(const char *container_key);
+
+// Clears HTTP/disk/memory caches without deleting user cookies or logins.
+void pb_engine_clear_cache(void);
+
+// Rotates the per-session anti-fingerprinting randomization seed (used by
+// one-click New Identity / Burn Session).
+void pb_engine_rotate_fingerprint_seed(void);
 
 // Tab lifecycle and navigation.
 // container_key ("", "none", "personal", "work", "banking", "shopping") selects

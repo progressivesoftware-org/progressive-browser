@@ -458,6 +458,11 @@ else
         "${REPO_ROOT}/src/engine/pb_features.h" \
         "${REPO_ROOT}/src/engine/pb_image_filter.h" \
         "${REPO_ROOT}/src/engine/pb_net_guard.h" \
+        "${REPO_ROOT}/src/engine/pb_librejs.h" \
+        "${REPO_ROOT}/src/engine/pb_ext_manifest.h" \
+        "${REPO_ROOT}/src/engine/pb_ext_store.h" \
+        "${REPO_ROOT}/src/engine/pb_ext_shim.h" \
+        "${REPO_ROOT}/src/engine/pb_zip.h" \
         "${SRC_DIR}/pb_content/include/"
   if [ "${TARGET}" = "linux-content" ]; then
     # Linux libpb_content.so is a dlopen()-loaded shared library: switch V8 TLS

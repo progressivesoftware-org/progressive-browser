@@ -1,0 +1,1 @@
+AGPLv3 privacy-hardened browser with Firefox-like UI and optional Zero-JS mode.

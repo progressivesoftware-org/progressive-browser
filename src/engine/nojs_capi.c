@@ -22,9 +22,40 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
 
 #define PB_NOJS_MAX_HIST 32
 #define PB_NOJS_MAX_HITLINKS 512
+#define PB_NOJS_MAX_DL 32
+
+static pthread_mutex_t g_nojs_dl_mu = PTHREAD_MUTEX_INITIALIZER;
+static pb_engine_download_info g_nojs_downloads[PB_NOJS_MAX_DL];
+static int g_nojs_dl_count = 0;
+static uint32_t g_nojs_dl_next_id = 1;
+
+static void nojs_record_download(const char *url, const char *filename,
+                                 const char *full_path, int64_t total_bytes) {
+  pthread_mutex_lock(&g_nojs_dl_mu);
+  if (g_nojs_dl_count >= PB_NOJS_MAX_DL) {
+    memmove(&g_nojs_downloads[0], &g_nojs_downloads[1],
+            sizeof(g_nojs_downloads[0]) * (PB_NOJS_MAX_DL - 1));
+    g_nojs_dl_count = PB_NOJS_MAX_DL - 1;
+  }
+  pb_engine_download_info *d = &g_nojs_downloads[g_nojs_dl_count++];
+  memset(d, 0, sizeof(*d));
+  d->id = g_nojs_dl_next_id++;
+  d->percent = 100;
+  d->in_progress = 0;
+  d->complete = 1;
+  d->canceled = 0;
+  d->received_bytes = total_bytes;
+  d->total_bytes = total_bytes;
+  snprintf(d->filename, sizeof(d->filename), "%s", filename ? filename : "download.bin");
+  snprintf(d->full_path, sizeof(d->full_path), "%s", full_path ? full_path : "");
+  snprintf(d->url, sizeof(d->url), "%s", url ? url : "");
+  pthread_mutex_unlock(&g_nojs_dl_mu);
+}
 
 typedef struct pb_nojs_hitlink {
   int x0, y0, x1, y1; // document-space coordinates (before scroll_y)
@@ -61,6 +92,10 @@ struct pb_engine_tab {
   int drag_last_y;
   int drag_moved;
   char find_query[128];
+  int find_match_case;
+  int find_target_idx;
+  int find_match_y[64];
+  int find_match_y_count;
 
   // Clickable link hit-boxes rebuilt during layout/render
   pb_nojs_hitlink links[PB_NOJS_MAX_HITLINKS];
@@ -302,17 +337,23 @@ static void nojs_render_locked(pb_engine_tab *t) {
   const uint32_t kWarn     = 0xFF8A80FFu;
   const uint32_t kFindBg   = 0x8F7200FFu;
 
-  px_fill_rect(t->rgba, w, h, 0, 0, w, h, kBg);
+  pb_engine_policy pol = nojs_snapshot_policy();
+  int reader_mode = pol.reader_mode ? 1 : 0;
+  int zoom_text_only = pol.zoom_text_only ? 1 : 0;
+  const uint32_t kBgEff = reader_mode ? 0x16151BFFu : kBg;
+  px_fill_rect(t->rgba, w, h, 0, 0, w, h, kBgEff);
 
-  int scale = (t->zoom_percent >= 160) ? 2 : 1;
+  int scale = (t->zoom_percent >= 145) ? 2 : 1;
   int base_sx = scale;
-  int base_sy = scale * 2; // 8x16 at 100%, 16x32 at >=160%
-  int pad_x = (w < 540) ? 14 : (w > 960 ? (w - 860) / 2 : 32);
+  int base_sy = scale * 2; // 8x16 at 100%, 16x32 at >=145%
+  int pad_x = reader_mode ? (w > 780 ? (w - 680) / 2 : 20)
+                          : ((w < 540) ? 14 : (w > 960 ? (w - 860) / 2 : 32));
   int max_x = w - pad_x;
   int ribbon_h = 30;
 
   t->link_count = 0;
   t->state.find_count = 0;
+  t->find_match_y_count = 0;
 
   // Layout & draw content below sticky Zero-JS ribbon.
   int doc_y = ribbon_h + 18;
@@ -348,12 +389,16 @@ static void nojs_render_locked(pb_engine_tab *t) {
       if (blk->kind == PB_BLK_IMG) {
         if (blk->img_rgba && blk->img_w > 0 && blk->img_h > 0) {
           int avail = max_x - pad_x;
-          int draw_w = blk->img_w > avail ? avail : blk->img_w;
+          int target_w = (!zoom_text_only && t->zoom_percent != 100)
+                             ? (blk->img_w * t->zoom_percent / 100)
+                             : blk->img_w;
+          if (target_w < 16) target_w = 16;
+          int draw_w = target_w > avail ? avail : target_w;
           int draw_h = (draw_w == blk->img_w)
                            ? blk->img_h
                            : (int)((int64_t)blk->img_h * draw_w / blk->img_w);
           px_blit_rgba(t->rgba, w, h, pad_x, doc_y - scroll, blk->img_rgba,
-                       blk->img_w, blk->img_h, avail);
+                       blk->img_w, blk->img_h, draw_w);
           doc_y += draw_h + 12;
         } else {
           char chip[320];
@@ -413,7 +458,11 @@ static void nojs_render_locked(pb_engine_tab *t) {
           // Optional Find-in-Page highlight check at current byte offset.
           int in_find = 0;
           if (find_len > 0 && pos + (size_t)find_len <= slen &&
-              strncasecmp(sp->text + pos, t->find_query, (size_t)find_len) == 0) {
+              (t->find_match_case
+                   ? (strncmp(sp->text + pos, t->find_query, (size_t)find_len) == 0)
+                   : (strncasecmp(sp->text + pos, t->find_query, (size_t)find_len) == 0))) {
+            if (t->find_match_y_count < 64)
+              t->find_match_y[t->find_match_y_count++] = doc_y;
             t->state.find_count++;
             in_find = find_len;
           }
@@ -484,7 +533,9 @@ static void nojs_render_locked(pb_engine_tab *t) {
   px_fill_rect(t->rgba, w, h, 0, ribbon_h - 1, w, 1, kRibbonBd);
   char ribbon[256];
   snprintf(ribbon, sizeof(ribbon),
-           "PB-NoJS (Zero JS Engine) | Scripts blocked: %d | Images blocked: %d | Trackers: %d",
+           "PB-NoJS%s | %s | Scripts: %d | Imgs blocked: %d | Trackers: %d",
+           reader_mode ? " [Reader]" : "",
+           t->state.tls_version[0] ? t->state.tls_version : "Plain",
            t->has_doc ? t->doc.scripts_stripped : 0,
            t->state.blocked_images, t->state.blocked_trackers);
   px_draw_text_line(t->rgba, w, h, 12, 7, ribbon, 1, 2, 0, kAccent, w - 12);
@@ -523,8 +574,15 @@ static void *nojs_loader_thread(void *arg) {
   snprintf(ckey, sizeof(ckey), "%s", t->container_key);
   pthread_mutex_unlock(&t->mu);
 
+  int view_source = 0;
+  const char *fetch_url = job->url;
+  if (strncasecmp(fetch_url, "view-source:", 12) == 0) {
+    view_source = 1;
+    fetch_url += 12;
+  }
+
   pb_nojs_response resp;
-  int ok = pb_nojs_fetch(job->url, job->referer, 0, ckey, &pol, &resp);
+  int ok = pb_nojs_fetch(fetch_url, job->referer, 0, ckey, &pol, &resp);
 
   if (!atomic_load(&t->alive)) {
     free(resp.body);
@@ -541,9 +599,19 @@ static void *nojs_loader_thread(void *arg) {
   int stripped_q = resp.stripped_params;
 
   if (ok && resp.body) {
-    if (strncasecmp(resp.content_type, "text/html", 9) == 0 ||
-        strncasecmp(resp.content_type, "application/xhtml", 17) == 0 ||
-        resp.content_type[0] == '\0') {
+    int is_html = (strncasecmp(resp.content_type, "text/html", 9) == 0 ||
+                   strncasecmp(resp.content_type, "application/xhtml", 17) == 0 ||
+                   resp.content_type[0] == '\0');
+    int is_text = (strncasecmp(resp.content_type, "text/", 5) == 0 ||
+                   strncasecmp(resp.content_type, "application/json", 16) == 0 ||
+                   strncasecmp(resp.content_type, "application/xml", 15) == 0 ||
+                   strncasecmp(resp.content_type, "application/rss", 15) == 0 ||
+                   strncasecmp(resp.content_type, "application/atom", 16) == 0);
+    if (view_source) {
+      pb_nojs_parse_plain((const char *)resp.body, resp.body_len,
+                          resp.final_url, &doc);
+      snprintf(doc.title, sizeof(doc.title), "Source: %.240s", resp.final_url);
+    } else if (is_html) {
       pb_nojs_parse_html((const char *)resp.body, resp.body_len, resp.final_url,
                          &doc);
       // Fetch up to 8 allowed PNG images synchronously on this loader thread.
@@ -572,6 +640,35 @@ static void *nojs_loader_thread(void *arg) {
           free(ir.body);
         }
       }
+    } else if (!is_text && pol.downloads_dir[0] != '\0') {
+      mkdir(pol.downloads_dir, 0700);
+      const char *slash = strrchr(resp.final_url, '/');
+      char fname[256] = "download.bin";
+      if (slash && slash[1] != '\0') {
+        size_t fi = 0;
+        for (const char *p = slash + 1; *p && *p != '?' && *p != '#' && fi + 1 < sizeof(fname); ++p) {
+          char c = *p;
+          if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')
+            fname[fi++] = c;
+        }
+        if (fi > 0)
+          fname[fi] = '\0';
+      }
+      char full_path[1280];
+      snprintf(full_path, sizeof(full_path), "%s/%s", pol.downloads_dir, fname);
+      FILE *df = fopen(full_path, "wb");
+      if (df) {
+        fwrite(resp.body, 1, resp.body_len, df);
+        fclose(df);
+        nojs_record_download(resp.final_url, fname, full_path, (int64_t)resp.body_len);
+      }
+      char msg[1600];
+      snprintf(msg, sizeof(msg),
+               "Downloaded file (%zu bytes)\nContent-Type: %s\nSaved to: %s\nSource: %s",
+               resp.body_len, resp.content_type, full_path, resp.final_url);
+      pb_nojs_parse_plain(msg, strlen(msg), resp.final_url, &doc);
+      snprintf(doc.title, sizeof(doc.title), "Downloaded: %.230s", fname);
     } else {
       pb_nojs_parse_plain((const char *)resp.body, resp.body_len,
                           resp.final_url, &doc);
@@ -589,12 +686,20 @@ static void *nojs_loader_thread(void *arg) {
     t->state.blocked_trackers += blocked_trk;
     t->state.blocked_local_requests += blocked_loc;
     t->state.stripped_tracking_params += stripped_q;
+    snprintf(t->state.tls_version, sizeof(t->state.tls_version), "%s", resp.tls_version);
+    snprintf(t->state.tls_cipher, sizeof(t->state.tls_cipher), "%s", resp.tls_cipher);
+    snprintf(t->state.tls_subject, sizeof(t->state.tls_subject), "%s", resp.tls_subject);
+    snprintf(t->state.tls_issuer, sizeof(t->state.tls_issuer), "%s", resp.tls_issuer);
+    snprintf(t->state.tls_fingerprint, sizeof(t->state.tls_fingerprint), "%s", resp.tls_fingerprint);
     t->http_status = resp.status;
     if (ok) {
       t->doc = doc;
       t->has_doc = 1;
       t->error_msg[0] = '\0';
-      snprintf(t->state.url, sizeof(t->state.url), "%s", resp.final_url);
+      if (view_source)
+        snprintf(t->state.url, sizeof(t->state.url), "view-source:%.2030s", resp.final_url);
+      else
+        snprintf(t->state.url, sizeof(t->state.url), "%s", resp.final_url);
       snprintf(t->state.title, sizeof(t->state.title), "%s", doc.title);
       t->state.status[0] = '\0';
     } else {
@@ -722,9 +827,14 @@ void pb_engine_get_caps(pb_engine_caps *out_caps) {
 }
 
 int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count) {
-  (void)out_items;
-  (void)max_count;
-  return 0;
+  if (!out_items || max_count <= 0)
+    return 0;
+  pthread_mutex_lock(&g_nojs_dl_mu);
+  int n = g_nojs_dl_count < max_count ? g_nojs_dl_count : max_count;
+  for (int i = 0; i < n; ++i)
+    out_items[i] = g_nojs_downloads[i];
+  pthread_mutex_unlock(&g_nojs_dl_mu);
+  return n;
 }
 
 void pb_engine_apply_policy(const pb_engine_policy *policy) {
@@ -738,6 +848,19 @@ void pb_engine_apply_policy(const pb_engine_policy *policy) {
 
 void pb_engine_clear_cookies(const char *container_key) {
   pb_nojs_clear_cookies_jar(container_key);
+}
+
+void pb_engine_clear_cache(void) {
+  // pb-nojs keeps zero on-disk HTTP cache.
+}
+
+void pb_engine_rotate_fingerprint_seed(void) {
+  static atomic_uint_fast64_t seq = 1;
+  uint64_t s = ((uint64_t)time(NULL) * 0x9E3779B97F4A7C15ULL) ^
+               ((uint64_t)atomic_fetch_add(&seq, 1) * 0xBF58476D1CE4E5B9ULL);
+  pthread_mutex_lock(&g_nojs_pol_mu);
+  g_nojs_policy.fingerprint_seed = s ? s : 1ULL;
+  pthread_mutex_unlock(&g_nojs_pol_mu);
 }
 
 pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
@@ -855,12 +978,34 @@ void pb_engine_tab_set_zoom(pb_engine_tab *tab, int zoom_percent) {
 
 void pb_engine_tab_find(pb_engine_tab *tab, const char *query, int forward,
                         int match_case, int find_next) {
-  (void)forward; (void)match_case; (void)find_next;
   if (!tab) return;
   pthread_mutex_lock(&tab->mu);
+  int same_query = (query && strcmp(tab->find_query, query) == 0 &&
+                    tab->find_match_case == match_case);
   snprintf(tab->find_query, sizeof(tab->find_query), "%s", query ? query : "");
+  tab->find_match_case = match_case;
   nojs_render_locked(tab);
-  tab->state.find_active = tab->state.find_count > 0 ? 1 : 0;
+  if (tab->state.find_count > 0) {
+    if (find_next && same_query) {
+      if (forward)
+        tab->find_target_idx = (tab->find_target_idx + 1) % tab->state.find_count;
+      else
+        tab->find_target_idx = (tab->find_target_idx + tab->state.find_count - 1) %
+                               tab->state.find_count;
+    } else {
+      tab->find_target_idx = 0;
+    }
+    tab->state.find_active = tab->find_target_idx + 1;
+    if (tab->find_target_idx < tab->find_match_y_count) {
+      int target_y = tab->find_match_y[tab->find_target_idx] - 90;
+      tab->scroll_y = target_y > 0 ? target_y : 0;
+      nojs_render_locked(tab);
+      tab->state.find_active = tab->find_target_idx + 1;
+    }
+  } else {
+    tab->find_target_idx = 0;
+    tab->state.find_active = 0;
+  }
   pthread_mutex_unlock(&tab->mu);
 }
 

@@ -38,6 +38,19 @@ class WindowTreeHost;
 
 namespace pb_content {
 
+struct PbPrivacyCounters {
+  std::atomic<int> blocked_trackers{0};
+  std::atomic<int> blocked_images{0};
+  std::atomic<int> https_upgrades{0};
+  std::atomic<int> blocked_local_requests{0};
+  std::atomic<int> stripped_tracking_params{0};
+  std::atomic<int> librejs_free_scripts{0};
+  std::atomic<int> librejs_blocked_scripts{0};
+};
+
+PbPrivacyCounters &GetPrivacyCounters();
+void ResetPrivacyCounters();
+
 // Thread-safe global privacy & content policy mirrored from pb_engine_apply_policy().
 pb_engine_policy SnapshotPolicy();
 void StorePolicy(const pb_engine_policy &policy);

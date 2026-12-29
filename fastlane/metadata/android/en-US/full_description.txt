@@ -1,0 +1,7 @@
+Progressive Browser is a clean-room AGPL-3.0-only privacy-first web browser built in C++26 modules with a Firefox-like UI and modular engines:
+
+- Modular engines: pure-C11 Zero-JS engine (pb-nojs) for ultra-lightweight, zero-JavaScript, Tor/SOCKS5h-capable browsing, plus FSDG-audited direct //content/ engine (pb_content) with PB-GeckoExt Firefox extension support.
+- 98/98 Chromium privacy critiques mitigated: zero telemetry, zero Google endpoints, strict first-party isolation, 368+ FNV-1a hashed tracker blocking, link-tracking & redirect unwrapping, bounce-tracking protection, and local-network isolation.
+- Built-in GNU LibreJS Free JavaScript license gate (Off / Audit / Enforce Free JS Only).
+- Multi-Account Containers with per-container proxy & auto-purge, one-click New Identity (Burn Session), built-in Reader Mode, live TLS Certificate Inspector, and Privacy Dashboard (about:privacy).
+- 100% reproducible, FSDG-compliant builds with no proprietary blobs.

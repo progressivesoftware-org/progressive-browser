@@ -69,6 +69,25 @@ struct toggle_downloads_popup {};
 struct toggle_tab_tray {};
 struct android_back {};
 struct toggle_pref_android_bottom_bar {};
+struct new_identity {};
+struct toggle_reader_mode {};
+struct view_page_source {};
+struct cycle_librejs_mode {};
+struct apply_privacy_preset {
+  int preset = 1; // 0=Standard, 1=Strict, 2=Maximum, 3=ZeroJS
+};
+struct open_about_privacy {};
+struct open_about_certificate {};
+struct toggle_page_actions {};
+struct clean_copy_url {};
+struct export_policy_json {};
+struct import_policy_json {};
+struct request_close_multiple_tabs {
+  int kind = 0; // 0=close window, 1=close other tabs
+  tab_id keep_id{};
+};
+struct confirm_close_tabs_ok {};
+struct confirm_close_tabs_cancel {};
 struct open_urlbar {};
 struct close_urlbar {};
 struct open_tab_context_menu {
@@ -491,7 +510,21 @@ using request = spl::variant<
     window_close,
     toggle_tab_tray,
     android_back,
-    toggle_pref_android_bottom_bar>;
+    toggle_pref_android_bottom_bar,
+    new_identity,
+    toggle_reader_mode,
+    view_page_source,
+    cycle_librejs_mode,
+    apply_privacy_preset,
+    open_about_privacy,
+    open_about_certificate,
+    toggle_page_actions,
+    clean_copy_url,
+    export_policy_json,
+    import_policy_json,
+    request_close_multiple_tabs,
+    confirm_close_tabs_ok,
+    confirm_close_tabs_cancel>;
 
 class requests {
 public:

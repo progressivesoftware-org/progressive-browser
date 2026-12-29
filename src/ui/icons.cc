@@ -202,7 +202,8 @@ inline void emit_arc(std::vector<nodes::PathStep> &out, float x1, float y1,
 
 [[nodiscard]] inline IconShape from_svg(std::initializer_list<std::string_view> ds,
                                         float viewbox = 16.0f,
-                                        float target_size = 15.0f) {
+                                        float target_size = 15.0f,
+                                        float stroke_width = 0.0f) {
   const float half = viewbox * 0.5f;
   const float scale = target_size / viewbox;
   const auto tx = [&](float x) { return (x - half) * scale; };
@@ -368,7 +369,8 @@ inline void emit_arc(std::vector<nodes::PathStep> &out, float x1, float y1,
       }
     }
     if (!path_steps.empty())
-      shape.marks.push_back(nodes::Mark{marks::path{std::move(path_steps)}, 0.0f, true});
+      shape.marks.push_back(nodes::Mark{marks::path{std::move(path_steps)},
+                                        stroke_width, stroke_width <= 0.0f});
   }
   return shape;
 }
@@ -377,12 +379,7 @@ inline void emit_arc(std::vector<nodes::PathStep> &out, float x1, float y1,
 from_svg_stroke(std::initializer_list<std::string_view> ds,
                 float stroke_width = 1.5f, float viewbox = 16.0f,
                 float target = 15.0f) {
-  IconShape shape = from_svg(ds, viewbox, target);
-  for (auto &mark : shape.marks) {
-    mark.stroke_width = stroke_width;
-    mark.filled = false;
-  }
-  return shape;
+  return from_svg(ds, viewbox, target, stroke_width);
 }
 
 } // namespace detail

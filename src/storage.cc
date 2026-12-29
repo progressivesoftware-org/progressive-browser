@@ -4,7 +4,10 @@
 // permissions, and atomic tmp+rename writes in pure C++26.
 module;
 #if defined(__linux__)
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 export module pb.storage;
 
@@ -277,8 +280,42 @@ inline bool write_atomic_file(const fs::path &target, std::string_view data) {
   fs::create_directories(target.parent_path(), ec);
   fs::permissions(target.parent_path(), fs::perms::owner_all,
                   fs::perm_options::replace, ec);
+  static std::atomic<std::uint64_t> tmp_seq{0};
+  const std::uint64_t seq = tmp_seq.fetch_add(1, std::memory_order_relaxed);
+#if defined(__linux__)
+  const std::string suffix =
+      ".tmp." + std::to_string(static_cast<long>(::getpid())) + "." +
+      std::to_string(seq);
+#else
+  const std::string suffix = ".tmp." + std::to_string(seq);
+#endif
   fs::path tmp = target;
-  tmp += ".tmp";
+  tmp += suffix;
+#if defined(__linux__)
+  // Create temp file atomically with strict 0600 permissions before writing
+  // any bytes (eliminates umask/TOCTOU window for vault.pbenc / .pb-engine-key).
+  const int fd =
+      ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC,
+             0600);
+  if (fd < 0)
+    return false;
+  std::size_t written = 0;
+  while (written < data.size()) {
+    const ssize_t n =
+        ::write(fd, data.data() + written, data.size() - written);
+    if (n <= 0) {
+      ::close(fd);
+      fs::remove(tmp, ec);
+      return false;
+    }
+    written += static_cast<std::size_t>(n);
+  }
+  (void)::fsync(fd);
+  if (::close(fd) != 0) {
+    fs::remove(tmp, ec);
+    return false;
+  }
+#else
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out)
@@ -290,6 +327,7 @@ inline bool write_atomic_file(const fs::path &target, std::string_view data) {
   }
   fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write,
                   fs::perm_options::replace, ec);
+#endif
   fs::rename(tmp, target, ec);
   if (ec) {
     fs::remove(tmp, ec);
@@ -306,6 +344,22 @@ inline void append_tab_json(std::string &out, const tab &t,
   out += ", \"pinned\": " + std::string(t.pinned ? "true" : "false");
   out += ", \"zoom_percent\": " + std::to_string(t.zoom_percent);
   out += ", \"container\": " + escape_json(container_key(t.container));
+  // Persist bounded back/forward history (up to last 16 entries) so restored
+  // Firefox sessions keep full Back/Forward navigation fidelity.
+  if (t.history.size() > 1) {
+    const std::size_t max_h = 16;
+    const std::size_t start = t.history.size() > max_h ? t.history.size() - max_h : 0;
+    const std::size_t rel_idx =
+        t.history_index >= start ? (t.history_index - start) : 0;
+    out += ", \"history_index\": " + std::to_string(rel_idx);
+    out += ", \"history\": [";
+    for (std::size_t i = start; i < t.history.size(); ++i) {
+      if (i > start)
+        out += ", ";
+      out += escape_json(t.history[i]);
+    }
+    out += "]";
+  }
   out += " }";
 }
 
@@ -317,7 +371,14 @@ inline void append_tab_json(std::string &out, const tab &t,
   if (const char *home = std::getenv("HOME"); home && home[0] != '\0')
     return (fs::path(home) / ".config" / "progressive-browser" / "default")
         .string();
+  if (const char *rt = std::getenv("XDG_RUNTIME_DIR"); rt && rt[0] != '\0')
+    return (fs::path(rt) / "progressive-browser" / "default").string();
+#if defined(__linux__)
+  return "/tmp/progressive-browser-profile-" +
+         std::to_string(static_cast<unsigned long>(::getuid()));
+#else
   return "/tmp/progressive-browser-profile";
+#endif
 }
 
 // Block 4 (#16/#17): Best-effort forensic zero-overwrite before unlinking
@@ -760,6 +821,14 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.prefs.disable_video_pip = *v->as_bool();
     if (const auto *v = root->get("android_bottom_toolbar"); v && v->as_bool())
       state.prefs.android_bottom_toolbar = *v->as_bool();
+    if (const auto *v = root->get("librejs_mode"); v && v->as_int())
+      state.prefs.librejs_mode =
+          std::clamp(static_cast<int>(*v->as_int()), 0, 2);
+    if (const auto *v = root->get("reader_mode"); v && v->as_bool())
+      state.prefs.reader_mode = *v->as_bool();
+    if (const auto *v = root->get("security_preset"); v && v->as_int())
+      state.prefs.security_preset =
+          std::clamp(static_cast<int>(*v->as_int()), 0, 3);
     if (state.vertical_tabs)
       state.sidebar_open = true;
   }
@@ -845,14 +914,31 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
           for (const auto &bm : state.bookmarks)
             if (bm.url == url)
               is_bm = true;
+          std::vector<std::string> restored_hist;
+          if (const auto *harr = item.get("history");
+              harr && harr->type == detail::json_val::kind::arr_v) {
+            for (const auto &he : harr->arr) {
+              if (he.as_string() && !he.as_string()->empty())
+                restored_hist.push_back(*he.as_string());
+            }
+          }
+          if (restored_hist.empty())
+            restored_hist.push_back(url);
+          std::size_t restored_hidx = restored_hist.size() - 1;
+          if (const auto *hi = item.get("history_index"); hi && hi->as_int()) {
+            const auto raw = *hi->as_int();
+            if (raw >= 0 &&
+                static_cast<std::size_t>(raw) < restored_hist.size())
+              restored_hidx = static_cast<std::size_t>(raw);
+          }
           restored.push_back(tab{
               .id = {next_id++},
               .title = (t && t->as_string() && !t->as_string()->empty())
                            ? *t->as_string()
                            : url,
               .url = url,
-              .history = {url},
-              .history_index = 0,
+              .history = std::move(restored_hist),
+              .history_index = restored_hidx,
               .pinned = pin && pin->as_bool() ? *pin->as_bool() : false,
               .secure = url.starts_with("https://") || url.starts_with("about:"),
               .bookmarked = is_bm,
@@ -1077,7 +1163,10 @@ inline bool save_profile(const std::string &dir_str,
   prefs_json += "  \"disable_cross_tab_sync\": " + bstr(state.prefs.disable_cross_tab_sync) + ",\n";
   prefs_json += "  \"disable_fullscreen_api\": " + bstr(state.prefs.disable_fullscreen_api) + ",\n";
   prefs_json += "  \"disable_video_pip\": " + bstr(state.prefs.disable_video_pip) + ",\n";
-  prefs_json += "  \"android_bottom_toolbar\": " + bstr(state.prefs.android_bottom_toolbar) + "\n";
+  prefs_json += "  \"android_bottom_toolbar\": " + bstr(state.prefs.android_bottom_toolbar) + ",\n";
+  prefs_json += "  \"librejs_mode\": " + std::to_string(state.prefs.librejs_mode) + ",\n";
+  prefs_json += "  \"reader_mode\": " + bstr(state.prefs.reader_mode) + ",\n";
+  prefs_json += "  \"security_preset\": " + std::to_string(state.prefs.security_preset) + "\n";
   prefs_json += "}\n";
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;
@@ -1831,7 +1920,8 @@ unlock(const std::string &profile_dir, std::string_view primary_password) {
   const auto *nonce_v = root->get("nonce_hex");
   const auto *ct_v = root->get("ciphertext_hex");
   const auto *tag_v = root->get("tag_hex");
-  if (!iter_v || !iter_v->as_int() || *iter_v->as_int() < 10000 ||
+  if (!iter_v || !iter_v->as_int() || *iter_v->as_int() < 100000 ||
+      *iter_v->as_int() > 5000000 ||
       !salt_v || !salt_v->as_string() || !nonce_v || !nonce_v->as_string() ||
       !ct_v || !ct_v->as_string() || !tag_v || !tag_v->as_string())
     return std::nullopt;

@@ -94,6 +94,13 @@ struct tab {
   int https_upgrades = 0;
   int blocked_local_requests = 0;
   int stripped_tracking_params = 0;
+  int librejs_free_scripts = 0;
+  int librejs_blocked_scripts = 0;
+  std::string tls_version;
+  std::string tls_cipher;
+  std::string tls_subject;
+  std::string tls_issuer;
+  std::string tls_fingerprint;
   tab_container container = tab_container::none;
   std::uint64_t last_context_menu_rev = 0;
   std::uint64_t last_popup_rev = 0;
@@ -393,6 +400,11 @@ struct browser_prefs {
 
   // Android / Mobile UX preferences
   bool android_bottom_toolbar = true;
+
+  // FOSS & Privacy Enthusiast features (Wave C)
+  int librejs_mode = 1;            // 0=Off, 1=Audit Free vs Non-Free JS, 2=Enforce Free JS Only
+  bool reader_mode = false;        // Built-in distraction-free Reader Mode (F9)
+  int security_preset = 1;         // 0=Standard, 1=Strict (LibreWolf), 2=Maximum (Tor/Mullvad), 3=Zero-JS Paranoid
 };
 
 struct browser_state {
@@ -474,6 +486,11 @@ struct browser_state {
   bool identity_popup_open = false;
   bool downloads_popup_open = false;
   bool tab_tray_open = false;
+  bool page_actions_open = false;
+  bool confirm_close_tabs_open = false;
+  int confirm_close_kind = 0; // 0=close window, 1=close other tabs
+  tab_id confirm_close_keep_id{};
+  std::string policy_feedback;
   bool urlbar_open = false;
   float safe_inset_top = 0.0f;
   float safe_inset_bottom = 0.0f;
@@ -693,7 +710,8 @@ density_of(std::string_view text) noexcept {
 
 [[nodiscard]] constexpr bool is_internal_page(std::string_view url) noexcept {
   return url == "about:preferences" || url == "about:config" ||
-         url == "about:newtab" || url == "about:addons";
+         url == "about:newtab" || url == "about:addons" ||
+         url == "about:privacy" || url == "about:certificate";
 }
 
 [[nodiscard]] constexpr std::string_view
@@ -704,7 +722,34 @@ internal_page_title(std::string_view url) noexcept {
     return "New Tab";
   if (url == "about:addons")
     return "Add-ons Manager";
+  if (url == "about:privacy")
+    return "Privacy & Security Dashboard";
+  if (url == "about:certificate")
+    return "TLS Certificate Inspector";
   return "Settings";
+}
+
+[[nodiscard]] constexpr std::string_view
+librejs_mode_name(int mode) noexcept {
+  if (mode <= 0)
+    return "Off";
+  if (mode >= 2)
+    return "Enforce Free JS Only";
+  return "Audit Free vs Non-Free JS";
+}
+
+[[nodiscard]] constexpr std::string_view
+security_preset_name(int preset) noexcept {
+  switch (preset) {
+  case 0:
+    return "Standard";
+  case 2:
+    return "Maximum (Tor / Mullvad)";
+  case 3:
+    return "Zero-JS Paranoid";
+  default:
+    return "Strict (LibreWolf)";
+  }
 }
 
 [[nodiscard]] constexpr std::string_view

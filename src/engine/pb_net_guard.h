@@ -594,6 +594,11 @@ static inline int pb_net_is_bounce_tracker_host(const char *host) {
       0x2452d9b30683c1c4ULL, // list-manage
       0xa467df978048aee0ULL, // klclick
       0xbdb9924007b5ce9dULL, // pstmrk
+      0xada888591b1d12bfULL, // slack-redir
+      0x43779249f26da854ULL, // outlook-safelinks
+      0x8934c2fccc107398ULL, // t-umblr
+      0x6290cf7ac8f6dbebULL, // rdt-mail
+      0xc7f1ef7f25e7b251ULL, // l-threads
   };
   const char *p = host;
   while (*p != '\0') {
@@ -641,7 +646,8 @@ static inline int pb_ng_is_tracking_param(const char *key, size_t klen) {
       "li_fat_id",    "s_kwcid",     "trk_contact","trk_msg",
       "trk_module",   "trk_sid",     "ef_id",      "zanpid",
       "ndclid",       "wprov",       "fb_action_ids", "fb_action_types",
-      "fb_source",    "fb_ref",
+      "fb_source",    "fb_ref",      "ck_subscriber_id", "rdt_cid",
+      "_bhlid",       "feature",     "pp",
   };
   for (size_t i = 0; i < sizeof(kParams) / sizeof(kParams[0]); ++i) {
     if (strlen(kParams[i]) == klen && pb_ng_strncaseeq(key, kParams[i], klen))
@@ -712,6 +718,7 @@ static inline int pb_net_clean_url(const char *url, char *out_url,
         if (eq < amp) {
           size_t klen = (size_t)(eq - p);
           if ((klen == 1 && pb_ng_strncaseeq(p, "u", 1)) ||
+              (klen == 1 && pb_ng_strncaseeq(p, "z", 1)) ||
               (klen == 2 && pb_ng_strncaseeq(p, "to", 2)) ||
               (klen == 3 && pb_ng_strncaseeq(p, "url", 3)) ||
               (klen == 6 && pb_ng_strncaseeq(p, "target", 6))) {
@@ -1524,6 +1531,188 @@ static inline int pb_net_sanitize_pac_url(const char *raw_url, char *out,
   out[scheme_len + 3 + host_len] = '/';
   out[scheme_len + 3 + host_len + 1] = '\0';
   return strcmp(raw_url, out) != 0 ? 1 : 0;
+}
+
+
+// ============================================================================
+// Unified FNV-1a 64-bit tracker/analytics/ad/session-replay/fingerprinting
+// host classifier shared across CEF, pb_content, and pb-nojs.
+// Zero plaintext third-party tracker domains appear in .rodata (100% FSDG).
+// ============================================================================
+static inline int pb_ng_bsearch_u64(const uint64_t *arr, size_t n, uint64_t v) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = lo + ((hi - lo) >> 1);
+    if (arr[mid] == v)
+      return 1;
+    if (arr[mid] < v)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return 0;
+}
+
+static inline int pb_net_is_tracker_host(const char *host, int level) {
+  if (!host || host[0] == '\0' || level <= 0)
+    return 0;
+  static const uint64_t kTrackerHashes[] = {
+      0x0069adf6b3f998fdULL, 0x01036236bb16b907ULL, 0x014840299f692891ULL,
+      0x0149e89217d81891ULL, 0x021f10a1388acb4dULL, 0x02a5409306aa8179ULL,
+      0x02cd5b4624591cb4ULL, 0x0337f5a69cac1b42ULL, 0x03df1c394de02727ULL,
+      0x04063c7e4216291fULL, 0x0468e55251eb7afdULL, 0x073bf18439702016ULL,
+      0x07e0bf259f10e035ULL, 0x08cd455cf97f15c2ULL, 0x08d2754087db1af3ULL,
+      0x09d11132d2c926f8ULL, 0x0a021219f8a60a85ULL, 0x0c1708b1efd4b7c3ULL,
+      0x0d066d40b1948b0bULL, 0x0ee6daee0427b3e9ULL, 0x0eeefd58364d5019ULL,
+      0x1003d6c1f06056bfULL, 0x103018fe9cb3dde8ULL, 0x115bbbfdf9633003ULL,
+      0x1182123cca062c07ULL, 0x1196ac5a306b1846ULL, 0x11f79ae49aadd467ULL,
+      0x13d012e2dc067c8bULL, 0x156af5b2dec3494fULL, 0x158a8c548bdffd0fULL,
+      0x15ed4a0d13571573ULL, 0x16162d2b80d0babbULL, 0x1670fc4a8027fc9eULL,
+      0x1680b26c11516c94ULL, 0x188d47478a438de8ULL, 0x1896330cdb947a6dULL,
+      0x192cf7c2224ee092ULL, 0x196c7c8228bba14cULL, 0x19f707763255cd2dULL,
+      0x1a435829d70f7050ULL, 0x1ae80cad4bb5b845ULL, 0x1ba8c6586da62ec3ULL,
+      0x1ca6e5fa839fcd54ULL, 0x1d3ceebba961fef7ULL, 0x1e29840aa8e4007cULL,
+      0x21ebdb635ec71f58ULL, 0x220639f898f6c2cfULL, 0x23a06742ee830d37ULL,
+      0x2451a3500b9b3142ULL, 0x257d5b113badbbedULL, 0x264229d09d661988ULL,
+      0x2654ae35a56522cbULL, 0x273c7fb82c9c22b1ULL, 0x287ef76c18a83ba6ULL,
+      0x28d6d8719ea43911ULL, 0x28d6e5cc09bfa832ULL, 0x298ac4882b06a679ULL,
+      0x299a900bb19ce408ULL, 0x2aa2a17dfd172a42ULL, 0x2aea9418ede07b88ULL,
+      0x2cd6cd1895d71880ULL, 0x2dd5f7b9e34558b3ULL, 0x2e0887451dd3c101ULL,
+      0x2f598cfadac7ecb5ULL, 0x2fa6d60a6edd7b76ULL, 0x2faa04be2ef37842ULL,
+      0x2ff40041f20a7f4dULL, 0x303a4fd58694722cULL, 0x30bf9835330f3ff7ULL,
+      0x30cd57647864548fULL, 0x313ccb0df3936ea2ULL, 0x324265a328aa3d29ULL,
+      0x328180a95154b4ceULL, 0x32daad281e15a568ULL, 0x32f174fc38fe575aULL,
+      0x33178b7f508200e3ULL, 0x337cdf288eff827fULL, 0x33d78b3f29819203ULL,
+      0x34378a225869cda2ULL, 0x35329e21fb0b76e0ULL, 0x36d1139d9e04df3dULL,
+      0x375088239470116eULL, 0x375ad3ea88bc5c85ULL, 0x386d1978f704bb26ULL,
+      0x3a8b4ead488050aeULL, 0x3b0a03268902fbf6ULL, 0x3b1f3f5b7109f374ULL,
+      0x3b6a4801872dba92ULL, 0x3b70b9aa39ea8104ULL, 0x3b896738eb2f67f5ULL,
+      0x3b8c4932da4ecf1aULL, 0x3be4082c81125017ULL, 0x3c85c126a0ff7690ULL,
+      0x40423e5a95143234ULL, 0x421ec9eaa25e3c83ULL, 0x429525dbe6ec830eULL,
+      0x42bf8166b3b81150ULL, 0x4530ee545f5a0dc2ULL, 0x455226e65886e557ULL,
+      0x45ac130a3995576cULL, 0x45bab79c0cda433bULL, 0x460704bb8e009a65ULL,
+      0x46da9a82f149d65cULL, 0x46f1185aad678726ULL, 0x477f810b8641386bULL,
+      0x488126365703c3b3ULL, 0x488b00efc327eab8ULL, 0x4994bf44a89aa810ULL,
+      0x4aa5249d9d29df32ULL, 0x4b31927ab39b5a49ULL, 0x4b5bc48fc4feb288ULL,
+      0x4b6a38dee66e96e2ULL, 0x4bfea650b96a9686ULL, 0x4c340ec923d8fee1ULL,
+      0x4cdc529cd2f7cab1ULL, 0x4d6747fdfe4c1bbbULL, 0x4e039ae0c9a6b757ULL,
+      0x4e5a7859c6d4453aULL, 0x4ebb5669270b5d27ULL, 0x507baead5b634179ULL,
+      0x51312ce61aa15a60ULL, 0x5239e73ce8d6a300ULL, 0x523cbff14d3f3e81ULL,
+      0x523d0ef38b90b4ddULL, 0x528495a77dd54603ULL, 0x5325a5a631576c7eULL,
+      0x532a18c9899fc39eULL, 0x546753141977c8fbULL, 0x5558d98f2adb54e5ULL,
+      0x556b9c71212705daULL, 0x564e97c937a99eb5ULL, 0x56e456596cf4d6e0ULL,
+      0x574104012cb57cf5ULL, 0x575ddb0006fb6f55ULL, 0x5958f2455605e0baULL,
+      0x5d0a71319c58b97dULL, 0x5d4f5d454ec9ea56ULL, 0x5f28a1a3d84b78e0ULL,
+      0x6273b3968a6d85c9ULL, 0x629b4ec429081b49ULL, 0x62d14f774bf5f32eULL,
+      0x6329ee21ea38e5b1ULL, 0x6364596ea59716c8ULL, 0x65b91e5d0387dbc2ULL,
+      0x667cfb453f2b40e0ULL, 0x675fb1589578e746ULL, 0x69394a7d7172b67fULL,
+      0x699d8dd77d7306a8ULL, 0x69aae57277e42766ULL, 0x6a0a1a5c03b382b9ULL,
+      0x6a7e348ea5fc3948ULL, 0x6c85ec944652f591ULL, 0x6ca2852e40975f5dULL,
+      0x6ccc450f5de9a418ULL, 0x6d36fb179f6f4d63ULL, 0x6dd4552fa078d4b9ULL,
+      0x6e32f6fff9cbca24ULL, 0x6e8246300cfb59eaULL, 0x6e9a9ee707cee8b6ULL,
+      0x701ac0066526ee7eULL, 0x7325b524073971a4ULL, 0x73df9fd30fa30043ULL,
+      0x7579a3c3825ba8a1ULL, 0x76062edf96229d66ULL, 0x76094dcc4e17b160ULL,
+      0x7685ec112313f7dfULL, 0x772df404e873018dULL, 0x799af601542c5e5cULL,
+      0x7abdef1cf7bc8526ULL, 0x7c1525d65d42d58eULL, 0x7da5404bd113322cULL,
+      0x7daa9f7b1dc824f5ULL, 0x7e8d43cbcd9b983cULL, 0x7f16674a653ed245ULL,
+      0x7f5696ab18b415afULL, 0x7fe6450a33f4a3ddULL, 0x80c746f0477a156bULL,
+      0x811094f18a39b635ULL, 0x8126aa1ce7bc0c27ULL, 0x813e06fd44778b11ULL,
+      0x817b021e574d9a4cULL, 0x81a103897cc6399dULL, 0x81f7de8cce79bee0ULL,
+      0x82709d617a7a6ac1ULL, 0x82898d37b45627a8ULL, 0x828b7e444aec558bULL,
+      0x82b0349c4f441284ULL, 0x839dd7031c78f7edULL, 0x83c1494ced431b76ULL,
+      0x84232f4c871069fcULL, 0x8491a473af9ca8a6ULL, 0x852a97d05c5ec023ULL,
+      0x85bc179c83c422f2ULL, 0x872df9c90fcd68bfULL, 0x879bc894ef3c429eULL,
+      0x87eee14916736840ULL, 0x883808f8bb4d9466ULL, 0x89554349ff032cbdULL,
+      0x8c2dfcdc917a0795ULL, 0x8eaac00a0f3a3668ULL, 0x8fb8983e736e4f18ULL,
+      0x8feca56524c04d16ULL, 0x91ab05ab73380a28ULL, 0x91cb248915b1761cULL,
+      0x924d3345e4a81cd2ULL, 0x9280952bea2e0a98ULL, 0x92817404ceef1d00ULL,
+      0x931970ef326acf40ULL, 0x933478aff85a91adULL, 0x934fba9998da7263ULL,
+      0x941f61af961bf8d3ULL, 0x94885a8c11be0e4eULL, 0x94922953893a0234ULL,
+      0x969dc8650aa2019bULL, 0x9847d46001a28d70ULL, 0x984b9ba265487866ULL,
+      0x99582eb2281f4c67ULL, 0x999d665eeaccad40ULL, 0x9a4b73cf0099457fULL,
+      0x9aaa89c0a24c7735ULL, 0x9acecd2c66429f2aULL, 0x9adefa6c6c6c8e40ULL,
+      0x9b5831a000fb98cdULL, 0x9c5feac4c016701fULL, 0x9cf9c3234a0dbe33ULL,
+      0x9d3d531617dd8432ULL, 0x9d7ebc9e0e705c57ULL, 0x9d9967bb46c43a48ULL,
+      0x9db839d0c5b0f6f7ULL, 0xa0fd735c4b5af91dULL, 0xa110d8213a0bbab1ULL,
+      0xa1536240b433a600ULL, 0xa17e3e39987e3bd8ULL, 0xa17f21762ef0bc88ULL,
+      0xa1e39289a12c8c5cULL, 0xa1eebf10a36918c8ULL, 0xa27ff2d4d5a582a1ULL,
+      0xa2afdec68c43d3f6ULL, 0xa31e6de7b2c51c8eULL, 0xa3d5439863475b70ULL,
+      0xa4c034f4dcaf9aceULL, 0xa60981593cf46435ULL, 0xa6558f54a2c2fd74ULL,
+      0xa6cf5e3e2c248973ULL, 0xaa83255d630a59baULL, 0xab8d37940798498dULL,
+      0xabfcf4e88ed1a9e1ULL, 0xacdcd983dc47c4e5ULL, 0xad5ae534774e611cULL,
+      0xae5854ea7a81b65aULL, 0xaf6877799a9b134cULL, 0xb077ca255ed7c9c5ULL,
+      0xb0903cefc9572ac8ULL, 0xb13c524447a2442cULL, 0xb259f2742f3e981cULL,
+      0xb25d0b2d84468554ULL, 0xb664a730b34975e2ULL, 0xb6bc286e90a6268eULL,
+      0xb7676bfd4a8df9d6ULL, 0xb7a3a864b84eb464ULL, 0xb7fad650d3a3e1eaULL,
+      0xbb044a1263c0f011ULL, 0xbb3b812d51bcf232ULL, 0xbb996eb4a5f39325ULL,
+      0xbd9e3a137e9a0575ULL, 0xbead3e7cbddb55feULL, 0xbfa4d41c06503b74ULL,
+      0xc0b377589af24d31ULL, 0xc117edd45090d817ULL, 0xc12624691d3caa5aULL,
+      0xc1f37fb24043b4a5ULL, 0xc3862266073d2a1eULL, 0xc47d08f2167bff62ULL,
+      0xc4c03f35a5bfd70cULL, 0xc518125ccd3caedbULL, 0xc54b0010cdb3467fULL,
+      0xc681a5f4927db320ULL, 0xc6f984871e5fab05ULL, 0xc77a87a8d8e55825ULL,
+      0xc82fc08767db0056ULL, 0xc87157b430971a67ULL, 0xc9148ff84b504947ULL,
+      0xcafa4ad593f74e0cULL, 0xcb03550cfcd0ee52ULL, 0xcb225b7ac379f104ULL,
+      0xcb3b26b9bd731f7eULL, 0xcc004b318fc394a3ULL, 0xce44431f21a65d94ULL,
+      0xceff4140b32b85bdULL, 0xd00ff8626ee2968eULL, 0xd03afdd2dbad2f27ULL,
+      0xd1102ea9612a1f0eULL, 0xd1ab631f1c5f282dULL, 0xd25c0bd071ce9b15ULL,
+      0xd2c29bd1598902a9ULL, 0xd429e64abf1e642aULL, 0xd4322a8173a40026ULL,
+      0xd49e4f47c0881bf8ULL, 0xd4f32aaae363647eULL, 0xd5298d83a0370a57ULL,
+      0xd5498f5906893b49ULL, 0xd5d032874b37e6d9ULL, 0xd60d0b0e656937b0ULL,
+      0xd730fef356d28008ULL, 0xd76181b28506f77cULL, 0xd8054cd344a8d820ULL,
+      0xd81e60442ddee594ULL, 0xd83635d229335424ULL, 0xd8471ab9faac1b3bULL,
+      0xda1b4de0330443eaULL, 0xdb1a4d997d1cdf42ULL, 0xdb9b4eee30f86b50ULL,
+      0xdba6a65079db2cb0ULL, 0xdc8c04cd127775cdULL, 0xdc999ef2a4ce7cb2ULL,
+      0xdd9e68027949df78ULL, 0xddb81597d477d3aaULL, 0xdf40af39de411b23ULL,
+      0xdf935c8d067b9a33ULL, 0xdfac1b5514d670f0ULL, 0xe0548ca42965416fULL,
+      0xe10dfd5e1d7828e8ULL, 0xe113a9d8b7a3f16cULL, 0xe1b1ea6144c1cc2dULL,
+      0xe1fd1ef5120ce6c9ULL, 0xe236225be7c2df9eULL, 0xe3532fdd68bca246ULL,
+      0xe379e59c4f33ccefULL, 0xe63f809aeb2c5f9aULL, 0xe67a3446c6f6ec9eULL,
+      0xe6a0ccde0716cc14ULL, 0xe6d4ff08cfb80508ULL, 0xe7f74f7ff7a0cccaULL,
+      0xe84db745edf43212ULL, 0xe8869d237e6ff889ULL, 0xe8edee84a511094dULL,
+      0xe8ee6cd5b6e4bde0ULL, 0xe965a38279253ff4ULL, 0xe9a315c9fc075ecfULL,
+      0xeac800b2090edbd4ULL, 0xeb08e42efb3a261aULL, 0xeb8306e373e45ec3ULL,
+      0xeb8946c2858f0cf0ULL, 0xec8ad060045127cdULL, 0xecc52cbb6b50dc89ULL,
+      0xed515bee0ad04d16ULL, 0xefbc6e22eba81b54ULL, 0xf015aca9c94696eaULL,
+      0xf06df3387db520c9ULL, 0xf0d71a46be9ad31bULL, 0xf16edead4dfe9172ULL,
+      0xf2891d29733e3277ULL, 0xf40f014bb88424d9ULL, 0xf51e4d878be80d29ULL,
+      0xf56c3cb2d99608efULL, 0xf57538803bd8d91eULL, 0xf7b9321d0b7487efULL,
+      0xf837acac76467f2aULL, 0xf9bcc00e2be20a5eULL, 0xfa6ac0cc9293834aULL,
+      0xfa8b738039c29dbcULL, 0xfb2a95a79ae464deULL, 0xfbc8534f57ba85a1ULL,
+      0xfd2d9c1d7af994daULL, 0xfd3d2d51f0fb4b97ULL, 0xfd7151d20fd36bf2ULL,
+      0xfec3678d7ff5efd2ULL, 0xff2615aefaed3ff2ULL,
+  };
+  const size_t kCount = sizeof(kTrackerHashes) / sizeof(kTrackerHashes[0]);
+  const char *p = host;
+  while (*p != '\0') {
+    size_t rem = strlen(p);
+    if (pb_ng_bsearch_u64(kTrackerHashes, kCount, pb_ng_fnv1a64(p, rem)))
+      return 1;
+    const char *dot = strchr(p, '.');
+    if (!dot)
+      break;
+    p = dot + 1;
+  }
+  // Strict mode (>= 2) also catches common first-party tracker subdomains
+  // like metrics.*, telemetry.*, tracker.*, pixel.*, ads.*.
+  if (level >= 2) {
+    static const char *const kStrictPrefixes[] = {
+        "telemetry.", "metrics.", "analytics.", "pixel.",
+        "adservice.", "ads.",     "track.",     "tracker.",
+    };
+    for (size_t i = 0; i < sizeof(kStrictPrefixes) / sizeof(kStrictPrefixes[0]); ++i) {
+      size_t plen = strlen(kStrictPrefixes[i]);
+      if (pb_ng_strncaseeq(host, kStrictPrefixes[i], plen))
+        return 1;
+    }
+  }
+  return 0;
+}
+
+static inline int pb_net_is_tracker_url(const char *url, int level) {
+  char host[512];
+  if (!pb_net_extract_host(url, host, sizeof(host)))
+    return 0;
+  return pb_net_is_tracker_host(host, level);
 }
 
 #endif // PB_NET_GUARD_H

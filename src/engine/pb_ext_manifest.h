@@ -440,6 +440,8 @@ static inline int pb_ext_match_pattern(const char *pattern, const char *url) {
   if (strcmp(pattern, "<all_urls>") == 0) {
     return strncmp(url, "http://", 7) == 0 ||
            strncmp(url, "https://", 8) == 0 ||
+           strncmp(url, "ws://", 5) == 0 ||
+           strncmp(url, "wss://", 6) == 0 ||
            strncmp(url, "file://", 7) == 0 ||
            strncmp(url, "ftp://", 6) == 0;
   }
@@ -448,12 +450,14 @@ static inline int pb_ext_match_pattern(const char *pattern, const char *url) {
   if (!p_sep || !u_sep)
     return 0;
 
-  // Scheme check ("*" matches http and https only, per MDN spec).
+  // Scheme check ("*" matches http, https, ws, and wss per Firefox WebExtensions).
   size_t ps_len = (size_t)(p_sep - pattern);
   size_t us_len = (size_t)(u_sep - url);
   if (ps_len == 1 && pattern[0] == '*') {
     if (!((us_len == 4 && memcmp(url, "http", 4) == 0) ||
-          (us_len == 5 && memcmp(url, "https", 5) == 0)))
+          (us_len == 5 && memcmp(url, "https", 5) == 0) ||
+          (us_len == 2 && memcmp(url, "ws", 2) == 0) ||
+          (us_len == 3 && memcmp(url, "wss", 3) == 0)))
       return 0;
   } else {
     if (ps_len != us_len || strncasecmp(pattern, url, ps_len) != 0)
@@ -519,7 +523,22 @@ typedef enum pb_dnr_action {
   PB_DNR_BLOCK = 1,
   PB_DNR_REDIRECT = 2,
   PB_DNR_ALLOW = 3,
+  PB_DNR_UPGRADE_SCHEME = 4,
 } pb_dnr_action;
+
+enum {
+  PB_DNR_RT_MAIN_FRAME = 1u << 0,
+  PB_DNR_RT_SUB_FRAME = 1u << 1,
+  PB_DNR_RT_STYLESHEET = 1u << 2,
+  PB_DNR_RT_SCRIPT = 1u << 3,
+  PB_DNR_RT_IMAGE = 1u << 4,
+  PB_DNR_RT_FONT = 1u << 5,
+  PB_DNR_RT_XMLHTTPREQUEST = 1u << 6,
+  PB_DNR_RT_PING = 1u << 7,
+  PB_DNR_RT_MEDIA = 1u << 8,
+  PB_DNR_RT_WEBSOCKET = 1u << 9,
+  PB_DNR_RT_OTHER = 1u << 10,
+};
 
 typedef struct pb_ext_dnr_rule {
   int id;
@@ -527,8 +546,14 @@ typedef struct pb_ext_dnr_rule {
   pb_dnr_action action;
   char url_filter[256];
   char redirect_url[512];
-  char request_domain[128];
-  int is_substring_domain; // "||domain.com" Adblock/DNR style
+  char request_domain[256];            // pipe-separated list of requestDomains
+  char excluded_domains[256];          // pipe-separated excludedRequestDomains
+  char initiator_domains[256];         // pipe-separated initiatorDomains
+  char excluded_initiator_domains[256];// pipe-separated excludedInitiatorDomains
+  int domain_type;                     // 0=any, 1=firstParty, 2=thirdParty
+  unsigned int resource_types_mask;    // 0=any, else PB_DNR_RT_* bitmask
+  unsigned int excluded_resource_mask; // PB_DNR_RT_* bitmask to exclude
+  int is_substring_domain;             // "||domain.com" Adblock/DNR style
 } pb_ext_dnr_rule;
 
 typedef struct pb_ext_manifest {
@@ -634,6 +659,45 @@ static inline void pb_ext_pick_icon(const pb_json *icons_obj, char *out,
   }
 }
 
+static inline unsigned int pb_ext_dnr_rt_bit(const char *rt) {
+  if (!rt || !rt[0])
+    return 0u;
+  if (strcmp(rt, "main_frame") == 0) return PB_DNR_RT_MAIN_FRAME;
+  if (strcmp(rt, "sub_frame") == 0) return PB_DNR_RT_SUB_FRAME;
+  if (strcmp(rt, "stylesheet") == 0) return PB_DNR_RT_STYLESHEET;
+  if (strcmp(rt, "script") == 0) return PB_DNR_RT_SCRIPT;
+  if (strcmp(rt, "image") == 0) return PB_DNR_RT_IMAGE;
+  if (strcmp(rt, "font") == 0) return PB_DNR_RT_FONT;
+  if (strcmp(rt, "xmlhttprequest") == 0) return PB_DNR_RT_XMLHTTPREQUEST;
+  if (strcmp(rt, "ping") == 0) return PB_DNR_RT_PING;
+  if (strcmp(rt, "media") == 0) return PB_DNR_RT_MEDIA;
+  if (strcmp(rt, "websocket") == 0) return PB_DNR_RT_WEBSOCKET;
+  return PB_DNR_RT_OTHER;
+}
+
+static inline void pb_ext_join_domain_array(const pb_json *arr, char *out,
+                                            size_t cap) {
+  if (!out || cap == 0)
+    return;
+  out[0] = '\0';
+  if (!arr || arr->type != PB_J_ARR)
+    return;
+  size_t pos = 0;
+  for (size_t i = 0; i < arr->item_count; ++i) {
+    const char *d = pb_json_str(arr->items[i]);
+    if (!d || !d[0])
+      continue;
+    size_t dl = strlen(d);
+    if (pos + dl + (pos ? 1 : 0) + 1 >= cap)
+      break;
+    if (pos > 0)
+      out[pos++] = '|';
+    memcpy(out + pos, d, dl);
+    pos += dl;
+    out[pos] = '\0';
+  }
+}
+
 static inline void pb_ext_load_dnr_file(const char *ext_dir,
                                         const char *rel_path,
                                         pb_ext_manifest *m) {
@@ -674,6 +738,8 @@ static inline void pb_ext_load_dnr_file(const char *ext_dir,
     } else if (strcmp(atype, "allow") == 0 ||
                strcmp(atype, "allowAllRequests") == 0) {
       rule.action = PB_DNR_ALLOW;
+    } else if (strcmp(atype, "upgradeScheme") == 0) {
+      rule.action = PB_DNR_UPGRADE_SCHEME;
     } else if (strcmp(atype, "redirect") == 0) {
       rule.action = PB_DNR_REDIRECT;
       const pb_json *redir = pb_json_get(act, "redirect");
@@ -703,13 +769,47 @@ static inline void pb_ext_load_dnr_file(const char *ext_dir,
         snprintf(rule.url_filter, sizeof(rule.url_filter), "%s", uf);
       }
     }
-    const pb_json *rdoms = pb_json_get(cond, "requestDomains");
-    if (rdoms && rdoms->type == PB_J_ARR && rdoms->item_count > 0) {
-      const char *d0 = pb_json_str(rdoms->items[0]);
-      if (d0)
-        snprintf(rule.request_domain, sizeof(rule.request_domain), "%s", d0);
+    pb_ext_join_domain_array(pb_json_get(cond, "requestDomains"),
+                             rule.request_domain, sizeof(rule.request_domain));
+    pb_ext_join_domain_array(pb_json_get(cond, "excludedRequestDomains"),
+                             rule.excluded_domains,
+                             sizeof(rule.excluded_domains));
+    pb_ext_join_domain_array(pb_json_get(cond, "initiatorDomains"),
+                             rule.initiator_domains,
+                             sizeof(rule.initiator_domains));
+    if (rule.initiator_domains[0] == '\0') {
+      pb_ext_join_domain_array(pb_json_get(cond, "domains"),
+                               rule.initiator_domains,
+                               sizeof(rule.initiator_domains));
     }
-    if (rule.url_filter[0] != '\0' || rule.request_domain[0] != '\0')
+    pb_ext_join_domain_array(pb_json_get(cond, "excludedInitiatorDomains"),
+                             rule.excluded_initiator_domains,
+                             sizeof(rule.excluded_initiator_domains));
+    if (rule.excluded_initiator_domains[0] == '\0') {
+      pb_ext_join_domain_array(pb_json_get(cond, "excludedDomains"),
+                               rule.excluded_initiator_domains,
+                               sizeof(rule.excluded_initiator_domains));
+    }
+    const char *dt = pb_json_str(pb_json_get(cond, "domainType"));
+    if (dt) {
+      if (strcmp(dt, "firstParty") == 0)
+        rule.domain_type = 1;
+      else if (strcmp(dt, "thirdParty") == 0)
+        rule.domain_type = 2;
+    }
+    const pb_json *rts = pb_json_get(cond, "resourceTypes");
+    if (rts && rts->type == PB_J_ARR) {
+      for (size_t k = 0; k < rts->item_count; ++k)
+        rule.resource_types_mask |= pb_ext_dnr_rt_bit(pb_json_str(rts->items[k]));
+    }
+    const pb_json *erts = pb_json_get(cond, "excludedResourceTypes");
+    if (erts && erts->type == PB_J_ARR) {
+      for (size_t k = 0; k < erts->item_count; ++k)
+        rule.excluded_resource_mask |=
+            pb_ext_dnr_rt_bit(pb_json_str(erts->items[k]));
+    }
+    if (rule.url_filter[0] != '\0' || rule.request_domain[0] != '\0' ||
+        rule.initiator_domains[0] != '\0' || rule.resource_types_mask != 0u)
       m->dnr_rules[m->dnr_rule_count++] = rule;
   }
   pb_json_free(arr);
@@ -1025,40 +1125,124 @@ static inline int pb_ext_cs_matches_url(const pb_ext_content_script *cs,
   return 1;
 }
 
-// Evaluates native MV3 DNR rules against a URL; returns 0 (no match),
-// PB_DNR_BLOCK, PB_DNR_ALLOW, or PB_DNR_REDIRECT (writing out_redirect).
-static inline int pb_ext_eval_dnr_rules(const pb_ext_dnr_rule *rules, int count,
-                                        const char *url, char *out_redirect,
-                                        size_t redir_cap) {
+static inline void pb_ext_extract_host_lower(const char *url, char *host,
+                                             size_t cap) {
+  if (!host || cap == 0)
+    return;
+  host[0] = '\0';
+  if (!url)
+    return;
+  const char *sep = strstr(url, "://");
+  const char *hs = sep ? (sep + 3) : url;
+  size_t hi = 0;
+  while (hs[hi] && hs[hi] != '/' && hs[hi] != '?' && hs[hi] != '#' &&
+         hs[hi] != ':' && hi + 1 < cap) {
+    host[hi] = (char)tolower((unsigned char)hs[hi]);
+    hi++;
+  }
+  host[hi] = '\0';
+}
+
+static inline int pb_ext_host_in_pipe_list(const char *host, const char *list) {
+  if (!host || !host[0] || !list || !list[0])
+    return 0;
+  size_t hl = strlen(host);
+  const char *p = list;
+  while (*p) {
+    const char *bar = strchr(p, '|');
+    size_t dl = bar ? (size_t)(bar - p) : strlen(p);
+    if (dl > 0 && hl >= dl && strncasecmp(host + (hl - dl), p, dl) == 0 &&
+        (hl == dl || host[hl - dl - 1] == '.')) {
+      return 1;
+    }
+    if (!bar)
+      break;
+    p = bar + 1;
+  }
+  return 0;
+}
+
+static inline int pb_ext_same_site_hosts(const char *h1, const char *h2) {
+  if (!h1 || !h1[0] || !h2 || !h2[0])
+    return 1;
+  if (strcasecmp(h1, h2) == 0)
+    return 1;
+  // Simple eTLD+1 approximation (last two labels).
+  const char *d1 = strrchr(h1, '.');
+  const char *d2 = strrchr(h2, '.');
+  if (!d1 || !d2)
+    return 0;
+  while (d1 > h1 && *(d1 - 1) != '.')
+    --d1;
+  while (d2 > h2 && *(d2 - 1) != '.')
+    --d2;
+  return strcasecmp(d1, d2) == 0;
+}
+
+static inline int pb_ext_dnr_action_rank(int a) {
+  // Tie-breaker order on equal priority per MDN/Chromium DNR specification:
+  // allow > block > upgradeScheme > redirect.
+  switch (a) {
+  case PB_DNR_ALLOW: return 4;
+  case PB_DNR_BLOCK: return 3;
+  case PB_DNR_UPGRADE_SCHEME: return 2;
+  case PB_DNR_REDIRECT: return 1;
+  default: return 0;
+  }
+}
+
+// Evaluates native MV3 DNR rules with optional initiator URL and resource type.
+// Returns 0 (no match), PB_DNR_BLOCK, PB_DNR_ALLOW, PB_DNR_UPGRADE_SCHEME, or
+// PB_DNR_REDIRECT (writing out_redirect).
+static inline int pb_ext_eval_dnr_rules_ex(
+    const pb_ext_dnr_rule *rules, int count, const char *url,
+    const char *initiator_url, unsigned int resource_type_bit,
+    char *out_redirect, size_t redir_cap) {
   if (!rules || count <= 0 || !url)
     return 0;
   int best_pri = -1;
   int best_action = 0;
   const char *best_redir = NULL;
 
-  // Extract lowercase host from URL for domain-based DNR rules.
   char host[256] = "";
-  const char *sep = strstr(url, "://");
-  if (sep) {
-    const char *hs = sep + 3;
-    size_t hi = 0;
-    while (hs[hi] && hs[hi] != '/' && hs[hi] != '?' && hs[hi] != '#' &&
-           hs[hi] != ':' && hi + 1 < sizeof(host)) {
-      host[hi] = (char)tolower((unsigned char)hs[hi]);
-      hi++;
-    }
-    host[hi] = '\0';
-  }
+  char init_host[256] = "";
+  pb_ext_extract_host_lower(url, host, sizeof(host));
+  if (initiator_url && initiator_url[0])
+    pb_ext_extract_host_lower(initiator_url, init_host, sizeof(init_host));
 
   for (int i = 0; i < count; ++i) {
     const pb_ext_dnr_rule *r = &rules[i];
     if (r->priority < best_pri)
       continue;
+    if (r->priority == best_pri &&
+        pb_ext_dnr_action_rank((int)r->action) <=
+            pb_ext_dnr_action_rank(best_action)) {
+      continue;
+    }
     int hit = 1;
-    if (r->request_domain[0] != '\0') {
-      size_t hl = strlen(host), dl = strlen(r->request_domain);
-      if (hl < dl || strcasecmp(host + (hl - dl), r->request_domain) != 0 ||
-          (hl != dl && host[hl - dl - 1] != '.'))
+    if (r->resource_types_mask != 0u && resource_type_bit != 0u &&
+        (r->resource_types_mask & resource_type_bit) == 0u)
+      hit = 0;
+    if (hit && r->excluded_resource_mask != 0u && resource_type_bit != 0u &&
+        (r->excluded_resource_mask & resource_type_bit) != 0u)
+      hit = 0;
+    if (hit && r->request_domain[0] != '\0' &&
+        !pb_ext_host_in_pipe_list(host, r->request_domain))
+      hit = 0;
+    if (hit && r->excluded_domains[0] != '\0' &&
+        pb_ext_host_in_pipe_list(host, r->excluded_domains))
+      hit = 0;
+    if (hit && r->initiator_domains[0] != '\0' &&
+        !pb_ext_host_in_pipe_list(init_host, r->initiator_domains))
+      hit = 0;
+    if (hit && r->excluded_initiator_domains[0] != '\0' &&
+        pb_ext_host_in_pipe_list(init_host, r->excluded_initiator_domains))
+      hit = 0;
+    if (hit && r->domain_type != 0 && init_host[0] != '\0') {
+      int same = pb_ext_same_site_hosts(host, init_host);
+      if (r->domain_type == 1 && !same)
+        hit = 0;
+      else if (r->domain_type == 2 && same)
         hit = 0;
     }
     if (hit && r->url_filter[0] != '\0') {
@@ -1077,17 +1261,32 @@ static inline int pb_ext_eval_dnr_rules(const pb_ext_dnr_rule *rules, int count,
           hit = 0;
       }
     }
+    if (hit && r->action == PB_DNR_UPGRADE_SCHEME &&
+        strncasecmp(url, "http://", 7) != 0)
+      hit = 0;
     if (hit) {
       best_pri = r->priority;
       best_action = (int)r->action;
       best_redir = r->redirect_url;
     }
   }
+  if (best_action == PB_DNR_UPGRADE_SCHEME && out_redirect && redir_cap > 8 &&
+      strncasecmp(url, "http://", 7) == 0) {
+    snprintf(out_redirect, redir_cap, "https://%s", url + 7);
+    return PB_DNR_REDIRECT;
+  }
   if (best_action == PB_DNR_REDIRECT && best_redir && out_redirect &&
       redir_cap > 0) {
     snprintf(out_redirect, redir_cap, "%s", best_redir);
   }
   return best_action;
+}
+
+static inline int pb_ext_eval_dnr_rules(const pb_ext_dnr_rule *rules, int count,
+                                        const char *url, char *out_redirect,
+                                        size_t redir_cap) {
+  return pb_ext_eval_dnr_rules_ex(rules, count, url, NULL, 0u, out_redirect,
+                                  redir_cap);
 }
 
 #endif // PB_EXT_MANIFEST_H

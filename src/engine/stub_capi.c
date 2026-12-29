@@ -46,6 +46,8 @@ int pb_engine_poll_downloads(pb_engine_download_info *out_items, int max_count) 
 }
 void pb_engine_apply_policy(const pb_engine_policy *policy) { (void)policy; }
 void pb_engine_clear_cookies(const char *container_key) { (void)container_key; }
+void pb_engine_clear_cache(void) {}
+void pb_engine_rotate_fingerprint_seed(void) {}
 
 pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
                                     const char *container_key) {

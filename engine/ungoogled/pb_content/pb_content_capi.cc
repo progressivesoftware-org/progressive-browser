@@ -3,12 +3,14 @@
 // ABI directly over Chromium //content/ (full, trimmed, or hardened-no-jit)
 // for both Desktop Linux and Android.
 #include "pb_content_embedder.h"
+#include "pb_ext_content.h"
 #include "pb_net_guard.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -25,10 +27,12 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/reload_type.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -582,9 +586,22 @@ bool PbContentTab::PollState(pb_engine_tab_state *out) {
     return false;
   if (web_contents_) {
     auto &ctrl = web_contents_->GetController();
+    const auto &c = GetPrivacyCounters();
     std::lock_guard<std::mutex> lock(mu_);
     state_.can_go_back = ctrl.CanGoBack() ? 1 : 0;
     state_.can_go_forward = ctrl.CanGoForward() ? 1 : 0;
+    state_.blocked_trackers =
+        c.blocked_trackers.load(std::memory_order_relaxed);
+    state_.blocked_images = c.blocked_images.load(std::memory_order_relaxed);
+    state_.https_upgrades = c.https_upgrades.load(std::memory_order_relaxed);
+    state_.blocked_local_requests =
+        c.blocked_local_requests.load(std::memory_order_relaxed);
+    state_.stripped_tracking_params =
+        c.stripped_tracking_params.load(std::memory_order_relaxed);
+    state_.librejs_free_scripts =
+        c.librejs_free_scripts.load(std::memory_order_relaxed);
+    state_.librejs_blocked_scripts =
+        c.librejs_blocked_scripts.load(std::memory_order_relaxed);
     *out = state_;
   } else {
     std::lock_guard<std::mutex> lock(mu_);
@@ -612,9 +629,21 @@ void PbContentTab::DidStartLoading() {
 }
 
 void PbContentTab::DidStopLoading() {
+  std::string cur_url;
   {
     std::lock_guard<std::mutex> lock(mu_);
     state_.loading = 0;
+    cur_url = state_.url;
+  }
+  if (web_contents_ && !cur_url.empty()) {
+    std::string cs_js = ExtBuildContentScripts(cur_url.c_str());
+    if (!cs_js.empty()) {
+      if (auto *rfh = web_contents_->GetPrimaryMainFrame()) {
+        rfh->ExecuteJavaScriptForTests(base::UTF8ToUTF16(cs_js),
+                                       base::NullCallback(),
+                                       content::ISOLATED_WORLD_ID_GLOBAL);
+      }
+    }
   }
   RequestFrameReadback();
 }
@@ -719,6 +748,7 @@ PB_CONTENT_EXPORT int pb_engine_init(int argc, char **argv,
     pb_content::g_persistent = false;
   }
   pb_content::g_context = new pb_content::PbBrowserContext(ppath);
+  pb_content::ExtInit(profile_dir);
   pb_content::g_initialized = true;
   return 1;
 }
@@ -768,7 +798,8 @@ PB_CONTENT_EXPORT void pb_engine_get_caps(pb_engine_caps *out_caps) {
     return;
   std::memset(out_caps, 0, sizeof(*out_caps));
   out_caps->flags = PB_CAP_LIVE_WEB | PB_CAP_JS_ENGINE | PB_CAP_TLS |
-                    PB_CAP_IMAGE_FILTER | PB_CAP_CONTAINERS;
+                    PB_CAP_IMAGE_FILTER | PB_CAP_CONTAINERS |
+                    PB_CAP_EXTENSIONS;
 #if PB_CONTENT_JITLESS
   out_caps->flags |= PB_CAP_JITLESS;
 #endif
@@ -820,6 +851,33 @@ PB_CONTENT_EXPORT void pb_engine_clear_cookies(const char *container_key) {
         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
             content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
   }
+}
+
+PB_CONTENT_EXPORT void pb_engine_clear_cache(void) {
+  if (!pb_content::g_initialized || !pb_content::g_context)
+    return;
+  if (auto *remover = pb_content::g_context->GetBrowsingDataRemover()) {
+    remover->Remove(
+        base::Time(), base::Time::Max(),
+        content::BrowsingDataRemover::DATA_TYPE_CACHE |
+            content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
+            content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE,
+        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
+            content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
+  }
+}
+
+PB_CONTENT_EXPORT void pb_engine_rotate_fingerprint_seed(void) {
+  pb_engine_policy pol = pb_content::LoadPolicy();
+  static std::atomic<uint64_t> seq{1};
+  uint64_t s = static_cast<uint64_t>(std::time(nullptr)) ^
+               (seq.fetch_add(1, std::memory_order_relaxed) *
+                0x9E3779B97F4A7C15ULL);
+  if (s == 0)
+    s = 1;
+  pol.fingerprint_seed = s;
+  pb_content::StorePolicy(pol);
+  pb_content::ResetPrivacyCounters();
 }
 
 PB_CONTENT_EXPORT pb_engine_tab *pb_engine_tab_create(
@@ -939,15 +997,19 @@ PB_CONTENT_EXPORT void pb_engine_tab_set_app_id(pb_engine_tab *tab,
   if (tab && tab->impl) tab->impl->SetAppId(app_tab_id);
 }
 
-// Extension hooks (disabled on //content/ until Stage 2 PB-GeckoExt port).
+// Native Stage 2 PB-GeckoExt hooks over direct //content/ (AGPL-3.0-only).
 PB_CONTENT_EXPORT int pb_engine_ext_install(const char *p, char *u, size_t uc, char *e, size_t ec) {
-  (void)p; if (u && uc) u[0] = '\0';
-  if (e && ec) std::snprintf(e, ec, "Extensions not yet enabled in //content/ backend");
-  return 0;
+  return pb_content::ExtInstall(p, u, uc, e, ec);
 }
-PB_CONTENT_EXPORT int pb_engine_ext_remove(const char *u) { (void)u; return 0; }
-PB_CONTENT_EXPORT int pb_engine_ext_set_enabled(const char *u, int en) { (void)u; (void)en; return 0; }
-PB_CONTENT_EXPORT int pb_engine_ext_list(pb_engine_ext_info *o, int m) { (void)o; (void)m; return 0; }
+PB_CONTENT_EXPORT int pb_engine_ext_remove(const char *u) {
+  return pb_content::ExtRemove(u);
+}
+PB_CONTENT_EXPORT int pb_engine_ext_set_enabled(const char *u, int en) {
+  return pb_content::ExtSetEnabled(u, en);
+}
+PB_CONTENT_EXPORT int pb_engine_ext_list(pb_engine_ext_info *o, int m) {
+  return pb_content::ExtList(o, m);
+}
 PB_CONTENT_EXPORT void pb_engine_ext_sync_tabs(const char *j) { (void)j; }
 PB_CONTENT_EXPORT void pb_engine_ext_sync_bookmarks(const char *j) { (void)j; }
 PB_CONTENT_EXPORT void pb_engine_ext_sync_history(const char *j) { (void)j; }

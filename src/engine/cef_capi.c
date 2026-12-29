@@ -6,6 +6,7 @@
 #include "pb_engine_capi.h"
 #include "pb_features.h"
 #include "pb_image_filter.h"
+#include "pb_librejs.h"
 #include "pb_net_guard.h"
 
 #include <limits.h>
@@ -231,50 +232,7 @@ static int host_matches_suffix(const char *host, const char *suffix) {
 }
 
 static int is_tracker_url(const char *url, int level) {
-  if (level <= 0 || !url)
-    return 0;
-  char host[256] = "";
-  if (!extract_url_host(url, host, sizeof(host)))
-    return 0;
-  static const char *const kStandardTrackers[] = {
-      "google-analytics.com",   "googletagmanager.com",
-      "doubleclick.net",        "googlesyndication.com",
-      "googleadservices.com",   "adservice.google.com",
-      "scorecardresearch.com",  "hotjar.com",
-      "mixpanel.com",           "segment.io",
-      "segment.com",            "amplitude.com",
-      "clarity.ms",             "mc.yandex.ru",
-      "fullstory.com",          "quantserve.com",
-      "outbrain.com",           "taboola.com",
-      "criteo.com",             "adnxs.com",
-      "sentry.io",              "newrelic.com",
-      "bam.nr-data.net",        "datadoghq.com",
-      "browser-intake-datadoghq.com",
-  };
-  for (size_t i = 0; i < sizeof(kStandardTrackers) / sizeof(kStandardTrackers[0]);
-       ++i) {
-    if (host_matches_suffix(host, kStandardTrackers[i]))
-      return 1;
-  }
-  if (level >= 2) {
-    static const char *const kStrictTrackers[] = {
-        "facebook.net",           "connect.facebook.net",
-        "pixel.facebook.com",     "analytics.tiktok.com",
-        "bat.bing.com",           "ads.twitter.com",
-        "analytics.twitter.com",  "t.co",
-        "snap.licdn.com",         "px.ads.linkedin.com",
-        "ads-twitter.com",        "amazon-adsystem.com",
-        "branch.io",              "appsflyer.com",
-        "hubspot.com",            "hs-analytics.net",
-        "intercom.io",            "plausible.io",
-    };
-    for (size_t i = 0; i < sizeof(kStrictTrackers) / sizeof(kStrictTrackers[0]);
-         ++i) {
-      if (host_matches_suffix(host, kStrictTrackers[i]))
-        return 1;
-    }
-  }
-  return 0;
+  return pb_net_is_tracker_url(url, level);
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -1648,7 +1606,14 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         tab->state.blocked_trackers++;
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
-      } else if (rtype == RT_FONT_RESOURCE &&
+      } else if (rtype == RT_SCRIPT && pol.librejs_mode > 0 &&
+               url_buf[0] != '\0' &&
+               pb_librejs_should_block_url(url_buf, pol.librejs_mode)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.librejs_blocked_scripts++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
+    } else if (rtype == RT_FONT_RESOURCE &&
                pb_net_should_block_remote_font(init_url_buf, url_buf,
                                                PB_RES_FONT, &pol)) {
       pthread_mutex_lock(&tab->mu);
@@ -1661,6 +1626,13 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
         pthread_mutex_unlock(&tab->mu);
         rv = RV_CANCEL;
       }
+    } else if (rtype == RT_SCRIPT && pol.librejs_mode > 0 &&
+               url_buf[0] != '\0' &&
+               pb_librejs_should_block_url(url_buf, pol.librejs_mode)) {
+      pthread_mutex_lock(&tab->mu);
+      tab->state.librejs_blocked_scripts++;
+      pthread_mutex_unlock(&tab->mu);
+      rv = RV_CANCEL;
     } else if (rtype == RT_FONT_RESOURCE &&
                pb_net_should_block_remote_font(init_url_buf, url_buf,
                                                PB_RES_FONT, &pol)) {
@@ -1674,6 +1646,15 @@ static cef_return_value_t CEF_CALLBACK resreq_on_before_resource_load(
       pthread_mutex_unlock(&tab->mu);
       rv = RV_CANCEL;
     } else {
+      // GNU LibreJS-compatible Free JS license audit counter on allowed scripts.
+      if (rtype == RT_SCRIPT && pol.librejs_mode > 0 && url_buf[0] != '\0') {
+        pthread_mutex_lock(&tab->mu);
+        if (pb_librejs_url_known_free(url_buf))
+          tab->state.librejs_free_scripts++;
+        else
+          tab->state.librejs_blocked_scripts++;
+        pthread_mutex_unlock(&tab->mu);
+      }
       // #5: Strip link-decoration tracking query params & unwrap bounce links.
       if (rtype == RT_MAIN_FRAME && pol.strip_tracking_params) {
         char cleaned_url[2048] = "";
@@ -2502,6 +2483,37 @@ void pb_engine_clear_cookies(const char *container_key) {
       return;
     }
   }
+}
+
+void pb_engine_clear_cache(void) {
+  const char *root = g_engine_root_dir[0] ? g_engine_root_dir : g_root_cache_dir;
+  if (!root || root[0] == '\0')
+    return;
+  static const char *const kSubdirs[] = {"Default/Cache/Cache_Data",
+                                         "Default/Code Cache/js",
+                                         "Default/GPUCache",
+                                         "Default/GrShaderCache"};
+  for (size_t i = 0; i < sizeof(kSubdirs) / sizeof(kSubdirs[0]); ++i) {
+    char p[PATH_MAX + 128];
+    snprintf(p, sizeof(p), "%s/%s/index", root, kSubdirs[i]);
+    unlink(p);
+    snprintf(p, sizeof(p), "%s/%s/data_0", root, kSubdirs[i]);
+    unlink(p);
+    snprintf(p, sizeof(p), "%s/%s/data_1", root, kSubdirs[i]);
+    unlink(p);
+  }
+}
+
+void pb_engine_rotate_fingerprint_seed(void) {
+  static atomic_uint_fast64_t seq = 1;
+  uint64_t s = ((uint64_t)time(NULL) * 0x9E3779B97F4A7C15ULL) ^
+               ((uint64_t)atomic_fetch_add(&seq, 1) * 0xBF58476D1CE4E5B9ULL) ^
+               ((uint64_t)(uintptr_t)&g_policy);
+  if (s == 0)
+    s = 0x50425F46505F5344ULL;
+  pthread_mutex_lock(&g_policy_mu);
+  g_policy.fingerprint_seed = s;
+  pthread_mutex_unlock(&g_policy_mu);
 }
 
 static cef_request_context_t *acquire_container_context(

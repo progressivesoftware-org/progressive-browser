@@ -34,6 +34,8 @@ struct tab_snapshot {
   int https_upgrades = 0;
   int blocked_local_requests = 0;
   int stripped_tracking_params = 0;
+  int librejs_free_scripts = 0;
+  int librejs_blocked_scripts = 0;
   std::uint64_t favicon_rev = 0;
   int favicon_w = 0;
   int favicon_h = 0;
@@ -49,6 +51,11 @@ struct tab_snapshot {
   std::string ctx_link_url;
   std::string ctx_selection;
   std::string popup_url;
+  std::string tls_version;
+  std::string tls_cipher;
+  std::string tls_subject;
+  std::string tls_issuer;
+  std::string tls_fingerprint;
 };
 
 struct download_snapshot {
@@ -184,6 +191,10 @@ struct engine_policy {
   bool disable_cross_tab_sync = false;
   bool disable_fullscreen_api = false;
   bool disable_video_pip = true;
+  int librejs_mode = 1;
+  bool zoom_text_only = false;
+  bool reader_mode = false;
+  std::uint64_t fingerprint_seed = 0;
   std::string profile_key_file;
 };
 
@@ -398,6 +409,10 @@ public:
     raw.disable_cross_tab_sync = pol.disable_cross_tab_sync ? 1 : 0;
     raw.disable_fullscreen_api = pol.disable_fullscreen_api ? 1 : 0;
     raw.disable_video_pip = pol.disable_video_pip ? 1 : 0;
+    raw.librejs_mode = pol.librejs_mode;
+    raw.zoom_text_only = pol.zoom_text_only ? 1 : 0;
+    raw.reader_mode = pol.reader_mode ? 1 : 0;
+    raw.fingerprint_seed = pol.fingerprint_seed;
     copy_str(raw.profile_key_file, sizeof(raw.profile_key_file),
              pol.profile_key_file);
     pb_engine_apply_policy(&raw);
@@ -407,6 +422,10 @@ public:
     const std::string c(container);
     pb_engine_clear_cookies(c.empty() ? nullptr : c.c_str());
   }
+
+  void clear_cache() { pb_engine_clear_cache(); }
+
+  void rotate_fingerprint_seed() { pb_engine_rotate_fingerprint_seed(); }
 
   [[nodiscard]] std::vector<download_snapshot> poll_downloads() const {
     std::array<pb_engine_download_info, 16> buf{};
@@ -607,6 +626,8 @@ public:
     out.https_upgrades = raw.https_upgrades;
     out.blocked_local_requests = raw.blocked_local_requests;
     out.stripped_tracking_params = raw.stripped_tracking_params;
+    out.librejs_free_scripts = raw.librejs_free_scripts;
+    out.librejs_blocked_scripts = raw.librejs_blocked_scripts;
     out.favicon_rev = raw.favicon_rev;
     out.favicon_w = raw.favicon_w;
     out.favicon_h = raw.favicon_h;
@@ -622,6 +643,11 @@ public:
     out.ctx_link_url = raw.ctx_link_url;
     out.ctx_selection = raw.ctx_selection;
     out.popup_url = raw.popup_url;
+    out.tls_version = raw.tls_version;
+    out.tls_cipher = raw.tls_cipher;
+    out.tls_subject = raw.tls_subject;
+    out.tls_issuer = raw.tls_issuer;
+    out.tls_fingerprint = raw.tls_fingerprint;
     return out;
   }
 
