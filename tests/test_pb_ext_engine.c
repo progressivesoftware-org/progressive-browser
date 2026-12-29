@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for PB-GeckoExt (pb_ext_manifest.h DNR + match patterns).
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,38 +83,44 @@ int main(void) {
 
   // Multi-domain hit (2nd domain in pipe list) on 3rd-party script
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://cdn.ads.test/a.js",
-                                 "https://publisher.org/page", "script", redir,
+                                 "https://publisher.org/page",
+                                 pb_ext_dnr_rt_bit("script"), redir,
                                  sizeof(redir)) == PB_DNR_BLOCK,
         "Multi-domain 3rd-party script blocked");
 
   // Excluded subdomain NOT blocked
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://safe.ads.test/a.js",
-                                 "https://publisher.org/page", "script", redir,
+                                 "https://publisher.org/page",
+                                 pb_ext_dnr_rt_bit("script"), redir,
                                  sizeof(redir)) == 0,
         "excludedRequestDomains honored");
 
   // First-party request NOT blocked by thirdParty-only rule
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://ads.test/a.js",
-                                 "https://ads.test/home", "script", redir,
+                                 "https://ads.test/home",
+                                 pb_ext_dnr_rt_bit("script"), redir,
                                  sizeof(redir)) == 0,
         "domainType=thirdParty skips first-party request");
 
   // Resource type mismatch (image not in script|xmlhttprequest)
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://ads.test/logo.png",
-                                 "https://publisher.org/page", "image", redir,
+                                 "https://publisher.org/page",
+                                 pb_ext_dnr_rt_bit("image"), redir,
                                  sizeof(redir)) == 0,
         "resourceTypes mask skips non-matching resource");
 
   // Equal-priority allow overrides block
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://allowed.tracker.test/s.js",
-                                 "https://publisher.org/page", "script", redir,
-                                 sizeof(redir)) == 0,
+                                 "https://publisher.org/page",
+                                 pb_ext_dnr_rt_bit("script"), redir,
+                                 sizeof(redir)) == PB_DNR_ALLOW,
         "Equal-priority allow overrides block");
 
   // upgradeScheme upgrades http:// -> https://
   redir[0] = '\0';
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "http://insecure.example/article",
-                                 "https://publisher.org/", "main_frame", redir,
+                                 "https://publisher.org/",
+                                 pb_ext_dnr_rt_bit("main_frame"), redir,
                                  sizeof(redir)) == PB_DNR_REDIRECT,
         "upgradeScheme returns redirect action");
   CHECK(strcmp(redir, "https://insecure.example/article") == 0,
@@ -116,12 +129,14 @@ int main(void) {
   // initiatorDomains matches news.example, skips blog.example
   redir[0] = '\0';
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://cdn.example/embed.js",
-                                 "https://www.news.example/story", "script",
-                                 redir, sizeof(redir)) == PB_DNR_REDIRECT &&
+                                 "https://www.news.example/story",
+                                 pb_ext_dnr_rt_bit("script"), redir,
+                                 sizeof(redir)) == PB_DNR_REDIRECT &&
             strcmp(redir, "https://local.invalid/noop.js") == 0,
         "initiatorDomains matches subdomain and redirects");
   CHECK(pb_ext_eval_dnr_rules_ex(rules, 4, "https://cdn.example/embed.js",
-                                 "https://blog.example/post", "script", redir,
+                                 "https://blog.example/post",
+                                 pb_ext_dnr_rt_bit("script"), redir,
                                  sizeof(redir)) == 0,
         "initiatorDomains skips non-matching initiator");
 

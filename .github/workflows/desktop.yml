@@ -146,11 +146,11 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -Isrc/engine \
             tests/test_pb_librejs.c -o build-nojs/test_pb_librejs
           ./build-nojs/test_pb_librejs
-          clang -std=c11 -Wall -Wextra -Werror -Isrc/engine \
+          clang -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc/engine \
             tests/test_pb_ext_engine.c -o build-nojs/test_pb_ext_engine
           ./build-nojs/test_pb_ext_engine
-          clang -std=c11 -Wall -Wextra -Werror -DPB_ENABLE_TLS=0 -Isrc/engine \
-            tests/test_pb_nojs_net.c -o build-nojs/test_pb_nojs_net
+          clang -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -DPB_ENABLE_TLS=0 \
+            -Isrc/engine -pthread tests/test_pb_nojs_net.c -o build-nojs/test_pb_nojs_net
           ./build-nojs/test_pb_nojs_net
       - name: Name artifact
         id: called

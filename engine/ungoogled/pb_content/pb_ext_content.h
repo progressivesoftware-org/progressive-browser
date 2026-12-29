@@ -87,7 +87,7 @@ inline void ExtInit(const char* profile_dir) {
           continue;
         auto* parsed = static_cast<pb_ext_manifest*>(
             calloc(1, sizeof(pb_ext_manifest)));
-        if (parsed && pb_ext_parse_manifest_dir(subdir, parsed)) {
+        if (parsed && pb_ext_parse_manifest_dir(subdir, parsed, nullptr, 0)) {
           auto& sl = rt.slots[rt.count++];
           sl.m = *parsed;
           sl.enabled = ExtReadEnabledMarker(subdir);
@@ -154,7 +154,7 @@ inline int ExtInstall(const char* source_path, char* out_uuid, size_t uuid_cap,
 
   auto* parsed =
       static_cast<pb_ext_manifest*>(calloc(1, sizeof(pb_ext_manifest)));
-  if (!parsed || !pb_ext_parse_manifest_dir(staging, parsed)) {
+  if (!parsed || !pb_ext_parse_manifest_dir(staging, parsed, out_err, err_cap)) {
     free(parsed);
     pb_zip_remove_dir_recursive(staging, 0);
     pthread_mutex_unlock(&rt.mu);
@@ -280,7 +280,7 @@ inline int ExtList(pb_engine_ext_info* out_items, int max_count) {
 }
 
 inline int ExtEvalDnrRequest(const char* url, const char* initiator_url,
-                             const char* resource_type, char* out_redirect,
+                             unsigned int resource_type_bit, char* out_redirect,
                              size_t redir_cap) {
   auto& rt = GetExtRuntime();
   if (!url || url[0] == '\0')
@@ -293,7 +293,7 @@ inline int ExtEvalDnrRequest(const char* url, const char* initiator_url,
       if (!sl.enabled || sl.m.dnr_rule_count <= 0)
         continue;
       int act = pb_ext_eval_dnr_rules_ex(sl.m.dnr_rules, sl.m.dnr_rule_count,
-                                         url, initiator_url, resource_type,
+                                         url, initiator_url, resource_type_bit,
                                          out_redirect, redir_cap);
       if (act == PB_DNR_BLOCK || act == PB_DNR_REDIRECT ||
           act == PB_DNR_UPGRADE_SCHEME) {
@@ -329,7 +329,7 @@ inline std::string ExtBuildContentScripts(const char* page_url) {
         matched = true;
         for (int s = 0; s < cs.css_count; ++s) {
           char fpath[PATH_MAX];
-          snprintf(fpath, sizeof(fpath), "%s/%s", m.dir, cs.css_files[s]);
+          snprintf(fpath, sizeof(fpath), "%s/%s", m.dir, cs.css[s]);
           size_t flen = 0;
           char* css = pb_ext_read_file_text(fpath, &flen);
           if (css && flen > 0) {
@@ -353,7 +353,7 @@ inline std::string ExtBuildContentScripts(const char* page_url) {
         }
         for (int s = 0; s < cs.js_count; ++s) {
           char fpath[PATH_MAX];
-          snprintf(fpath, sizeof(fpath), "%s/%s", m.dir, cs.js_files[s]);
+          snprintf(fpath, sizeof(fpath), "%s/%s", m.dir, cs.js[s]);
           size_t flen = 0;
           char* js = pb_ext_read_file_text(fpath, &flen);
           if (js && flen > 0) {

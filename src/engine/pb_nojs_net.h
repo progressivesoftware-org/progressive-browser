@@ -400,6 +400,18 @@ static inline int pb_nojs_proxy_bypassed(const char *host, const char *bypass) {
   return 0;
 }
 
+static inline void pb_nojs_format_origin_referer(const pb_nojs_url *u,
+                                                 char *out, size_t out_cap) {
+  if (!out || out_cap == 0) return;
+  out[0] = '\0';
+  if (!u || !u->scheme[0] || !u->host[0]) return;
+  int def_port = (strcmp(u->scheme, "https") == 0) ? 443 : 80;
+  if (u->port > 0 && u->port != def_port)
+    snprintf(out, out_cap, "%s://%s:%d/", u->scheme, u->host, u->port);
+  else
+    snprintf(out, out_cap, "%s://%s/", u->scheme, u->host);
+}
+
 static inline void pb_nojs_resolve_proxy(const pb_engine_policy *pol,
                                          const char *container_key,
                                          const char *target_host,
@@ -408,11 +420,9 @@ static inline void pb_nojs_resolve_proxy(const pb_engine_policy *pol,
   if (!pol) return;
   if (pb_nojs_proxy_bypassed(target_host, pol->proxy_bypass_list))
     return;
-  if (container_key && container_key[0] && pol->container_proxy_rules[0]) {
-    char cproxy[256] = "";
-    if (pb_net_lookup_container_proxy(pol->container_proxy_rules, container_key,
-                                      cproxy, sizeof(cproxy)) &&
-        pb_nojs_parse_proxy(cproxy, out)) {
+  if (container_key && container_key[0]) {
+    const char *cproxy = pb_net_container_proxy_rule(pol, container_key);
+    if (cproxy && cproxy[0] && pb_nojs_parse_proxy(cproxy, out)) {
       return;
     }
   }

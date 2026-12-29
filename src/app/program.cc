@@ -2913,11 +2913,11 @@ struct program {
                   .id = {state.next_tab_id++},
                   .title = "New Tab",
                   .url = "about:newtab",
+                  .history = {"about:newtab"},
+                  .history_index = 0,
                   .pinned = false,
                   .loading = false,
                   .container = tab_container::none,
-                  .history = {"about:newtab"},
-                  .history_index = 0,
               };
               state.active_tab = fresh.id;
               state.tabs.push_back(std::move(fresh));
@@ -2948,11 +2948,11 @@ struct program {
                     .id = {state.next_tab_id++},
                     .title = "Source: " + cur->title,
                     .url = src_url,
+                    .history = {src_url},
+                    .history_index = 0,
                     .pinned = false,
                     .loading = true,
                     .container = cur->container,
-                    .history = {src_url},
-                    .history_index = 0,
                 };
                 const tab_id new_id = fresh.id;
                 const tab_container cont = fresh.container;
@@ -2973,14 +2973,6 @@ struct program {
                   std::string(librejs_mode_name(state.prefs.librejs_mode));
               mark_dirty();
             },
-            [&](const set_librejs_mode &r) {
-              state.prefs.librejs_mode = std::clamp(r.mode, 0, 2);
-              sync_engine_policy();
-              state.privacy_feedback =
-                  std::string("GNU LibreJS mode: ") +
-                  std::string(librejs_mode_name(state.prefs.librejs_mode));
-              mark_dirty();
-            },
             [&](const apply_privacy_preset &r) {
               const int p = std::clamp(r.preset, 0, 3);
               state.prefs.security_preset = p;
@@ -2990,10 +2982,12 @@ struct program {
                 state.prefs.block_third_party_cookies = true;
                 state.prefs.https_only = true;
                 state.prefs.send_gpc = true;
-                state.prefs.resist_fingerprinting = true;
+                state.prefs.javascript_enabled = true;
+                state.prefs.fp_resist_fingerprinting = true;
                 state.prefs.fp_letterboxing = false;
-                state.prefs.disable_jit = false;
-                state.prefs.disable_wasm = false;
+                state.prefs.jit_default_disabled = false;
+                state.prefs.disable_wasm_simd_gc = false;
+                state.prefs.remote_fonts_mode = 1;
                 state.prefs.librejs_mode = 1;
                 state.prefs.container_auto_purge = false;
               } else if (p == 1) {
@@ -3005,10 +2999,12 @@ struct program {
                 state.prefs.https_only = true;
                 state.prefs.send_gpc = true;
                 state.prefs.trim_referer = 2;
-                state.prefs.resist_fingerprinting = true;
+                state.prefs.javascript_enabled = true;
+                state.prefs.fp_resist_fingerprinting = true;
                 state.prefs.fp_letterboxing = true;
                 state.prefs.block_local_network_access = true;
                 state.prefs.container_auto_purge = true;
+                state.prefs.remote_fonts_mode = 1;
                 state.prefs.librejs_mode = 1;
                 state.prefs.ephemeral_engine_cache = true;
               } else if (p == 2) {
@@ -3020,11 +3016,12 @@ struct program {
                 state.prefs.https_only = true;
                 state.prefs.send_gpc = true;
                 state.prefs.trim_referer = 2;
-                state.prefs.resist_fingerprinting = true;
+                state.prefs.javascript_enabled = true;
+                state.prefs.fp_resist_fingerprinting = true;
                 state.prefs.fp_letterboxing = true;
-                state.prefs.disable_jit = true;
-                state.prefs.disable_wasm = true;
-                state.prefs.block_remote_fonts = true;
+                state.prefs.jit_default_disabled = true;
+                state.prefs.disable_wasm_simd_gc = true;
+                state.prefs.remote_fonts_mode = 2;
                 state.prefs.block_local_network_access = true;
                 state.prefs.container_auto_purge = true;
                 state.prefs.clear_cookies_on_close = true;
@@ -3041,11 +3038,12 @@ struct program {
                 state.prefs.https_only = true;
                 state.prefs.send_gpc = true;
                 state.prefs.trim_referer = 2;
-                state.prefs.resist_fingerprinting = true;
+                state.prefs.javascript_enabled = false;
+                state.prefs.fp_resist_fingerprinting = true;
                 state.prefs.fp_letterboxing = true;
-                state.prefs.disable_jit = true;
-                state.prefs.disable_wasm = true;
-                state.prefs.block_remote_fonts = true;
+                state.prefs.jit_default_disabled = true;
+                state.prefs.disable_wasm_simd_gc = true;
+                state.prefs.remote_fonts_mode = 2;
                 state.prefs.block_local_network_access = true;
                 state.prefs.container_auto_purge = true;
                 state.prefs.clear_cookies_on_close = true;
@@ -3053,9 +3051,7 @@ struct program {
                 state.prefs.ephemeral_engine_cache = true;
                 state.prefs.librejs_mode = 2;
                 state.prefs.matrix_firewall_enabled = true;
-                state.prefs.matrix_default_allow_scripts = false;
-                state.prefs.matrix_default_allow_xhr = false;
-                state.prefs.matrix_default_allow_frames = false;
+                state.prefs.matrix_block_mask = 0xFFu;
                 state.prefs.cookie_max_days = 1;
               }
               sync_engine_policy();
@@ -3077,6 +3073,12 @@ struct program {
               const bool next = !state.page_actions_open;
               dismiss_overlays();
               state.page_actions_open = next;
+            },
+            [&](const request_close_multiple_tabs &r) {
+              dismiss_overlays();
+              state.confirm_close_tabs_open = true;
+              state.confirm_close_kind = r.kind;
+              state.confirm_close_keep_id = r.keep_id;
             },
             [&](const confirm_close_tabs_ok &) {
               const int kind = state.confirm_close_kind;
@@ -3108,8 +3110,11 @@ struct program {
               dismiss_overlays();
               if (const tab *cur = state.current_tab(); cur) {
                 char cleaned[2048];
+                pb_engine_policy clean_pol{};
+                clean_pol.strip_tracking_params = 1;
+                clean_pol.block_bounce_tracking = 1;
                 int stripped = pb_net_clean_url(cur->url.c_str(), cleaned,
-                                                sizeof(cleaned));
+                                                sizeof(cleaned), &clean_pol);
                 const char *out = (stripped > 0) ? cleaned : cur->url.c_str();
                 pb_clipboard_set_text(out);
                 state.privacy_feedback =
@@ -3156,7 +3161,7 @@ struct program {
                   src, dst,
                   std::filesystem::copy_options::overwrite_existing, ec);
               if (!ec) {
-                storage::load_profile(state, state.profile_dir);
+                storage::load_profile(state.profile_dir, state);
                 sync_engine_policy();
                 state.policy_feedback =
                     "Imported declarative policy from " + src.string();

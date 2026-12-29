@@ -23,6 +23,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "pb_engine_capi.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -329,6 +331,60 @@ static inline pb_librejs_verdict pb_librejs_check_source(
 // Returns 1 if a script verdict is permitted under GNU LibreJS enforcement.
 static inline int pb_librejs_verdict_is_free(pb_librejs_verdict v) {
   return v != PB_LIBREJS_NONFREE ? 1 : 0;
+}
+
+// Returns 1 if a script URL originates from a local/extension/internal scheme
+// or a curated FSF/GNU/FOSS free-software host allowed under LibreJS mode.
+static inline int pb_librejs_url_known_free(const char *url) {
+  if (!url || !url[0]) return 1;
+  if (pb_ljs_strncaseeq(url, "about:", 6) ||
+      pb_ljs_strncaseeq(url, "chrome-extension://", 19) ||
+      pb_ljs_strncaseeq(url, "moz-extension://", 16) ||
+      pb_ljs_strncaseeq(url, "pb-ext://", 9) ||
+      pb_ljs_strncaseeq(url, "file://", 7) ||
+      pb_ljs_strncaseeq(url, "data:", 5) ||
+      pb_ljs_strncaseeq(url, "blob:", 5))
+    return 1;
+  const char *p = strstr(url, "://");
+  if (!p) return 0;
+  p += 3;
+  const char *end = p;
+  while (*end && *end != '/' && *end != ':' && *end != '?' && *end != '#')
+    ++end;
+  size_t hlen = (size_t)(end - p);
+  static const char *const kKnownFreeHosts[] = {
+      "gnu.org",        "fsf.org",          "savannah.gnu.org",
+      "wikipedia.org",  "wikimedia.org",    "wiktionary.org",
+      "wikisource.org", "libreplanet.org",  "f-droid.org",
+      "debian.org",     "archlinux.org",    "nixos.org",
+      "guix.gnu.org",   "kernel.org",       "openstreetmap.org",
+      "codeberg.org",   "sr.ht",            "torproject.org",
+      "localhost",      "127.0.0.1",        "[::1]",
+  };
+  for (size_t i = 0; i < sizeof(kKnownFreeHosts) / sizeof(kKnownFreeHosts[0]);
+       ++i) {
+    size_t klen = strlen(kKnownFreeHosts[i]);
+    if (hlen == klen && pb_ljs_strncaseeq(p, kKnownFreeHosts[i], klen))
+      return 1;
+    if (hlen > klen && p[hlen - klen - 1] == '.' &&
+        pb_ljs_strncaseeq(p + hlen - klen, kKnownFreeHosts[i], klen))
+      return 1;
+  }
+  return 0;
+}
+
+// Network-level gate for external script requests:
+// mode == 0 (Off) or 1 (Audit): never blocks at request time (0).
+// mode >= 2 (Enforce Free JS): blocks external scripts not known-free (1).
+static inline int pb_librejs_should_block_url(const char *url, int mode) {
+  if (mode < 2) return 0;
+  return pb_librejs_url_known_free(url) ? 0 : 1;
+}
+
+static inline int pb_librejs_should_block_script_url(
+    const char *url, const pb_engine_policy *pol) {
+  if (!pol) return 0;
+  return pb_librejs_should_block_url(url, pol->librejs_mode);
 }
 
 #ifdef __cplusplus

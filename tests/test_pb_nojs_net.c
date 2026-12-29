@@ -3,6 +3,13 @@
 // unwrapper, and pb_nojs_net.h RFC 6265 FPI cookie jar, SOCKS5h/Tor proxy
 // resolution, Referer port preservation, and RFC 8484 DoH wire builder/parser.
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,17 +46,21 @@ int main(void) {
         "Level 0 disables tracker matching");
 
   // 2. Expanded redirect unwrapper + tracking param stripping
+  pb_engine_policy cpol;
+  memset(&cpol, 0, sizeof(cpol));
+  cpol.strip_tracking_params = 1;
+  cpol.block_bounce_tracking = 1;
   char out[2048] = {0};
   int stripped = pb_net_clean_url(
       "https://slack-redir.net/link?url=https%3A%2F%2Fgnu.org%2Fsoftware%2F%3Futm_source%3Dchat%26fbclid%3D123",
-      out, sizeof(out));
+      out, sizeof(out), &cpol);
   CHECK(stripped > 0, "slack-redir unwrapped and cleaned");
   CHECK(strcmp(out, "https://gnu.org/software/") == 0,
         "Unwrapped URL has tracking params stripped");
 
   stripped = pb_net_clean_url(
       "https://t.umblr.com/redirect?z=https%3A%2F%2Fexample.org%2Fpost%3Fgclid%3Dxyz",
-      out, sizeof(out));
+      out, sizeof(out), &cpol);
   CHECK(stripped > 0 && strcmp(out, "https://example.org/post") == 0,
         "t.umblr.com ?z= redirect unwrapped and cleaned");
 
@@ -78,46 +89,47 @@ int main(void) {
   snprintf(pol.proxy_bypass_list, sizeof(pol.proxy_bypass_list),
            "localhost, 127.0.0.1, .internal");
   pb_nojs_proxy_endpoint ep;
-  pb_nojs_resolve_proxy("default", "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
-                        &pol, &ep);
+  pb_nojs_resolve_proxy(&pol, "default",
+                        "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+                        &ep);
   CHECK(ep.kind == 2 && strcmp(ep.host, "127.0.0.1") == 0 && ep.port == 9050,
         "SOCKS5h proxy resolved for .onion");
-  pb_nojs_resolve_proxy("default", "printer.internal", &pol, &ep);
+  pb_nojs_resolve_proxy(&pol, "default", "printer.internal", &ep);
   CHECK(ep.kind == 0, "Bypass list skips proxy for .internal host");
 
   // 5. RFC 6265 First-Party-Isolated Cookie Jar
-  pb_nojs_clear_cookies("all");
-  pb_nojs_store_set_cookie(0, "example.org", "example.org",
-                           "session=alpha; Path=/app; Secure; Max-Age=3600",
-                           1, 30);
-  pb_nojs_store_set_cookie(0, "example.org", "other-site.org",
-                           "session=beta; Path=/app; Secure; Max-Age=3600",
-                           1, 30);
+  pb_nojs_clear_cookies_jar("all");
+  pb_nojs_store_set_cookie_ex(0, "example.org", "example.org",
+                              "session=alpha; Path=/app; Secure; Max-Age=3600",
+                              30);
+  pb_nojs_store_set_cookie_ex(0, "other-site.org", "example.org",
+                              "session=beta; Path=/app; Secure; Max-Age=3600",
+                              30);
   char chdr[512] = {0};
-  pb_nojs_build_cookie_header(0, "example.org", "example.org", "/app/page", 1,
-                              chdr, sizeof(chdr));
+  pb_nojs_build_cookie_header_ex(0, "example.org", "example.org", "/app/page",
+                                 1, chdr, sizeof(chdr));
   CHECK(strcmp(chdr, "session=alpha") == 0,
         "FPI returns first-party cookie for example.org");
-  pb_nojs_build_cookie_header(0, "example.org", "other-site.org", "/app/page", 1,
-                              chdr, sizeof(chdr));
+  pb_nojs_build_cookie_header_ex(0, "other-site.org", "example.org",
+                                 "/app/page", 1, chdr, sizeof(chdr));
   CHECK(strcmp(chdr, "session=beta") == 0,
         "FPI isolates cookie jar by top-level site");
-  pb_nojs_build_cookie_header(0, "example.org", "example.org", "/app/page", 0,
-                              chdr, sizeof(chdr));
+  pb_nojs_build_cookie_header_ex(0, "example.org", "example.org", "/app/page",
+                                 0, chdr, sizeof(chdr));
   CHECK(chdr[0] == '\0', "Secure cookie withheld over plaintext HTTP");
-  pb_nojs_build_cookie_header(0, "example.org", "example.org", "/other", 1,
-                              chdr, sizeof(chdr));
+  pb_nojs_build_cookie_header_ex(0, "example.org", "example.org", "/other", 1,
+                                 chdr, sizeof(chdr));
   CHECK(chdr[0] == '\0', "Path=/app cookie withheld on /other");
   // Max-Age=0 deletes cookie
-  pb_nojs_store_set_cookie(0, "example.org", "example.org",
-                           "session=alpha; Path=/app; Max-Age=0", 1, 30);
-  pb_nojs_build_cookie_header(0, "example.org", "example.org", "/app/page", 1,
-                              chdr, sizeof(chdr));
+  pb_nojs_store_set_cookie_ex(0, "example.org", "example.org",
+                              "session=alpha; Path=/app; Max-Age=0", 30);
+  pb_nojs_build_cookie_header_ex(0, "example.org", "example.org", "/app/page",
+                                 1, chdr, sizeof(chdr));
   CHECK(chdr[0] == '\0', "Max-Age=0 deletes cookie cleanly");
 
   // 6. RFC 8484 DoH DNS wire query builder & A-record parser
   uint8_t qbuf[128] = {0};
-  size_t qlen = pb_nojs_build_dns_query("www.gnu.org", qbuf, sizeof(qbuf));
+  size_t qlen = pb_nojs_build_dns_query("www.gnu.org", 1, qbuf, sizeof(qbuf));
   CHECK(qlen > 12, "DNS wire query built cleanly");
   // Synthesize minimal DNS response with 1 A record (209.51.188.116)
   uint8_t rbuf[256] = {0};

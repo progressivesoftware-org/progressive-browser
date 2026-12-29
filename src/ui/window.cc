@@ -6059,7 +6059,8 @@ struct about_scroll_body : scene::Node {
           "Subject: " +
           (inspected && !inspected->tls_subject.empty()
                ? inspected->tls_subject
-               : (inspected ? host_of(inspected->url) : std::string("N/A"))));
+               : (inspected ? std::string(split_url_domain(inspected->url).host)
+                            : std::string("N/A"))));
       fCertSubjectLine.setColour(p.text_dim);
       fCertSubjectLine.apply({.anchor = scene::anchor::kTopLeft,
                               .x = body_x + 16.0f,
@@ -6092,7 +6093,7 @@ struct about_scroll_body : scene::Node {
           std::string("HTTPS-Only: ") + (state.prefs.https_only ? "On" : "Off") +
           "  |  DoH Mode: " + std::to_string(state.prefs.doh_mode) +
           "  |  Isolated NSSDB: " +
-          (state.prefs.isolate_nssdb ? "Yes" : "System") +
+          (state.prefs.isolate_nss_certdb ? "Yes" : "System") +
           "  |  Proxy: " +
           (state.prefs.proxy_mode == 3 && !state.prefs.proxy_server.empty()
                ? state.prefs.proxy_server
@@ -11633,10 +11634,14 @@ struct browser_window : scene::Node {
            .border = scene::Border{.colour = p.popup_border, .width = 1.0f},
            .shadow = scene::Shadow{.colour = 0x77000000u, .offsetY = 8.0f},
            .visible = true});
-      const std::size_t n_close =
-          state.confirm_close_kind == 1
-              ? state.tabs.size()
-              : (state.tabs.size() > 1 ? state.tabs.size() - 1 : 0);
+      std::size_t n_close = state.tabs.size();
+      if (state.confirm_close_kind == 1) {
+        n_close = 0;
+        for (const auto &t : state.tabs) {
+          if (t.id != state.confirm_close_keep_id && !t.pinned)
+            ++n_close;
+        }
+      }
       fConfirmCloseTitle.setText("Close " + std::to_string(n_close) + " tabs?");
       fConfirmCloseTitle.setColour(p.text);
       fConfirmCloseTitle.apply({.anchor = scene::anchor::kTopLeft,

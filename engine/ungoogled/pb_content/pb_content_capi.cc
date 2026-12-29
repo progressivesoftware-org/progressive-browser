@@ -868,7 +868,7 @@ PB_CONTENT_EXPORT void pb_engine_clear_cache(void) {
 }
 
 PB_CONTENT_EXPORT void pb_engine_rotate_fingerprint_seed(void) {
-  pb_engine_policy pol = pb_content::LoadPolicy();
+  pb_engine_policy pol = pb_content::SnapshotPolicy();
   static std::atomic<uint64_t> seq{1};
   uint64_t s = static_cast<uint64_t>(std::time(nullptr)) ^
                (seq.fetch_add(1, std::memory_order_relaxed) *

@@ -56,21 +56,21 @@ bool IsTrackerHost(std::string_view host, int level) {
   return pb_net_is_tracker_host(h.c_str(), level) != 0;
 }
 
-const char *ResourceTypeName(int rt) {
+unsigned int ResourceTypeBit(int rt) {
   switch (static_cast<blink::mojom::ResourceType>(rt)) {
-  case blink::mojom::ResourceType::kMainFrame: return "main_frame";
-  case blink::mojom::ResourceType::kSubFrame: return "sub_frame";
-  case blink::mojom::ResourceType::kStylesheet: return "stylesheet";
+  case blink::mojom::ResourceType::kMainFrame: return PB_DNR_RT_MAIN_FRAME;
+  case blink::mojom::ResourceType::kSubFrame: return PB_DNR_RT_SUB_FRAME;
+  case blink::mojom::ResourceType::kStylesheet: return PB_DNR_RT_STYLESHEET;
   case blink::mojom::ResourceType::kScript:
   case blink::mojom::ResourceType::kWorker:
   case blink::mojom::ResourceType::kSharedWorker:
-  case blink::mojom::ResourceType::kServiceWorker: return "script";
-  case blink::mojom::ResourceType::kImage: return "image";
-  case blink::mojom::ResourceType::kFontResource: return "font";
-  case blink::mojom::ResourceType::kXhr: return "xmlhttprequest";
-  case blink::mojom::ResourceType::kPing: return "ping";
-  case blink::mojom::ResourceType::kMedia: return "media";
-  default: return "other";
+  case blink::mojom::ResourceType::kServiceWorker: return PB_DNR_RT_SCRIPT;
+  case blink::mojom::ResourceType::kImage: return PB_DNR_RT_IMAGE;
+  case blink::mojom::ResourceType::kFontResource: return PB_DNR_RT_FONT;
+  case blink::mojom::ResourceType::kXhr: return PB_DNR_RT_XMLHTTPREQUEST;
+  case blink::mojom::ResourceType::kPing: return PB_DNR_RT_PING;
+  case blink::mojom::ResourceType::kMedia: return PB_DNR_RT_MEDIA;
+  default: return PB_DNR_RT_OTHER;
   }
 }
 
@@ -140,7 +140,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
 
     // 0a1. HTTPS-Only mode upgrade on main-frame http:// navigations.
     if (is_main_frame && pol_.https_only && url.SchemeIs("http") &&
-        !pb_net_is_local_host(url.host().c_str()) &&
+        pb_net_classify_host_name(url.host().c_str()) == PB_HOST_PUBLIC &&
         !url.DomainIs("onion")) {
       GURL::Replacements rep;
       rep.SetSchemeStr("https");
@@ -209,7 +209,7 @@ class PbUrlLoaderThrottle final : public blink::URLLoaderThrottle {
       char redir[2048] = "";
       const int dnr_act = ExtEvalDnrRequest(
           request->url.spec().c_str(), initiator_url.c_str(),
-          ResourceTypeName(request->resource_type), redir, sizeof(redir));
+          ResourceTypeBit(request->resource_type), redir, sizeof(redir));
       if (dnr_act == PB_DNR_BLOCK) {
         GetPrivacyCounters().blocked_trackers.fetch_add(
             1, std::memory_order_relaxed);
