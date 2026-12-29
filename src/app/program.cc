@@ -475,8 +475,6 @@ struct program {
   }
 
   void closing() {
-    storage::vault::secure_zero_str(state.vault_profile_key_hex);
-    state.vault_unlocked = false;
     if (state.prefs.clear_history_on_close) {
       state.history_log.clear();
       if (!state.ephemeral_mode && !state.profile_dir.empty()) {
@@ -486,7 +484,10 @@ struct program {
     }
     if (state.prefs.clear_cookies_on_close)
       engine.clear_cookies("all");
+    // Flush profile BEFORE zeroing the vault key so AEAD-encrypted files stay encrypted!
     flush_profile();
+    storage::vault::secure_zero_str(state.vault_profile_key_hex);
+    state.vault_unlocked = false;
     engine.shutdown();
     if (!state.ephemeral_mode && state.prefs.ephemeral_engine_cache &&
         !state.profile_dir.empty()) {
@@ -769,7 +770,11 @@ struct program {
            (target.find('.') != std::string::npos ||
             target.starts_with("localhost")));
       if (!looks_like_url) {
-        target = build_search_url(state.prefs.search_engine, target);
+        const std::string_view eff_eng =
+            (!state.engine_has_js && state.prefs.search_engine == "duckduckgo")
+                ? std::string_view("duckduckgo-html")
+                : std::string_view(state.prefs.search_engine);
+        target = build_search_url(eff_eng, target);
       } else if (target.find("://") == std::string::npos &&
                  !target.starts_with("about:") && !target.starts_with("data:")) {
         target = "https://" + target;
@@ -1993,9 +1998,10 @@ struct program {
               }
             },
             [&](const cycle_search_engine &) {
-              static constexpr std::array<const char *, 6> kSeq{
-                  "duckduckgo", "startpage", "brave",
-                  "kagi",       "wikipedia", "google"};
+              static constexpr std::array<const char *, 9> kSeq{
+                  "duckduckgo",      "duckduckgo-html", "mojeek",
+                  "searxng",         "startpage",       "brave",
+                  "kagi",            "wikipedia",       "google"};
               std::size_t idx = 0;
               for (std::size_t i = 0; i < kSeq.size(); ++i)
                 if (state.prefs.search_engine == kSeq[i])
@@ -2248,9 +2254,10 @@ struct program {
                 }
                 state.vault_profile_key_hex = std::move(existing->profile_key_hex);
                 state.vault_unlocked = true;
+                storage::load_profile(state.profile_dir, state);
                 state.vault_status_msg.clear();
                 state.privacy_feedback =
-                    "Local vault unlocked (256-bit autonomous profile key active).";
+                    "Local vault unlocked & AEAD-encrypted profile decrypted.";
                 sync_engine_policy();
                 state.active_prefs_dialog = prefs_dialog::none;
                 scene.clearFocus();
@@ -3172,6 +3179,67 @@ struct program {
               } else {
                 state.policy_feedback = "Policy import failed: " + ec.message();
               }
+            },
+            [&](const export_bookmarks_html &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback = "Export unavailable in ephemeral mode";
+                return;
+              }
+              const auto dst =
+                  std::filesystem::path(state.profile_dir) / "bookmarks.html";
+              const bool ok =
+                  storage::export_bookmarks_html(dst, state.bookmarks);
+              state.policy_feedback =
+                  ok ? ("Exported " + std::to_string(state.bookmarks.size()) +
+                        " bookmarks to " + dst.string())
+                     : "Failed to export bookmarks.html";
+            },
+            [&](const import_bookmarks_html &) {
+              if (state.profile_dir.empty()) {
+                state.policy_feedback = "Import unavailable in ephemeral mode";
+                return;
+              }
+              const auto src =
+                  std::filesystem::path(state.profile_dir) / "bookmarks.html";
+              const int added =
+                  storage::import_bookmarks_html(src, state.bookmarks);
+              if (added < 0) {
+                state.policy_feedback =
+                    "Place Firefox/Netscape bookmarks.html in " +
+                    state.profile_dir + " first";
+              } else {
+                mark_dirty();
+                state.policy_feedback =
+                    "Imported " + std::to_string(added) +
+                    " new bookmarks from " + src.string();
+              }
+            },
+            [&](const toggle_tor_proxy &) {
+              const bool is_tor =
+                  (state.prefs.proxy_mode == 3 &&
+                   state.prefs.proxy_socks_host == "127.0.0.1" &&
+                   state.prefs.proxy_socks_port == 9050);
+              if (is_tor) {
+                state.prefs.proxy_mode = 0;
+                state.prefs.proxy_server.clear();
+                state.policy_feedback = "Tor SOCKS5h disabled (Direct routing)";
+              } else {
+                state.prefs.proxy_mode = 3;
+                state.prefs.proxy_http_host.clear();
+                state.prefs.proxy_http_port = 0;
+                state.prefs.proxy_https_host.clear();
+                state.prefs.proxy_https_port = 0;
+                state.prefs.proxy_socks_host = "127.0.0.1";
+                state.prefs.proxy_socks_port = 9050;
+                state.prefs.proxy_socks_version = 5;
+                state.prefs.proxy_socks_remote_dns = true;
+                state.prefs.proxy_fail_closed = true;
+                state.prefs.proxy_server = "socks5h://127.0.0.1:9050";
+                state.policy_feedback =
+                    "Tor SOCKS5h enabled (socks5h://127.0.0.1:9050, remote DNS, fail-closed)";
+              }
+              sync_engine_policy();
+              mark_dirty();
             },
             [&](const reload_filter_lists &) {
               if (state.profile_dir.empty()) {

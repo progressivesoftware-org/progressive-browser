@@ -82,6 +82,9 @@ struct toggle_page_actions {};
 struct clean_copy_url {};
 struct export_policy_json {};
 struct import_policy_json {};
+struct export_bookmarks_html {};
+struct import_bookmarks_html {};
+struct toggle_tor_proxy {};
 struct reload_filter_lists {};
 struct toggle_site_override {
   int kind = 0; // 0=jit, 1=webgl, 2=matrix
@@ -527,6 +530,9 @@ using request = spl::variant<
     clean_copy_url,
     export_policy_json,
     import_policy_json,
+    export_bookmarks_html,
+    import_bookmarks_html,
+    toggle_tor_proxy,
     reload_filter_lists,
     toggle_site_override,
     request_close_multiple_tabs,

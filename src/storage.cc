@@ -428,6 +428,17 @@ inline void secure_wipe_tree(const fs::path &dir) {
   fs::remove_all(dir, ec);
 }
 
+namespace vault {
+[[nodiscard]] inline std::optional<std::string>
+encrypt_profile_json(std::string_view plain_json,
+                     std::string_view profile_key_hex,
+                     std::string_view aad_label);
+[[nodiscard]] inline std::optional<detail::json_val>
+decrypt_profile_json(const detail::json_val &root,
+                     std::string_view profile_key_hex,
+                     std::string_view aad_label);
+} // namespace vault
+
 inline bool load_profile(const std::string &dir_str, browser_state &state) {
   if (dir_str.empty())
     return false;
@@ -833,8 +844,30 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
       state.sidebar_open = true;
   }
 
+  const std::string_view vkey =
+      (state.vault_unlocked && state.vault_profile_key_hex.size() == 64)
+          ? std::string_view(state.vault_profile_key_hex)
+          : std::string_view{};
+
+  auto read_maybe_encrypted = [&](const fs::path &p,
+                                  std::string_view aad_label)
+      -> std::optional<detail::json_val> {
+    auto raw = detail::read_json_file(p);
+    if (!raw)
+      return std::nullopt;
+    if (raw->type == detail::json_val::kind::obj_v) {
+      if (const auto *enc = raw->get("pb_aead");
+          enc && enc->as_string() && *enc->as_string() == "chacha20-poly1305") {
+        if (vkey.empty())
+          return std::nullopt;
+        return vault::decrypt_profile_json(*raw, vkey, aad_label);
+      }
+    }
+    return raw;
+  };
+
   // 2. bookmarks.json
-  if (const auto root = detail::read_json_file(dir / "bookmarks.json");
+  if (const auto root = read_maybe_encrypted(dir / "bookmarks.json", "bookmarks");
       root && root->type == detail::json_val::kind::arr_v) {
     loaded_any = true;
     std::vector<bookmark_item> loaded;
@@ -855,7 +888,7 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
 
   // 3. history.json
   if (state.prefs.save_history) {
-    if (const auto root = detail::read_json_file(dir / "history.json");
+    if (const auto root = read_maybe_encrypted(dir / "history.json", "history");
         root && root->type == detail::json_val::kind::arr_v) {
       loaded_any = true;
       std::vector<history_entry> loaded;
@@ -893,7 +926,7 @@ inline bool load_profile(const std::string &dir_str, browser_state &state) {
     state.next_tab_id = 2;
     state.status_text = is_internal_page(home) ? std::string{} : home;
   } else {
-    if (const auto root = detail::read_json_file(dir / "session.json");
+    if (const auto root = read_maybe_encrypted(dir / "session.json", "session");
         root && root->type == detail::json_val::kind::obj_v) {
       if (const auto *tabs_arr = root->get("tabs");
           tabs_arr && tabs_arr->type == detail::json_val::kind::arr_v &&
@@ -1171,6 +1204,23 @@ inline bool save_profile(const std::string &dir_str,
   if (!detail::write_atomic_file(dir / "prefs.json", prefs_json))
     return false;
 
+  // Never overwrite AEAD-encrypted files with plaintext while vault is locked.
+  if (state.vault_present && !state.vault_unlocked)
+    return true;
+
+  const auto write_maybe_encrypted = [&](const fs::path &p,
+                                         std::string_view plain,
+                                         std::string_view aad_label) -> bool {
+    if (state.vault_unlocked && state.vault_profile_key_hex.size() == 64) {
+      if (const auto enc = vault::encrypt_profile_json(
+              plain, state.vault_profile_key_hex, aad_label)) {
+        return detail::write_atomic_file(p, *enc);
+      }
+      return false;
+    }
+    return detail::write_atomic_file(p, plain);
+  };
+
   // 2. bookmarks.json
   std::string bm_json = "[\n";
   for (std::size_t i = 0; i < state.bookmarks.size(); ++i) {
@@ -1181,7 +1231,7 @@ inline bool save_profile(const std::string &dir_str,
     bm_json.push_back('\n');
   }
   bm_json += "]\n";
-  if (!detail::write_atomic_file(dir / "bookmarks.json", bm_json))
+  if (!write_maybe_encrypted(dir / "bookmarks.json", bm_json, "bookmarks"))
     return false;
 
   // 3. history.json
@@ -1196,7 +1246,7 @@ inline bool save_profile(const std::string &dir_str,
     }
   }
   hist_json += "]\n";
-  if (!detail::write_atomic_file(dir / "history.json", hist_json))
+  if (!write_maybe_encrypted(dir / "history.json", hist_json, "history"))
     return false;
 
   // 4. session.json
@@ -1226,7 +1276,114 @@ inline bool save_profile(const std::string &dir_str,
   }
   sess_json += "  ]\n";
   sess_json += "}\n";
-  return detail::write_atomic_file(dir / "session.json", sess_json);
+  return write_maybe_encrypted(dir / "session.json", sess_json, "session");
+}
+
+// Standard Netscape/Firefox/LibreWolf Bookmarks HTML Export & Import.
+[[nodiscard]] inline bool
+export_bookmarks_html(const fs::path &out_path,
+                      const std::vector<bookmark_item> &bookmarks) {
+  auto html_esc = [](std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+      if (c == '&') out += "&amp;";
+      else if (c == '<') out += "&lt;";
+      else if (c == '>') out += "&gt;";
+      else if (c == '"') out += "&quot;";
+      else out.push_back(c);
+    }
+    return out;
+  };
+  std::string html =
+      "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
+      "<!-- Exported by Progressive Browser (AGPL-3.0-only) -->\n"
+      "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
+      "<TITLE>Bookmarks</TITLE>\n"
+      "<H1>Bookmarks</H1>\n<DL><p>\n";
+  for (const auto &bm : bookmarks) {
+    html += "    <DT><A HREF=\"" + html_esc(bm.url) + "\">" +
+            html_esc(bm.title) + "</A>\n";
+  }
+  html += "</DL><p>\n";
+  return detail::write_atomic_file(out_path, html);
+}
+
+[[nodiscard]] inline int
+import_bookmarks_html(const fs::path &in_path,
+                      std::vector<bookmark_item> &bookmarks) {
+  std::ifstream in(in_path, std::ios::binary);
+  if (!in)
+    return -1;
+  std::string src((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  auto unesc = [](std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      if (s[i] == '&') {
+        if (s.substr(i, 5) == "&amp;") { out.push_back('&'); i += 4; continue; }
+        if (s.substr(i, 4) == "&lt;") { out.push_back('<'); i += 3; continue; }
+        if (s.substr(i, 4) == "&gt;") { out.push_back('>'); i += 3; continue; }
+        if (s.substr(i, 6) == "&quot;") { out.push_back('"'); i += 5; continue; }
+        if (s.substr(i, 5) == "&#39;") { out.push_back('\''); i += 4; continue; }
+      }
+      out.push_back(s[i]);
+    }
+    return out;
+  };
+  auto tolower_ascii = [](char c) -> char {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  };
+  int added = 0;
+  std::size_t pos = 0;
+  while (pos < src.size()) {
+    const std::size_t lt = src.find('<', pos);
+    if (lt == std::string::npos)
+      break;
+    const std::size_t gt = src.find('>', lt + 1);
+    if (gt == std::string::npos)
+      break;
+    const std::string_view tag =
+        std::string_view(src).substr(lt + 1, gt - lt - 1);
+    if (tag.size() >= 2 && (tag[0] == 'A' || tag[0] == 'a') &&
+        (tag[1] == ' ' || tag[1] == '\t')) {
+      std::string lower_tag(tag.size(), '\0');
+      for (std::size_t k = 0; k < tag.size(); ++k)
+        lower_tag[k] = tolower_ascii(tag[k]);
+      const std::size_t hp = lower_tag.find("href=");
+      if (hp != std::string::npos && hp + 6 < tag.size()) {
+        const char q = tag[hp + 5];
+        if (q == '"' || q == '\'') {
+          const std::size_t hend = tag.find(q, hp + 6);
+          if (hend != std::string::npos) {
+            std::string url = unesc(tag.substr(hp + 6, hend - (hp + 6)));
+            if (url.starts_with("https://") || url.starts_with("http://")) {
+              std::size_t close_a = src.find("</", gt + 1);
+              std::string title =
+                  (close_a != std::string::npos && close_a > gt + 1)
+                      ? unesc(std::string_view(src).substr(gt + 1, close_a - gt - 1))
+                      : url;
+              if (title.empty())
+                title = url;
+              bool dup = false;
+              for (const auto &ex : bookmarks)
+                if (ex.url == url) {
+                  dup = true;
+                  break;
+                }
+              if (!dup) {
+                bookmarks.push_back(bookmark_item{std::move(title), std::move(url)});
+                ++added;
+              }
+            }
+          }
+        }
+      }
+    }
+    pos = gt + 1;
+  }
+  return added;
 }
 
 // ============================================================================
@@ -1989,6 +2146,80 @@ export_engine_key_file(const std::string &profile_dir,
   if (!detail::write_atomic_file(p, profile_key_hex))
     return {};
   return p.string();
+}
+
+// Encrypts a profile JSON file (bookmarks/history/session) at rest under the
+// unlocked 256-bit vault profile key using RFC 8439 ChaCha20-Poly1305 AEAD.
+[[nodiscard]] inline std::optional<std::string>
+encrypt_profile_json(std::string_view plain_json,
+                     std::string_view profile_key_hex,
+                     std::string_view aad_label) {
+  const auto key_v = from_hex(profile_key_hex);
+  if (!key_v || key_v->size() != 32)
+    return std::nullopt;
+  std::array<std::uint8_t, 32> key{};
+  std::memcpy(key.data(), key_v->data(), 32);
+  std::array<std::uint8_t, 12> nonce{};
+  if (!random_bytes(nonce)) {
+    secure_zero(key.data(), key.size());
+    return std::nullopt;
+  }
+  const std::string aad_str = "pb-profile-v1:" + std::string(aad_label);
+  const std::span<const std::uint8_t> aad(
+      reinterpret_cast<const std::uint8_t *>(aad_str.data()), aad_str.size());
+  const std::span<const std::uint8_t> pt(
+      reinterpret_cast<const std::uint8_t *>(plain_json.data()),
+      plain_json.size());
+  auto [ct, tag] = aead_encrypt(key, nonce, aad, pt);
+  secure_zero(key.data(), key.size());
+  std::string out = "{\n";
+  out += "  \"pb_aead\": \"chacha20-poly1305\",\n";
+  out += "  \"nonce\": \"" + to_hex(nonce) + "\",\n";
+  out += "  \"ct\": \"" + to_hex(ct) + "\",\n";
+  out += "  \"tag\": \"" + to_hex(tag) + "\"\n";
+  out += "}\n";
+  return out;
+}
+
+[[nodiscard]] inline std::optional<detail::json_val>
+decrypt_profile_json(const detail::json_val &root,
+                     std::string_view profile_key_hex,
+                     std::string_view aad_label) {
+  const auto key_v = from_hex(profile_key_hex);
+  if (!key_v || key_v->size() != 32)
+    return std::nullopt;
+  const auto *nv = root.get("nonce");
+  const auto *cv = root.get("ct");
+  const auto *tv = root.get("tag");
+  if (!nv || !nv->as_string() || !cv || !cv->as_string() || !tv ||
+      !tv->as_string())
+    return std::nullopt;
+  const auto nonce_v = from_hex(*nv->as_string());
+  const auto ct_v = from_hex(*cv->as_string());
+  const auto tag_v = from_hex(*tv->as_string());
+  if (!nonce_v || nonce_v->size() != 12 || !ct_v || !tag_v ||
+      tag_v->size() != 16)
+    return std::nullopt;
+  std::array<std::uint8_t, 32> key{};
+  std::array<std::uint8_t, 12> nonce{};
+  std::array<std::uint8_t, 16> tag{};
+  std::memcpy(key.data(), key_v->data(), 32);
+  std::memcpy(nonce.data(), nonce_v->data(), 12);
+  std::memcpy(tag.data(), tag_v->data(), 16);
+  const std::string aad_str = "pb-profile-v1:" + std::string(aad_label);
+  const std::span<const std::uint8_t> aad(
+      reinterpret_cast<const std::uint8_t *>(aad_str.data()), aad_str.size());
+  auto pt = aead_decrypt(key, nonce, aad, *ct_v, tag);
+  secure_zero(key.data(), key.size());
+  if (!pt)
+    return std::nullopt;
+  std::string plain(reinterpret_cast<const char *>(pt->data()), pt->size());
+  secure_zero(pt->data(), pt->size());
+  detail::json_parser parser{plain};
+  detail::json_val parsed;
+  const bool ok = parser.parse_value(parsed);
+  secure_zero_str(plain);
+  return ok ? std::optional<detail::json_val>(std::move(parsed)) : std::nullopt;
 }
 
 } // namespace vault

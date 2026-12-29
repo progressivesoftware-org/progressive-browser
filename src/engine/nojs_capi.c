@@ -62,6 +62,14 @@ typedef struct pb_nojs_hitlink {
   char href[1024];
 } pb_nojs_hitlink;
 
+#define PB_NOJS_MAX_HITFORMS 16
+typedef struct pb_nojs_hitform {
+  int x0, y0, x1, y1;
+  char action[1024];
+  char name[128];
+  char placeholder[128];
+} pb_nojs_hitform;
+
 struct pb_engine_tab {
   pthread_mutex_t mu;
   atomic_int ref_count;
@@ -97,9 +105,13 @@ struct pb_engine_tab {
   int find_match_y[64];
   int find_match_y_count;
 
-  // Clickable link hit-boxes rebuilt during layout/render
+  // Clickable link & interactive GET form hit-boxes rebuilt during layout/render
   pb_nojs_hitlink links[PB_NOJS_MAX_HITLINKS];
   int link_count;
+  pb_nojs_hitform forms[PB_NOJS_MAX_HITFORMS];
+  int form_count;
+  int focused_form; // -1 if none
+  char form_text[256];
 
   // Software RGBA8888 pixel surface
   uint8_t *rgba;
@@ -352,6 +364,7 @@ static void nojs_render_locked(pb_engine_tab *t) {
   int ribbon_h = 30;
 
   t->link_count = 0;
+  t->form_count = 0;
   t->state.find_count = 0;
   t->find_match_y_count = 0;
 
@@ -384,6 +397,44 @@ static void nojs_render_locked(pb_engine_tab *t) {
         px_fill_rect(t->rgba, w, h, pad_x, doc_y + 8 - scroll, max_x - pad_x, 1,
                      kRibbonBd);
         doc_y += 18;
+        continue;
+      }
+      if (blk->kind == PB_BLK_FORM_INPUT) {
+        int fw = max_x - pad_x;
+        if (fw > 460) fw = 460;
+        if (fw < 140) fw = 140;
+        int fh = 8 * base_sy + 14;
+        int fi = t->form_count;
+        if (fi < PB_NOJS_MAX_HITFORMS) {
+          pb_nojs_hitform *hf = &t->forms[t->form_count++];
+          hf->x0 = pad_x;
+          hf->y0 = doc_y;
+          hf->x1 = pad_x + fw;
+          hf->y1 = doc_y + fh;
+          snprintf(hf->action, sizeof(hf->action), "%s", blk->form_action);
+          snprintf(hf->name, sizeof(hf->name), "%s", blk->input_name);
+          snprintf(hf->placeholder, sizeof(hf->placeholder), "%s",
+                   blk->input_placeholder);
+        }
+        int is_foc = (t->focused_form == fi);
+        px_fill_rect(t->rgba, w, h, pad_x, doc_y - scroll, fw, fh, kCodeBg);
+        px_fill_rect(t->rgba, w, h, pad_x, doc_y - scroll, fw, is_foc ? 2 : 1,
+                     is_foc ? kLink : kRibbonBd);
+        px_fill_rect(t->rgba, w, h, pad_x, doc_y + fh - (is_foc ? 2 : 1) - scroll,
+                     fw, is_foc ? 2 : 1, is_foc ? kLink : kRibbonBd);
+        char display[320];
+        if (is_foc) {
+          snprintf(display, sizeof(display), "%s_", t->form_text);
+        } else if (blk->input_value[0] != '\0') {
+          snprintf(display, sizeof(display), "%s", blk->input_value);
+        } else {
+          snprintf(display, sizeof(display), "[Search: %s — click & press Enter]",
+                   blk->input_placeholder);
+        }
+        px_draw_text_line(t->rgba, w, h, pad_x + 8, doc_y + 7 - scroll, display,
+                          base_sx, base_sy, 0, is_foc ? kHeading : kMuted,
+                          pad_x + fw - 8);
+        doc_y += fh + 10;
         continue;
       }
       if (blk->kind == PB_BLK_IMG) {
@@ -724,6 +775,8 @@ static void nojs_start_nav_locked(pb_engine_tab *t, const char *url,
                                   int push_history) {
   if (!t || !url || url[0] == '\0')
     return;
+  t->focused_form = -1;
+  t->form_text[0] = '\0';
   if (push_history) {
     if (t->hist_pos + 1 < t->hist_count)
       t->hist_count = t->hist_pos + 1;
@@ -889,6 +942,7 @@ pb_engine_tab *pb_engine_tab_create(const char *url, int width, int height,
   t->height = height > 64 ? height : 600;
   t->zoom_percent = 100;
   t->hist_pos = -1;
+  t->focused_form = -1;
   snprintf(t->container_key, sizeof(t->container_key), "%s",
            container_key ? container_key : "");
 
@@ -1103,11 +1157,33 @@ void pb_engine_tab_mouse_button(pb_engine_tab *tab, int x, int y, int button,
       tab->drag_active = 0;
       tab->drag_moved = 0;
       if (!was_drag) {
-        const char *href = nojs_hit_link_locked(tab, x, y);
-        if (href && href[0]) {
-          char next[1024];
-          snprintf(next, sizeof(next), "%s", href);
-          nojs_start_nav_locked(tab, next, 1);
+        // Check interactive GET form inputs first.
+        int dy = y + tab->scroll_y;
+        int hit_form = -1;
+        for (int fi = 0; fi < tab->form_count; ++fi) {
+          const pb_nojs_hitform *hf = &tab->forms[fi];
+          if (x >= hf->x0 && x <= hf->x1 && dy >= hf->y0 && dy <= hf->y1) {
+            hit_form = fi;
+            break;
+          }
+        }
+        if (hit_form >= 0) {
+          if (tab->focused_form != hit_form) {
+            tab->focused_form = hit_form;
+            tab->form_text[0] = '\0';
+          }
+          nojs_render_locked(tab);
+        } else {
+          if (tab->focused_form >= 0) {
+            tab->focused_form = -1;
+            nojs_render_locked(tab);
+          }
+          const char *href = nojs_hit_link_locked(tab, x, y);
+          if (href && href[0]) {
+            char next[1024];
+            snprintf(next, sizeof(next), "%s", href);
+            nojs_start_nav_locked(tab, next, 1);
+          }
         }
       }
     }
@@ -1140,6 +1216,33 @@ void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
   (void)mods;
   if (!tab || !is_down) return;
   pthread_mutex_lock(&tab->mu);
+  if (tab->focused_form >= 0 && tab->focused_form < tab->form_count) {
+    if (windows_vk == 0x08) { // Backspace
+      size_t n = strlen(tab->form_text);
+      if (n > 0) {
+        tab->form_text[n - 1] = '\0';
+        nojs_render_locked(tab);
+      }
+      pthread_mutex_unlock(&tab->mu);
+      return;
+    } else if (windows_vk == 0x0D) { // Enter -> submit GET form
+      char submit_url[2048];
+      const pb_nojs_hitform *hf = &tab->forms[tab->focused_form];
+      if (pb_nojs_build_form_get_url(hf->action, hf->name, tab->form_text,
+                                     submit_url, sizeof(submit_url))) {
+        tab->focused_form = -1;
+        tab->form_text[0] = '\0';
+        nojs_start_nav_locked(tab, submit_url, 1);
+      }
+      pthread_mutex_unlock(&tab->mu);
+      return;
+    } else if (windows_vk == 0x1B) { // Escape -> blur
+      tab->focused_form = -1;
+      nojs_render_locked(tab);
+      pthread_mutex_unlock(&tab->mu);
+      return;
+    }
+  }
   int step = 0;
   if (windows_vk == 0x26) step = -48;        // Up
   else if (windows_vk == 0x28) step = 48;    // Down
@@ -1156,7 +1259,18 @@ void pb_engine_tab_key(pb_engine_tab *tab, int windows_vk, uint32_t mods,
 }
 
 void pb_engine_tab_char(pb_engine_tab *tab, uint32_t codepoint) {
-  (void)tab; (void)codepoint;
+  if (!tab || codepoint < 0x20u || codepoint == 0x7Fu || codepoint > 0x7Eu)
+    return;
+  pthread_mutex_lock(&tab->mu);
+  if (tab->focused_form >= 0 && tab->focused_form < tab->form_count) {
+    size_t n = strlen(tab->form_text);
+    if (n + 1 < sizeof(tab->form_text)) {
+      tab->form_text[n] = (char)codepoint;
+      tab->form_text[n + 1] = '\0';
+      nojs_render_locked(tab);
+    }
+  }
+  pthread_mutex_unlock(&tab->mu);
 }
 
 int pb_engine_tab_poll(pb_engine_tab *tab, pb_engine_tab_state *out_state) {

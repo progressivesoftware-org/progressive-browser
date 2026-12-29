@@ -755,6 +755,12 @@ security_preset_name(int preset) noexcept {
 
 [[nodiscard]] constexpr std::string_view
 search_engine_name(std::string_view key) noexcept {
+  if (key == "duckduckgo-html")
+    return "DuckDuckGo HTML (Zero-JS)";
+  if (key == "mojeek")
+    return "Mojeek (Independent)";
+  if (key == "searxng")
+    return "SearXNG (FOSS Meta)";
   if (key == "startpage")
     return "Startpage";
   if (key == "brave")
@@ -786,6 +792,12 @@ build_search_url(std::string_view engine_key, std::string_view query) {
       encoded.push_back(hex[c & 0xFu]);
     }
   }
+  if (engine_key == "duckduckgo-html")
+    return "https://html.duckduckgo.com/html/?q=" + encoded;
+  if (engine_key == "mojeek")
+    return "https://www.mojeek.com/search?q=" + encoded;
+  if (engine_key == "searxng")
+    return "https://searx.be/search?q=" + encoded;
   if (engine_key == "startpage")
     return "https://www.startpage.com/do/search?q=" + encoded;
   if (engine_key == "brave")
@@ -1102,11 +1114,84 @@ parse_search_shortcut(std::string_view input) noexcept {
     return search_shortcut_match{"brave", rest};
   if (tag == "@kagi")
     return search_shortcut_match{"kagi", rest};
+  if (tag == "@ddgh" || tag == "@lite")
+    return search_shortcut_match{"duckduckgo-html", rest};
+  if (tag == "@mojeek" || tag == "@mj")
+    return search_shortcut_match{"mojeek", rest};
+  if (tag == "@searx" || tag == "@sx")
+    return search_shortcut_match{"searxng", rest};
   if (tag == "@wiki" || tag == "@wikipedia")
     return search_shortcut_match{"wikipedia", rest};
   if (tag == "@google" || tag == "@g")
     return search_shortcut_match{"google", rest};
   return std::nullopt;
+}
+
+struct privacy_audit_result {
+  int score = 0; // 0..100
+  int passed = 0;
+  int total = 14;
+  std::string grade;
+  std::string missing_hint;
+};
+
+[[nodiscard]] inline privacy_audit_result
+compute_privacy_audit(const browser_state &state) {
+  const auto &pr = state.prefs;
+  int pts = 0;
+  int passed = 0;
+  std::string hints;
+  auto add_hint = [&](const char *h) {
+    if (!hints.empty())
+      hints += ", ";
+    hints += h;
+  };
+  auto check = [&](bool ok, int weight, const char *missing_name) {
+    if (ok) {
+      pts += weight;
+      ++passed;
+    } else {
+      add_hint(missing_name);
+    }
+  };
+  check(pr.tracking_protection >= 1 && pr.block_tracking_content, 8, "ETP");
+  check(pr.https_only, 8, "HTTPS-Only");
+  check(pr.doh_mode >= 2, 7, "Encrypted DoH (Increased/Max)");
+  check(pr.fp_resist_fingerprinting && pr.fp_canvas_noise && pr.fp_webgl_mask,
+        9, "Resist Fingerprinting");
+  check(pr.fp_letterboxing, 6, "Letterboxing");
+  check(pr.block_local_network_access && pr.block_dns_rebinding, 8,
+        "Local-Net & DNS Rebind Guard");
+  check(pr.block_third_party_cookies && pr.strip_tracking_params &&
+            pr.block_bounce_tracking,
+        8, "3P Cookies / Link Stripping");
+  check(pr.send_gpc && pr.trim_referer >= 1, 6, "GPC & Referrer Trim");
+  check(pr.disable_eme && pr.webrtc_disable_non_proxied_udp, 7,
+        "DRM/EME & WebRTC UDP");
+  check(pr.isolate_nss_certdb, 6, "Isolated NSS CertDB");
+  check(pr.librejs_mode >= 1, 7, "GNU LibreJS");
+  check(state.vault_present || state.ephemeral_mode, 6,
+        "AEAD Vault / Ephemeral");
+  check(pr.block_speculation_prefetch && pr.block_hyperlink_auditing &&
+            pr.block_csp_reports,
+        6, "No Prefetch/Pings/CSP");
+  check(!state.engine_has_js || pr.jit_default_disabled ||
+            state.loaded_filter_rules > 0,
+        6, "No-JIT / Custom Filter Lists");
+
+  privacy_audit_result res;
+  res.score = std::clamp(pts, 0, 100);
+  res.passed = passed;
+  res.total = 14;
+  if (res.score >= 92) res.grade = "A+";
+  else if (res.score >= 82) res.grade = "A";
+  else if (res.score >= 70) res.grade = "B";
+  else if (res.score >= 55) res.grade = "C";
+  else res.grade = "D";
+  res.missing_hint =
+      hints.empty() ? "All 14 FOSS & privacy hardening checks active!"
+                    : ("Optional hardening: " + hints);
+  return res;
 }
 
 // Splits a URL into (scheme_prefix, host, rest) for Firefox-style domain emphasis.

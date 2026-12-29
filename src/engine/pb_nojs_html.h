@@ -25,6 +25,7 @@ typedef enum pb_nojs_block_kind {
   PB_BLK_PRE,
   PB_BLK_HR,
   PB_BLK_IMG,
+  PB_BLK_FORM_INPUT,
 } pb_nojs_block_kind;
 
 typedef struct pb_nojs_span {
@@ -46,6 +47,11 @@ typedef struct pb_nojs_block {
   int img_w;
   int img_h;
   int img_blocked;
+  // Optional GET search/text form input for PB_BLK_FORM_INPUT
+  char form_action[1024];
+  char input_name[128];
+  char input_placeholder[128];
+  char input_value[256];
 } pb_nojs_block;
 
 typedef struct pb_nojs_doc {
@@ -271,6 +277,8 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
   int in_head = 0, in_title = 0, in_pre = 0, in_bold = 0, in_code = 0;
   int skip_mode = 0; // 1=script, 2=style, 3=svg
   char cur_href[1536] = "";
+  char cur_form_action[1024] = "";
+  int in_form = 0;
   pb_nojs_block *cur_blk = NULL;
   char decoded[8192];
 
@@ -376,6 +384,44 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
       } else if (strcmp(tname, "hr") == 0 && !closing) {
         pb_nojs_doc_add_block(doc, PB_BLK_HR);
         cur_blk = NULL;
+      } else if (strcmp(tname, "form") == 0) {
+        if (closing) {
+          in_form = 0;
+          cur_form_action[0] = '\0';
+        } else {
+          in_form = 1;
+          char raw_act[1024] = "";
+          pb_nojs_extract_attr(attrs, attrs_len, "action", raw_act,
+                               sizeof(raw_act));
+          if (raw_act[0] != '\0')
+            pb_nojs_resolve_url(doc->base_url, raw_act, cur_form_action,
+                                sizeof(cur_form_action));
+          else
+            snprintf(cur_form_action, sizeof(cur_form_action), "%s",
+                     doc->base_url);
+        }
+        cur_blk = NULL;
+      } else if (strcmp(tname, "input") == 0 && !closing && in_form) {
+        char itype[32] = "", iname[128] = "", iph[128] = "", ival[256] = "";
+        pb_nojs_extract_attr(attrs, attrs_len, "type", itype, sizeof(itype));
+        pb_nojs_extract_attr(attrs, attrs_len, "name", iname, sizeof(iname));
+        pb_nojs_extract_attr(attrs, attrs_len, "placeholder", iph, sizeof(iph));
+        pb_nojs_extract_attr(attrs, attrs_len, "value", ival, sizeof(ival));
+        int is_text_input =
+            (itype[0] == '\0' || strcasecmp(itype, "text") == 0 ||
+             strcasecmp(itype, "search") == 0 || strcasecmp(itype, "url") == 0);
+        if (is_text_input && iname[0] != '\0') {
+          pb_nojs_block *fb = pb_nojs_doc_add_block(doc, PB_BLK_FORM_INPUT);
+          if (fb) {
+            snprintf(fb->form_action, sizeof(fb->form_action), "%s",
+                     cur_form_action[0] ? cur_form_action : doc->base_url);
+            snprintf(fb->input_name, sizeof(fb->input_name), "%s", iname);
+            snprintf(fb->input_placeholder, sizeof(fb->input_placeholder), "%s",
+                     iph[0] ? iph : iname);
+            snprintf(fb->input_value, sizeof(fb->input_value), "%s", ival);
+          }
+          cur_blk = NULL;
+        }
       } else if (strcmp(tname, "img") == 0 && !closing) {
         char raw_src[1024], alt[256];
         pb_nojs_extract_attr(attrs, attrs_len, "src", raw_src, sizeof(raw_src));
@@ -441,6 +487,38 @@ static inline void pb_nojs_parse_html(const char *html, size_t len,
     doc->title[--tl] = '\0';
   if (doc->title[0] == '\0')
     snprintf(doc->title, sizeof(doc->title), "%s", url ? url : "Untitled");
+}
+
+// Encodes a Zero-JS GET form submission (RFC 3986 percent-encoding).
+static inline int pb_nojs_build_form_get_url(const char *action_url,
+                                             const char *param_name,
+                                             const char *query, char *out_url,
+                                             size_t out_cap) {
+  if (!action_url || !action_url[0] || !param_name || !param_name[0] ||
+      !out_url || out_cap < 16)
+    return 0;
+  char enc[1024];
+  size_t ep = 0;
+  static const char kHex[] = "0123456789ABCDEF";
+  for (const char *p = query ? query : ""; *p && ep + 4 < sizeof(enc); ++p) {
+    unsigned char c = (unsigned char)*p;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+        c == '~') {
+      enc[ep++] = (char)c;
+    } else if (c == ' ') {
+      enc[ep++] = '+';
+    } else {
+      enc[ep++] = '%';
+      enc[ep++] = kHex[(c >> 4) & 0xFu];
+      enc[ep++] = kHex[c & 0xFu];
+    }
+  }
+  enc[ep] = '\0';
+  const char sep = strchr(action_url, '?') ? '&' : '?';
+  int n = snprintf(out_url, out_cap, "%s%c%s=%s", action_url, sep, param_name,
+                   enc);
+  return (n > 0 && (size_t)n < out_cap) ? 1 : 0;
 }
 
 #endif // PB_NOJS_HTML_H

@@ -3514,16 +3514,21 @@ struct about_scroll_body : scene::Node {
   nodes::Text fPrivDashStats1{"", 13.0f, 0u, true};
   nodes::Text fPrivDashStats2{"", 12.0f, 0u, false};
   nodes::Text fPrivDashLibreJs{"", 12.0f, 0u, false};
+  nodes::Text fPrivDashAudit{"", 12.5f, 0u, true};
+  nodes::Text fPrivDashAuditHint{"", 11.5f, 0u, false};
   nodes::Text fPrivDashPresetLbl{"Hardening Profile Preset", 14.5f, 0u, true};
   text_pill_button fPrivPresetStd{};
   text_pill_button fPrivPresetStrict{};
   text_pill_button fPrivPresetMax{};
   text_pill_button fPrivPresetZeroJs{};
-  nodes::Text fPrivDashToolsLbl{"Session & Declarative Policy Controls", 14.5f, 0u, true};
+  nodes::Text fPrivDashToolsLbl{"Session, Tor & Declarative Policy Controls", 14.5f, 0u, true};
   text_pill_button fPrivLibreJsBtn{};
   text_pill_button fPrivNewIdBtn{};
   text_pill_button fPrivExportBtn{};
   text_pill_button fPrivImportBtn{};
+  text_pill_button fPrivTorBtn{};
+  text_pill_button fPrivExpBmBtn{};
+  text_pill_button fPrivImpBmBtn{};
   nodes::Text fPrivFiltersLbl{"Native ABP / uBlock Origin / Hosts Filter Lists", 14.5f, 0u, true};
   nodes::Text fPrivFiltersInfo{"", 12.0f, 0u, false};
   text_pill_button fPrivReloadFiltersBtn{};
@@ -3869,6 +3874,8 @@ struct about_scroll_body : scene::Node {
     fPrivDashStats1.apply({.visible = false});
     fPrivDashStats2.apply({.visible = false});
     fPrivDashLibreJs.apply({.visible = false});
+    fPrivDashAudit.apply({.visible = false});
+    fPrivDashAuditHint.apply({.visible = false});
     fPrivDashPresetLbl.apply({.visible = false});
     fPrivPresetStd.apply({.visible = false});
     fPrivPresetStrict.apply({.visible = false});
@@ -3879,6 +3886,9 @@ struct about_scroll_body : scene::Node {
     fPrivNewIdBtn.apply({.visible = false});
     fPrivExportBtn.apply({.visible = false});
     fPrivImportBtn.apply({.visible = false});
+    fPrivTorBtn.apply({.visible = false});
+    fPrivExpBmBtn.apply({.visible = false});
+    fPrivImpBmBtn.apply({.visible = false});
     fPrivFiltersLbl.apply({.visible = false});
     fPrivFiltersInfo.apply({.visible = false});
     fPrivReloadFiltersBtn.apply({.visible = false});
@@ -5886,7 +5896,7 @@ struct about_scroll_body : scene::Node {
                                 .x = body_x,
                                 .y = py + sy,
                                 .width = body_w,
-                                .height = 104.0f,
+                                .height = 152.0f,
                                 .relativeSize = scene::axes::kNone,
                                 .cornerRadius = 8.0f,
                                 .background = p.viewport_card_bg,
@@ -5927,7 +5937,29 @@ struct about_scroll_body : scene::Node {
                               .y = py + 68.0f + sy,
                               .maxWidth = body_w - 32.0f,
                               .visible = true});
-      py += 124.0f;
+      const auto audit = compute_privacy_audit(state);
+      fPrivDashAudit.setText(
+          "Live Privacy Hardening Grade: " + audit.grade + " (" +
+          std::to_string(audit.score) + "% — " + std::to_string(audit.passed) +
+          "/" + std::to_string(audit.total) + " defenses active)" +
+          (state.vault_unlocked ? "  |  AEAD Vault: Encrypted at Rest" : ""));
+      fPrivDashAudit.setColour(audit.score >= 82
+                                   ? p.privacy_safe
+                                   : (audit.score >= 65 ? p.privacy_warn
+                                                        : p.privacy_danger));
+      fPrivDashAudit.apply({.anchor = scene::anchor::kTopLeft,
+                            .x = body_x + 16.0f,
+                            .y = py + 96.0f + sy,
+                            .maxWidth = body_w - 32.0f,
+                            .visible = true});
+      fPrivDashAuditHint.setText(audit.missing_hint);
+      fPrivDashAuditHint.setColour(p.text_muted);
+      fPrivDashAuditHint.apply({.anchor = scene::anchor::kTopLeft,
+                                .x = body_x + 16.0f,
+                                .y = py + 122.0f + sy,
+                                .maxWidth = body_w - 32.0f,
+                                .visible = true});
+      py += 170.0f;
 
       fPrivDashPresetLbl.setColour(p.text);
       fPrivDashPresetLbl.apply({.anchor = scene::anchor::kTopLeft,
@@ -5980,6 +6012,28 @@ struct about_scroll_body : scene::Node {
       fPrivImportBtn.configure(
           sink, import_policy_json{}, "Import pb_policy.json", 12.0f,
           body_x + (tw_btn + 8.0f) * 3.0f, py + sy, tw_btn, 32.0f, 6.0f,
+          p.viewport_card_bg, p.button_hover_bg, p.text,
+          scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
+      py += 40.0f;
+      const bool tor_on =
+          (state.prefs.proxy_mode == 3 &&
+           state.prefs.proxy_socks_host == "127.0.0.1" &&
+           state.prefs.proxy_socks_port == 9050);
+      fPrivTorBtn.configure(
+          sink, toggle_tor_proxy{},
+          tor_on ? "Tor SOCKS5h: ON (9050)" : "Tor SOCKS5h: OFF", 12.0f,
+          body_x, py + sy, tw_btn, 32.0f, 6.0f,
+          tor_on ? p.button_checked_bg : p.viewport_card_bg, p.button_hover_bg,
+          p.privacy_onion,
+          scene::Border{.colour = p.privacy_onion, .width = 1.0f}, true);
+      fPrivExpBmBtn.configure(
+          sink, export_bookmarks_html{}, "Export bookmarks.html", 12.0f,
+          body_x + tw_btn + 8.0f, py + sy, tw_btn, 32.0f, 6.0f,
+          p.viewport_card_bg, p.button_hover_bg, p.text,
+          scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
+      fPrivImpBmBtn.configure(
+          sink, import_bookmarks_html{}, "Import bookmarks.html", 12.0f,
+          body_x + (tw_btn + 8.0f) * 2.0f, py + sy, tw_btn, 32.0f, 6.0f,
           p.viewport_card_bg, p.button_hover_bg, p.text,
           scene::Border{.colour = p.viewport_card_border, .width = 1.0f}, true);
       py += 46.0f;
@@ -6359,6 +6413,8 @@ struct about_scroll_body : scene::Node {
     f(fPrivDashStats1);
     f(fPrivDashStats2);
     f(fPrivDashLibreJs);
+    f(fPrivDashAudit);
+    f(fPrivDashAuditHint);
     f(fPrivDashPresetLbl);
     f(fPrivPresetStd);
     f(fPrivPresetStrict);
@@ -6369,6 +6425,9 @@ struct about_scroll_body : scene::Node {
     f(fPrivNewIdBtn);
     f(fPrivExportBtn);
     f(fPrivImportBtn);
+    f(fPrivTorBtn);
+    f(fPrivExpBmBtn);
+    f(fPrivImpBmBtn);
     f(fPrivFiltersLbl);
     f(fPrivFiltersInfo);
     f(fPrivReloadFiltersBtn);
